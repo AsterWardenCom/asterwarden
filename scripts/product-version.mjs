@@ -4,12 +4,27 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const read = path => readFileSync(resolve(root, path), 'utf8');
+const read = (path) => readFileSync(resolve(root, path), 'utf8');
 const { version } = JSON.parse(read('package.json'));
-if (!/^[1-9]\d{0,3}\.[0-9]{1,2}\.[0-9]{1,2}$/.test(version) ||
-    version.split('.').map(Number).join('.') !== version) {
+if (
+  !/^[1-9]\d{0,3}\.[0-9]{1,2}\.[0-9]{1,2}$/.test(version) ||
+  version.split('.').map(Number).join('.') !== version
+) {
   throw new Error('Expected major.minor.patch with minor and patch in 0..99');
 }
+
+const expectIdx = process.argv.indexOf('--expect');
+if (expectIdx !== -1) {
+  const rawExpected = (process.argv[expectIdx + 1] || '').trim();
+  const baseExpected = rawExpected.replace(/^v/i, '').split('-')[0];
+  if (!baseExpected || baseExpected !== version) {
+    throw new Error(
+      `Release tag "${rawExpected}" does not match package.json version "${version}". ` +
+        `Update package.json and run "npm run version:sync" before releasing.`,
+    );
+  }
+}
+
 const [major, minor, patch] = version.split('.').map(Number);
 const versionCode = major * 10000 + minor * 100 + patch;
 const write = process.argv.includes('--write');
@@ -26,11 +41,16 @@ function check(path, pattern, replacement, expected = 1) {
   if (next !== original) changes.set(path, next);
 }
 
-for (const path of ['apps/desktop/package.json', 'apps/extension/package.json',
-  'apps/extension/public/manifest.json', 'packages/shared/package.json']) {
+for (const path of [
+  'apps/desktop/package.json',
+  'apps/extension/package.json',
+  'apps/extension/public/manifest.json',
+  'apps/website/package.json',
+  'packages/shared/package.json',
+]) {
   check(path, /(^  "version": ")[^"]+/m, version);
 }
-for (const app of ['desktop', 'extension']) {
+for (const app of ['desktop', 'extension', 'website']) {
   const path = 'apps/' + app + '/package-lock.json';
   check(path, /(^  "version": ")[^"]+/m, version);
   check(path, /("packages":\s*\{\s*"":\s*\{[^{}]*?"version": ")[^"]+/, version);

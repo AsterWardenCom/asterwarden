@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.1.0)'
+        description: 'Release tag version (e.g. v1.1.1)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.1.1'
       prerelease:
         description: 'Mark as pre-release'
         type: boolean
@@ -31,17 +31,35 @@ on:
         description: 'Build macOS Desktop & CLI'
         type: boolean
         default: true
+      update_site_manifest:
+        description: 'Sync latest.json to website & redeploy GitHub Pages (stable releases only)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: release-${{ inputs.version }}
   cancel-in-progress: false
 
 jobs:
+  verify-version:
+    name: Verify Version Consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify release tag matches workspace version
+        run: node scripts/product-version.mjs --expect "${{ inputs.version }}"
+
   build-extension:
     name: Build Chrome / Edge Extension
+    needs: [verify-version]
     if: inputs.build_extension != false
     runs-on: ubuntu-latest
     steps:
@@ -71,6 +89,7 @@ jobs:
 
   build-linux-desktop:
     name: Build Linux Desktop & CLI
+    needs: [verify-version]
     if: inputs.build_linux_desktop != false
     runs-on: ubuntu-latest
     steps:
@@ -116,6 +135,7 @@ jobs:
 
   build-android:
     name: Build Android JNI & APK
+    needs: [verify-version]
     if: inputs.build_android != false
     runs-on: ubuntu-latest
     steps:
@@ -176,6 +196,7 @@ jobs:
 
   build-windows-desktop:
     name: Build Windows Desktop & CLI
+    needs: [verify-version]
     if: inputs.build_windows != false
     runs-on: windows-latest
     steps:
@@ -226,6 +247,7 @@ jobs:
 
   build-macos-desktop:
     name: Build macOS Desktop & CLI
+    needs: [verify-version]
     if: inputs.build_macos != false
     runs-on: macos-15
     steps:
@@ -323,3 +345,26 @@ jobs:
           prerelease: ${{ inputs.prerelease == true }}
           generate_release_notes: true
           files: dist-release/*
+
+      - name: Sync latest.json to website (stable releases only)
+        if: inputs.prerelease != true && inputs.update_site_manifest != false
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          cp dist-release/latest.json apps/website/public/updates/latest.json
+          cp dist-release/latest.json site/updates/latest.json
+          git config user.name "AsterWardenCom"
+          git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
+          if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
+            git add apps/website/public/updates/latest.json site/updates/latest.json
+            git commit -m "chore(release): update latest.json for ${TAG}"
+            git push origin HEAD:main
+          fi
+
+  deploy-pages:
+    name: Redeploy GitHub Pages (latest.json)
+    needs: [publish-release]
+    if: inputs.prerelease != true && inputs.update_site_manifest != false
+    uses: ./.github/workflows/pages.yml
+    with:
+      custom_domain: 'www.asterwarden.com'

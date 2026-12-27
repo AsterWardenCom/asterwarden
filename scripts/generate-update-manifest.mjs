@@ -35,6 +35,26 @@ function sha256File(filePath) {
   return hash.digest('hex');
 }
 
+function extractChangelogSection(changelogPath, version) {
+  if (!changelogPath || !fs.existsSync(changelogPath)) return '';
+  const text = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headerRe = new RegExp(`^##\\s+\\[${escaped}\\][^\\n]*\\n`, 'm');
+  const m = headerRe.exec(text);
+  if (!m) return '';
+  const start = m.index + m[0].length;
+  const rest = text.slice(start);
+  const nextHeader = rest.search(/^##\s+\[/m);
+  const section = (nextHeader === -1 ? rest : rest.slice(0, nextHeader)).trim();
+  // Convert markdown bullets into clean plain-text notes for the Desktop update modal
+  return section
+    .replace(/^###\s+(.+)$/gm, '$1:')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^- /gm, '• ')
+    .trim();
+}
+
 const args = parseArgs(process.argv);
 const rawVersion = (args.version || '').replace(/^v/i, '').trim();
 if (!rawVersion) {
@@ -47,9 +67,11 @@ const baseUrl = (args['base-url'] || '').replace(/\/+$/, '');
 const releaseUrl = (args['release-url'] || 'https://github.com/AsterWardenCom/asterwarden/releases').trim();
 const outManifest = path.resolve(args['out-manifest'] || 'apps/website/public/updates/latest.json');
 const outSums = args['out-sums'] ? path.resolve(args['out-sums']) : null;
+const changelogPath = args.changelog ? path.resolve(args.changelog) : path.resolve('CHANGELOG.md');
+const autoNotes = extractChangelogSection(changelogPath, rawVersion.split('-')[0]);
 
-const notesZh = args['notes-zh'] || `Aster Warden v${rawVersion} 更新发布。`;
-const notesEn = args['notes-en'] || `Aster Warden v${rawVersion} release.`;
+const notesZh = args['notes-zh'] || autoNotes || `Aster Warden v${rawVersion} 更新发布。`;
+const notesEn = args['notes-en'] || autoNotes || `Aster Warden v${rawVersion} release.`;
 
 const files = fs.existsSync(artifactsDir)
   ? fs.readdirSync(artifactsDir).filter((f) => fs.statSync(path.join(artifactsDir, f)).isFile())

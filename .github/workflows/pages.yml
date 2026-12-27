@@ -5,6 +5,13 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+  workflow_call:
+    inputs:
+      custom_domain:
+        description: 'Custom domain for CNAME'
+        required: false
+        type: string
+        default: 'www.asterwarden.com'
   workflow_dispatch:
     inputs:
       custom_domain:
@@ -30,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Configure custom domain CNAME
         if: inputs.custom_domain != ''

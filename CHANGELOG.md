@@ -2,6 +2,16 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.1.1] - 2026-12-28
+
+### Added
+- **Selectable Approval Prompt Chime (Desktop)**: Added 4 gentle, zero-dependency Web Audio sound presets (`Soft Chime`, `Water Drop`, `Subtle Tap`, `Silent`) with live Settings preview for SSH Agent signing and Login-with-Device approval dialogs.
+- **Automated Release Version Guard & Update Feed Sync**: Added monorepo version verification across all Release workflows, automatic `CHANGELOG.md` release-note extraction in `generate-update-manifest.mjs`, and automatic `site/updates/latest.json` sync + GitHub Pages redeployment on stable releases.
+
+### Fixed
+- **SSH Agent Approval Race After Unlock**: Separated `lock_epoch` from background sync refreshes in `VaultService` so an in-flight post-unlock background sync no longer invalidates an open SSH signing approval prompt.
+- **Linux `.deb` & macOS CI Releases**: Added Debian maintainer metadata for `.deb` packaging and migrated retired `macos-14` runner workflows to `macos-15` (with `macos-26` selection).
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

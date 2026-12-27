@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.1.0)'
+        description: 'Release tag version (e.g. v1.1.1)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.1.1'
       publish_release:
         description: 'Attach APK to GitHub Release (uncheck for artifact-only build)'
         type: boolean
@@ -29,6 +29,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify release tag matches workspace version
+        run: node scripts/product-version.mjs --expect "${{ inputs.version }}"
 
       - uses: actions/setup-java@v4
         with:
