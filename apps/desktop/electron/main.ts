@@ -39,6 +39,7 @@ import {
 const APP_USER_MODEL_ID = 'com.asterwarden.desktop';
 const AUTOSTART_FLAG = '--autostart';
 app.setName('Aster Warden');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
@@ -134,6 +135,7 @@ let appPrefs: {
   language: LanguagePreference;
   autoCheckUpdates: boolean;
   skippedUpdateVersion: string;
+  approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
 } = {
   autoLaunch: true,
   autoLockMins: 15,
@@ -145,6 +147,7 @@ let appPrefs: {
   language: 'auto',
   autoCheckUpdates: true,
   skippedUpdateVersion: '',
+  approvalSound: 'soft_chime',
 };
 
 const CUSTOM_UPDATE_URL = (process.env.ASTERWARDEN_UPDATE_URL || '').trim();
@@ -1094,6 +1097,11 @@ app.whenReady().then(async () => {
         if (win && !win.isDestroyed()) {
           win.webContents.send('system:language-changed', payload);
         }
+      }
+    }
+    if (typeof patch.approvalSound === 'string') {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('system:approval-sound-changed', appPrefs.approvalSound);
       }
     }
     try {

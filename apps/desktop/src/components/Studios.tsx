@@ -28,11 +28,13 @@ import {
   Terminal,
   Trash2,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import { webVaultAddress, type LanguagePreference } from '@asterwarden/shared';
 import { useI18n } from '../i18n';
 import type {
   AppShellPrefs,
+  ApprovalSoundPreset,
   BiometricAvailability,
   DesktopUpdateState,
   DesktopVersionInfo,
@@ -43,6 +45,7 @@ import type {
   WatchtowerReport,
 } from '../types';
 import { formatLocalTime, formatShortcut, IS_MAC, MOD_SHORT } from '../types';
+import { playApprovalSound } from '../lib/sound';
 import { ColoredPassword } from './ColoredPassword';
 import { ConfirmDialog, DANGER_BTN_CLS } from './ConfirmDialog';
 
@@ -1818,6 +1821,44 @@ export const SettingsStudio: React.FC<{
             <kbd className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-[var(--aw-border)] font-mono text-xs text-slate-700 dark:text-slate-200">
               {formatShortcut(shellPrefs.globalHotkey)}
             </kbd>
+          </div>
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--aw-border)]/70">
+            <div>
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                {L('审批弹窗提示音（SSH 签名 / 设备登录）', 'Approval Prompt Chime (SSH / Device Login)')}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {L('已解锁状态下弹出授权窗时播放轻柔提示音', 'Plays a subtle chime when an approval prompt appears while unlocked')}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="w-36">
+                <AsterSelect
+                  value={shellPrefs.approvalSound || 'soft_chime'}
+                  onChange={(v) => {
+                    const preset = v as ApprovalSoundPreset;
+                    void updateShellPref({ approvalSound: preset });
+                    if (preset !== 'off') playApprovalSound(preset);
+                  }}
+                  options={[
+                    { value: 'soft_chime', label: L('轻柔铃音（默认）', 'Soft Chime') },
+                    { value: 'water_drop', label: L('水滴轻响', 'Water Drop') },
+                    { value: 'subtle_tap', label: L('微弱轻点', 'Subtle Tap') },
+                    { value: 'off', label: L('静音关闭', 'Silent (Off)') },
+                  ]}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={(shellPrefs.approvalSound || 'soft_chime') === 'off'}
+                onClick={() => playApprovalSound(shellPrefs.approvalSound || 'soft_chime')}
+                title={L('试听提示音', 'Preview chime')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                {L('试听', 'Test')}
+              </button>
+            </div>
           </div>
         </div>
 

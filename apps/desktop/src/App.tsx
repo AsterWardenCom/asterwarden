@@ -66,6 +66,7 @@ import {
 } from '@asterwarden/shared';
 import { DesktopI18nProvider } from './i18n';
 import type {
+  ApprovalSoundPreset,
   CipherType,
   DesktopUpdateState,
   IncomingAuthRequest,
@@ -76,6 +77,7 @@ import type {
   VaultSnapshot,
 } from './types';
 import { itemSubtitle, MOD_SHORT } from './types';
+import { playApprovalSound } from './lib/sound';
 import { AuthScreen } from './components/AuthScreen';
 import { AsterLogo, ItemAvatar, resolveIconBaseUrl } from './components/BrandMark';
 import { AsterSelect } from './components/AsterSelect';
@@ -257,6 +259,7 @@ export const App: React.FC = () => {
   const [clipboardClearSecs, setClipboardClearSecs] = useState(30);
   const [autoLockMins, setAutoLockMins] = useState(15);
   const lastActivityRef = useRef<number>(Date.now());
+  const approvalSoundRef = useRef<ApprovalSoundPreset>('soft_chime');
 
   // Software Update Notification (Plan A: static latest.json + SHA-256 verified installer)
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
@@ -265,7 +268,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     window.asterwarden.getUpdateState?.().then(setUpdateState).catch(() => {});
     const off = window.asterwarden.onUpdateState?.((st) => setUpdateState(st));
-    return () => { off?.(); };
+    window.asterwarden.getAppPrefs?.().then((p) => {
+      if (p?.approvalSound) approvalSoundRef.current = p.approvalSound;
+    }).catch(() => {});
+    const offSound = window.asterwarden.onApprovalSoundChange?.((preset) => {
+      approvalSoundRef.current = preset;
+    });
+    return () => {
+      off?.();
+      offSound?.();
+    };
   }, []);
 
   // Toast
@@ -350,12 +362,14 @@ export const App: React.FC = () => {
         }));
       } else if (event === 'ssh_sign_request') {
         setSshApproval(data as SshSignApprovalRequest);
+        playApprovalSound(approvalSoundRef.current);
       } else if (event === 'pending_auth_requests') {
         const list = Array.isArray(data) ? (data as IncomingAuthRequest[]) : [];
         setPendingAuthRequests(list);
       } else if (event === 'auth_request_push') {
         const pushed = data as IncomingAuthRequest;
         setIncomingAuthReq(pushed);
+        playApprovalSound(approvalSoundRef.current);
         setPendingAuthRequests((prev) =>
           prev.some((r) => r.id === pushed.id) ? prev : [pushed, ...prev],
         );

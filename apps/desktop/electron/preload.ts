@@ -39,6 +39,17 @@ const api = {
     return () => ipcRenderer.removeListener('ui:focus-quick-access', handler);
   },
 
+  onApprovalSoundChange: (
+    listener: (preset: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off') => void,
+  ): (() => void) => {
+    const handler = (
+      _ev: Electron.IpcRendererEvent,
+      preset: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off',
+    ) => listener(preset);
+    ipcRenderer.on('system:approval-sound-changed', handler);
+    return () => ipcRenderer.removeListener('system:approval-sound-changed', handler);
+  },
+
   getSystemTheme: (): Promise<boolean> => ipcRenderer.invoke('system:get-theme'),
   setWindowTheme: (mode: 'system' | 'dark' | 'light'): Promise<boolean> =>
     ipcRenderer.invoke('system:set-theme', mode),
@@ -55,6 +66,7 @@ const api = {
     resolvedLocale: 'zh-CN' | 'en';
     autoCheckUpdates: boolean;
     skippedUpdateVersion: string;
+    approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
   }> => ipcRenderer.invoke('system:get-prefs'),
 
   setAppPrefs: (prefs: {
@@ -68,6 +80,7 @@ const api = {
     language?: 'auto' | 'zh-CN' | 'en';
     autoCheckUpdates?: boolean;
     skippedUpdateVersion?: string;
+    approvalSound?: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
   }): Promise<{ ok: boolean; error?: string; resolvedLocale?: 'zh-CN' | 'en' }> =>
     ipcRenderer.invoke('system:set-prefs', prefs),
 

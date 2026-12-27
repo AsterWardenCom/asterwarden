@@ -277,6 +277,8 @@ export interface BiometricAvailability {
 
 import type { LanguagePreference, ResolvedLocale } from '@asterwarden/shared';
 
+export type ApprovalSoundPreset = 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
+
 export interface AppShellPrefs {
   autoLaunch: boolean;
   closeToTray: boolean;
@@ -289,6 +291,7 @@ export interface AppShellPrefs {
   resolvedLocale?: ResolvedLocale;
   autoCheckUpdates?: boolean;
   skippedUpdateVersion?: string;
+  approvalSound?: ApprovalSoundPreset;
 }
 
 export interface CliInstallStatus {
@@ -348,6 +351,7 @@ declare global {
         listener: (payload: { pref: LanguagePreference; locale: ResolvedLocale }) => void,
       ) => () => void;
       onOpenQuickAccess: (listener: () => void) => () => void;
+      onApprovalSoundChange: (listener: (preset: ApprovalSoundPreset) => void) => () => void;
       getSystemTheme: () => Promise<boolean>;
       setWindowTheme: (mode: ThemePreference) => Promise<boolean>;
       getAppPrefs: () => Promise<AppShellPrefs>;
