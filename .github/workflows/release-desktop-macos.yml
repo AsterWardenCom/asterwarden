@@ -15,6 +15,14 @@ on:
         description: 'Mark as pre-release (only when creating a new Release)'
         type: boolean
         default: false
+      macos_runner:
+        description: 'GitHub-hosted macOS runner image'
+        type: choice
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
 
 permissions:
   contents: write
@@ -26,7 +34,7 @@ concurrency:
 jobs:
   build-macos:
     name: Build macOS Desktop & CLI
-    runs-on: macos-14
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
 
