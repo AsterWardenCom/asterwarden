@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --aw-sidebar: #f3f4f6;
+  --aw-list: #f9fafb;
+  --aw-detail: #ffffff;
+  --aw-card: #ffffff;
+  --aw-subtle: #f3f4f6;
+  --aw-border: #e5e7eb;
+  --aw-accent: #0a66ff;
+  --aw-accent-hover: #0052d9;
+}
+
+.dark {
+  --aw-sidebar: #0b0f17;
+  --aw-list: #0f141e;
+  --aw-detail: #121824;
+  --aw-card: #171f2e;
+  --aw-subtle: #1c2536;
+  --aw-border: #243045;
+  --aw-accent: #2563eb;
+  --aw-accent-hover: #3b82f6;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Whole-window atomic GPU cross-fade for theme switching (zero staggered region lag!) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  mix-blend-mode: normal;
+}
+
+/* Crisp macOS / 1Password-style thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.35);
+}
+
+.aw-optional > summary {
+  cursor: pointer;
+  color: #476182;
+  padding: 8px 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.dark .aw-optional > summary { color: #b4c9ea; }
+.aw-optional[open] > summary { margin-bottom: 5px; }
+[data-type-picker]:has(button) .aw-no-types { display: none; }
+[data-type-picker]:not(:has(button)) .uppercase { display: none; }
+[data-type-picker] { scroll-padding-top: 48px; }
+button:focus-visible, summary:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid #4d91ff;
+  outline-offset: 1px;
+}
+button:disabled { cursor: default; opacity: .55; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+.aw-row-actions { display: none; }
+.aw-row:is(:hover,:focus-within) .aw-row-actions { display: flex; }
+.aw-option {
+  cursor: pointer; border-radius: 8px; display: flex; gap: 10px;
+  align-items: center; padding: 9px 10px; width: 100%;
+}
+.aw-option:hover { background: var(--aw-subtle); }
+.aw-detail { container-type: inline-size; }
+.aw-editor > div:first-child > div:last-child { flex-shrink: 0; }
+@container (max-width: 455px) {
+  .aw-detail-head { flex-wrap: wrap; gap: 10px; }
+  .aw-detail-head > div:first-child { width: 100%; }
+  .aw-detail-head > div:last-child { margin-left: auto; }
+  .aw-detail-head h2 { font-size: 18px; }
+}
+@media (max-width: 1120px) {
+  .aw-detail, .aw-editor > div { padding-inline: 16px; }
+  .aw-editor > div:first-child { gap: 8px; }
+  .aw-editor h2 { font-size: 14px; }
+}

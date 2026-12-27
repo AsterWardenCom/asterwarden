@@ -1,0 +1,837 @@
+//! Vault Import & Export (Bitwarden JSON + CSV)
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+use crate::types::{
+    CipherType, DecryptedCard, DecryptedField, DecryptedIdentity, DecryptedLogin, DecryptedSshKey,
+    VaultFolder, VaultItem,
+};
+
+/// Export decrypted vault to official Bitwarden JSON format.
+pub fn export_bitwarden_json(items: &[VaultItem], folders: &[VaultFolder]) -> String {
+    let folders_json: Vec<Value> = folders
+        .iter()
+        .map(|f| json!({ "id": f.id, "name": f.name }))
+        .collect();
+
+    let items_json: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let mut obj = json!({
+                "id": item.id,
+                "organizationId": item.organization_id,
+                "folderId": item.folder_id,
+                "type": item.cipher_type as u8,
+                "reprompt": if item.reprompt { 1 } else { 0 },
+                "name": item.name,
+                "notes": if item.notes.is_empty() { Value::Null } else { json!(item.notes) },
+                "favorite": item.favorite,
+                "fields": item.fields.iter().map(|f| json!({
+                    "name": f.name,
+                    "value": f.value,
+                    "type": if f.hidden { 1 } else { 0 },
+                })).collect::<Vec<_>>(),
+            });
+            if let Some(l) = &item.login {
+                obj["login"] = json!({
+                    "uris": l.uris.iter().map(|u| json!({ "match": Value::Null, "uri": u })).collect::<Vec<_>>(),
+                    "username": l.username,
+                    "password": l.password,
+                    "totp": if l.totp.is_empty() { Value::Null } else { json!(l.totp) },
+                });
+            }
+            if let Some(c) = &item.card {
+                obj["card"] = json!({
+                    "cardholderName": c.cardholder_name,
+                    "brand": c.brand,
+                    "number": c.number,
+                    "expMonth": c.exp_month,
+                    "expYear": c.exp_year,
+                    "code": c.code,
+                });
+            }
+            if let Some(id) = &item.identity {
+                obj["identity"] = json!({
+                    "firstName": id.first_name,
+                    "lastName": id.last_name,
+                    "company": id.company,
+                    "email": id.email,
+                    "phone": id.phone,
+                    "address1": id.address1,
+                    "city": id.city,
+                    "postalCode": id.postal_code,
+                    "country": id.country,
+                });
+            }
+            if let Some(ssh) = &item.ssh_key {
+                obj["sshKey"] = json!({
+                    "privateKey": ssh.private_key,
+                    "publicKey": ssh.public_key,
+                    "keyFingerprint": ssh.key_fingerprint,
+                });
+            }
+            if item.cipher_type == CipherType::SecureNote {
+                obj["secureNote"] = json!({ "type": 0 });
+            }
+            obj
+        })
+        .collect();
+
+    serde_json::to_string_pretty(&json!({
+        "encrypted": false,
+        "folders": folders_json,
+        "items": items_json,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Export decrypted vault to standard Bitwarden CSV format.
+pub fn export_bitwarden_csv(items: &[VaultItem], folders: &[VaultFolder]) -> String {
+    let folder_map: HashMap<&str, &str> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), f.name.as_str()))
+        .collect();
+
+    let mut out = String::from(
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n",
+    );
+
+    for item in items {
+        let folder = item
+            .folder_id
+            .as_deref()
+            .and_then(|id| folder_map.get(id).copied())
+            .unwrap_or("");
+        let fav = if item.favorite { "1" } else { "" };
+        let ctype = match item.cipher_type {
+            CipherType::Login => "login",
+            CipherType::SecureNote => "note",
+            CipherType::Card => "card",
+            CipherType::Identity => "identity",
+            CipherType::SshKey => "sshKey",
+        };
+        let fields_str = item
+            .fields
+            .iter()
+            .map(|f| format!("{}: {}", f.name, f.value))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let reprompt = if item.reprompt { "1" } else { "0" };
+        let (uri, user, pwd, totp) = if let Some(l) = &item.login {
+            (
+                l.uris.join(","),
+                l.username.as_str(),
+                l.password.as_str(),
+                l.totp.as_str(),
+            )
+        } else {
+            (String::new(), "", "", "")
+        };
+
+        let cols = [
+            csv_escape(folder),
+            csv_escape(fav),
+            csv_escape(ctype),
+            csv_escape(&item.name),
+            csv_escape(&item.notes),
+            csv_escape(&fields_str),
+            csv_escape(reprompt),
+            csv_escape(&uri),
+            csv_escape(user),
+            csv_escape(pwd),
+            csv_escape(totp),
+        ];
+        out.push_str(&cols.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// Export login items to 1Password-compatible CSV (`Title,Url,Username,Password,OTPAuth,Notes`).
+pub fn export_1password_csv(items: &[VaultItem]) -> String {
+    let mut out = String::from("Title,Url,Username,Password,OTPAuth,Notes\n");
+    for item in items {
+        let (url, user, pwd, otp) = if let Some(l) = &item.login {
+            let otp_auth = if l.totp.is_empty() {
+                String::new()
+            } else if l.totp.starts_with("otpauth://") {
+                l.totp.clone()
+            } else {
+                format!("otpauth://totp/{}?secret={}", item.name, l.totp)
+            };
+            (
+                l.uris.first().cloned().unwrap_or_default(),
+                l.username.as_str(),
+                l.password.as_str(),
+                otp_auth,
+            )
+        } else {
+            (String::new(), "", "", String::new())
+        };
+        let cols = [
+            csv_escape(&item.name),
+            csv_escape(&url),
+            csv_escape(user),
+            csv_escape(pwd),
+            csv_escape(&otp),
+            csv_escape(&item.notes),
+        ];
+        out.push_str(&cols.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// Export login items to Chrome / Edge / Safari standard Passwords CSV (`name,url,username,password,note`).
+pub fn export_chrome_csv(items: &[VaultItem]) -> String {
+    let mut out = String::from("name,url,username,password,note\n");
+    for item in items {
+        let Some(l) = &item.login else {
+            continue;
+        };
+        let cols = [
+            csv_escape(&item.name),
+            csv_escape(l.uris.first().map(String::as_str).unwrap_or("")),
+            csv_escape(&l.username),
+            csv_escape(&l.password),
+            csv_escape(&item.notes),
+        ];
+        out.push_str(&cols.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// Standard IEEE 802.3 CRC-32 for PKZIP archive headers.
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Build an uncompressed (STORE method) standard PKZIP archive in memory.
+fn build_zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+
+    for &(name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let offset = out.len() as u32;
+
+        // Local File Header (0x04034b50)
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 filename flag
+        out.extend_from_slice(&0u16.to_le_bytes()); // method: STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central Directory File Header (0x02014b50)
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        central.extend_from_slice(&0u16.to_le_bytes()); // STORE
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+
+    // End of Central Directory Record (0x06054b50)
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // central dir start disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    out
+}
+
+/// Export decrypted vault to official 1Password Unencrypted Export (`.1pux`) ZIP archive.
+pub fn export_1password_1pux(
+    items: &[VaultItem],
+    folders: &[VaultFolder],
+    account_email: &str,
+) -> Vec<u8> {
+    let now = chrono::Utc::now().timestamp();
+    let folder_map: HashMap<&str, &str> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), f.name.as_str()))
+        .collect();
+
+    let mut op_items = Vec::with_capacity(items.len());
+    for item in items {
+        let category_uuid = match item.cipher_type {
+            CipherType::Login => "001",
+            CipherType::Card => "002",
+            CipherType::SecureNote => "003",
+            CipherType::Identity => "004",
+            CipherType::SshKey => "114",
+        };
+        let mut tags = Vec::new();
+        if let Some(fid) = item.folder_id.as_deref() {
+            if let Some(fname) = folder_map.get(fid) {
+                tags.push(Value::String((*fname).to_string()));
+            }
+        }
+
+        let mut login_fields = Vec::new();
+        let mut sections = Vec::new();
+        let mut primary_url = String::new();
+        let mut urls_json = Vec::new();
+        let mut subtitle = String::new();
+
+        if let Some(l) = &item.login {
+            subtitle = l.username.clone();
+            if let Some(first) = l.uris.first() {
+                primary_url = first.clone();
+            }
+            for u in &l.uris {
+                urls_json.push(json!({ "label": "website", "url": u }));
+            }
+            login_fields.push(json!({
+                "value": l.username,
+                "id": "username",
+                "name": "username",
+                "fieldType": "T",
+                "designation": "username",
+            }));
+            login_fields.push(json!({
+                "value": l.password,
+                "id": "password",
+                "name": "password",
+                "fieldType": "P",
+                "designation": "password",
+            }));
+            if !l.totp.is_empty() {
+                let otp_uri = if l.totp.starts_with("otpauth://") {
+                    l.totp.clone()
+                } else {
+                    format!("otpauth://totp/{}?secret={}", item.name, l.totp)
+                };
+                sections.push(json!({
+                    "title": "",
+                    "name": "Section_totp",
+                    "fields": [{
+                        "title": "one-time password",
+                        "id": "TOTP_1",
+                        "value": { "totp": otp_uri },
+                        "indexAtSource": 0,
+                        "guarded": false,
+                        "multiline": false,
+                        "dontGenerate": false,
+                        "inputTraits": { "keyboard": "default", "correction": "default", "capitalization": "default" }
+                    }]
+                }));
+            }
+        }
+
+        if let Some(c) = &item.card {
+            subtitle = c.brand.clone();
+            let exp_val = match (c.exp_year.parse::<i64>(), c.exp_month.parse::<i64>()) {
+                (Ok(y), Ok(m)) => {
+                    let full_y = if y < 100 { 2000 + y } else { y };
+                    json!({ "monthYear": full_y * 100 + m })
+                }
+                _ => json!({ "string": format!("{}/{}", c.exp_month, c.exp_year) }),
+            };
+            sections.push(json!({
+                "title": "",
+                "name": "Section_card",
+                "fields": [
+                    { "title": "cardholder name", "id": "cardholder", "value": { "string": c.cardholder_name } },
+                    { "title": "type", "id": "type", "value": { "creditCardType": c.brand } },
+                    { "title": "number", "id": "ccnum", "value": { "creditCardNumber": c.number } },
+                    { "title": "verification number", "id": "cvv", "value": { "concealed": c.code } },
+                    { "title": "expiry date", "id": "expiry", "value": exp_val },
+                ]
+            }));
+        }
+
+        if let Some(id) = &item.identity {
+            subtitle = id.email.clone();
+            sections.push(json!({
+                "title": "Identification",
+                "name": "name",
+                "fields": [
+                    { "title": "first name", "id": "firstname", "value": { "string": id.first_name } },
+                    { "title": "last name", "id": "lastname", "value": { "string": id.last_name } },
+                    { "title": "company", "id": "company", "value": { "string": id.company } },
+                    { "title": "email", "id": "email", "value": { "email": { "email_address": id.email, "provider": "" } } },
+                    { "title": "phone", "id": "defphone", "value": { "phone": id.phone } },
+                ]
+            }));
+        }
+
+        if let Some(ssh) = &item.ssh_key {
+            subtitle = ssh.key_fingerprint.clone();
+            sections.push(json!({
+                "title": "",
+                "name": "Section_ssh",
+                "fields": [
+                    { "title": "private key", "id": "private_key", "value": { "concealed": ssh.private_key } },
+                    { "title": "public key", "id": "public_key", "value": { "string": ssh.public_key } },
+                    { "title": "fingerprint", "id": "fingerprint", "value": { "string": ssh.key_fingerprint } },
+                ]
+            }));
+        }
+
+        if !item.fields.is_empty() {
+            let custom: Vec<Value> = item
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let val = if f.hidden {
+                        json!({ "concealed": f.value })
+                    } else {
+                        json!({ "string": f.value })
+                    };
+                    json!({
+                        "title": f.name,
+                        "id": format!("custom_{idx}"),
+                        "value": val,
+                    })
+                })
+                .collect();
+            sections.push(json!({
+                "title": "Custom Fields",
+                "name": "Section_custom",
+                "fields": custom,
+            }));
+        }
+
+        op_items.push(json!({
+            "uuid": item.id,
+            "favIndex": if item.favorite { 1 } else { 0 },
+            "createdAt": now,
+            "updatedAt": now,
+            "state": "active",
+            "categoryUuid": category_uuid,
+            "details": {
+                "loginFields": login_fields,
+                "notesPlain": item.notes,
+                "sections": sections,
+                "passwordHistory": [],
+            },
+            "overview": {
+                "subtitle": subtitle,
+                "urls": urls_json,
+                "title": item.name,
+                "url": primary_url,
+                "ps": 0,
+                "pbe": 0.0,
+                "pgrng": false,
+                "tags": tags,
+            }
+        }));
+    }
+
+    let email = if account_email.is_empty() {
+        "user@asterwarden.com"
+    } else {
+        account_email
+    };
+
+    let export_attrs = serde_json::to_vec(&json!({
+        "version": 3,
+        "description": "1Password Export from Aster Warden",
+        "createdAt": now,
+    }))
+    .unwrap_or_default();
+
+    let export_data = serde_json::to_vec(&json!({
+        "accounts": [{
+            "attrs": {
+                "accountName": "Aster Warden",
+                "name": email,
+                "avatar": "",
+                "email": email,
+                "uuid": uuid::Uuid::new_v4().to_string(),
+                "domain": "https://asterwarden.com",
+            },
+            "vaults": [{
+                "attrs": {
+                    "uuid": uuid::Uuid::new_v4().to_string(),
+                    "desc": "Exported from Aster Warden",
+                    "avatar": "",
+                    "name": "Private",
+                    "type": "P",
+                },
+                "items": op_items,
+            }]
+        }]
+    }))
+    .unwrap_or_default();
+
+    build_zip_store(&[
+        ("export.attributes", &export_attrs),
+        ("export.data", &export_data),
+    ])
+}
+
+/// Base64-encoded `.1pux` export helper for JSON-RPC / JNI mobile bridges.
+pub fn export_1password_1pux_base64(
+    items: &[VaultItem],
+    folders: &[VaultFolder],
+    account_email: &str,
+) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let bytes = export_1password_1pux(items, folders, account_email);
+    STANDARD.encode(bytes)
+}
+
+/// Parse an unencrypted Bitwarden JSON export into `VaultItem`s ready for encrypted import.
+pub fn parse_bitwarden_json_import(raw: &str) -> Result<Vec<VaultItem>, String> {
+    let root: Value = serde_json::from_str(raw).map_err(|e| format!("JSON 格式无效: {e}"))?;
+    if root.get("encrypted").and_then(|v| v.as_bool()) == Some(true) {
+        return Err("暂不支持直接导入加密 JSON，请导出为未加密 Bitwarden JSON 或 CSV".into());
+    }
+    let arr = root
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "JSON 中未找到 items 数组".to_string())?;
+
+    let mut out = Vec::new();
+    for entry in arr {
+        let ctype = CipherType::from_u8(
+            entry.get("type").and_then(|v| v.as_u64()).unwrap_or(1) as u8,
+        );
+        let name = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未命名项目")
+            .to_string();
+        let notes = entry
+            .get("notes")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let favorite = entry
+            .get("favorite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let reprompt = entry.get("reprompt").and_then(|v| v.as_u64()).unwrap_or(0) > 0;
+
+        let fields = entry
+            .get("fields")
+            .and_then(|v| v.as_array())
+            .map(|fs| {
+                fs.iter()
+                    .map(|f| {
+                        let ft = f.get("type").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+                        DecryptedField {
+                            name: f.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            value: f.get("value").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            hidden: ft == 1,
+                            field_type: ft,
+                            linked_id: f.get("linkedId").and_then(|v| v.as_u64()).map(|n| n as u32),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let login = if ctype == CipherType::Login {
+            entry.get("login").map(|l| {
+                let mut uris = Vec::new();
+                let mut uri_items = Vec::new();
+                if let Some(us) = l.get("uris").and_then(|v| v.as_array()) {
+                    for u in us {
+                        if let Some(s) = u.get("uri").and_then(|s| s.as_str()) {
+                            uris.push(s.to_string());
+                            uri_items.push(crate::types::DecryptedUri {
+                                uri: s.to_string(),
+                                match_type: u.get("match").and_then(|v| v.as_u64()).map(|n| n as u8),
+                            });
+                        }
+                    }
+                }
+                DecryptedLogin {
+                    username: l.get("username").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    password: l.get("password").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    totp: l.get("totp").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    uris,
+                    uri_items,
+                    has_passkey: false,
+                    password_revision_date: l
+                        .get("passwordRevisionDate")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                }
+            })
+        } else {
+            None
+        };
+
+        let card = if ctype == CipherType::Card {
+            entry.get("card").map(|c| DecryptedCard {
+                cardholder_name: c.get("cardholderName").and_then(|v| v.as_str()).unwrap_or("").into(),
+                brand: c.get("brand").and_then(|v| v.as_str()).unwrap_or("").into(),
+                number: c.get("number").and_then(|v| v.as_str()).unwrap_or("").into(),
+                exp_month: c.get("expMonth").and_then(|v| v.as_str()).unwrap_or("").into(),
+                exp_year: c.get("expYear").and_then(|v| v.as_str()).unwrap_or("").into(),
+                code: c.get("code").and_then(|v| v.as_str()).unwrap_or("").into(),
+            })
+        } else {
+            None
+        };
+
+        let identity = if ctype == CipherType::Identity {
+            entry.get("identity").map(|id| DecryptedIdentity {
+                title: id.get("title").and_then(|v| v.as_str()).unwrap_or("").into(),
+                first_name: id.get("firstName").and_then(|v| v.as_str()).unwrap_or("").into(),
+                middle_name: id.get("middleName").and_then(|v| v.as_str()).unwrap_or("").into(),
+                last_name: id.get("lastName").and_then(|v| v.as_str()).unwrap_or("").into(),
+                company: id.get("company").and_then(|v| v.as_str()).unwrap_or("").into(),
+                email: id.get("email").and_then(|v| v.as_str()).unwrap_or("").into(),
+                phone: id.get("phone").and_then(|v| v.as_str()).unwrap_or("").into(),
+                address1: id.get("address1").and_then(|v| v.as_str()).unwrap_or("").into(),
+                address2: id.get("address2").and_then(|v| v.as_str()).unwrap_or("").into(),
+                address3: id.get("address3").and_then(|v| v.as_str()).unwrap_or("").into(),
+                city: id.get("city").and_then(|v| v.as_str()).unwrap_or("").into(),
+                state: id.get("state").and_then(|v| v.as_str()).unwrap_or("").into(),
+                postal_code: id.get("postalCode").and_then(|v| v.as_str()).unwrap_or("").into(),
+                country: id.get("country").and_then(|v| v.as_str()).unwrap_or("").into(),
+                ssn: id.get("ssn").and_then(|v| v.as_str()).unwrap_or("").into(),
+                username: id.get("username").and_then(|v| v.as_str()).unwrap_or("").into(),
+                passport_number: id.get("passportNumber").and_then(|v| v.as_str()).unwrap_or("").into(),
+                license_number: id.get("licenseNumber").and_then(|v| v.as_str()).unwrap_or("").into(),
+            })
+        } else {
+            None
+        };
+
+        let ssh_key = if ctype == CipherType::SshKey {
+            entry.get("sshKey").map(|s| DecryptedSshKey {
+                private_key: s.get("privateKey").and_then(|v| v.as_str()).unwrap_or("").into(),
+                public_key: s.get("publicKey").and_then(|v| v.as_str()).unwrap_or("").into(),
+                key_fingerprint: s.get("keyFingerprint").and_then(|v| v.as_str()).unwrap_or("").into(),
+            })
+        } else {
+            None
+        };
+
+        out.push(VaultItem {
+            id: String::new(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: ctype,
+            name,
+            notes,
+            favorite,
+            reprompt,
+            login,
+            card,
+            identity,
+            ssh_key,
+            fields,
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Official Bitwarden Password-Protected Encrypted JSON Export (`passwordProtected: true`).
+/// 100% compatible with official Bitwarden Web Vault / Desktop / CLI encrypted import!
+pub fn export_bitwarden_encrypted_json(
+    items: &[VaultItem],
+    folders: &[VaultFolder],
+    export_password: &str,
+) -> Result<String, String> {
+    use crate::crypto::{encrypt_string, make_master_key, stretch_master_key};
+    use crate::types::KdfConfig;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use rand::RngCore;
+
+    if export_password.is_empty() {
+        return Err("加密导出密码不能为空".into());
+    }
+    let plain_json = export_bitwarden_json(items, folders);
+    let mut salt_bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut salt_bytes);
+    let salt = B64.encode(salt_bytes);
+
+    let kdf = KdfConfig {
+        kdf: 0,
+        kdf_iterations: 600_000,
+        kdf_memory: None,
+        kdf_parallelism: None,
+    };
+    let mk = make_master_key(export_password, &salt, &kdf).map_err(|e| e.to_string())?;
+    let key = stretch_master_key(&mk);
+
+    let validation = encrypt_string(&uuid::Uuid::new_v4().to_string(), &key)
+        .map_err(|e| e.to_string())?;
+    let data = encrypt_string(&plain_json, &key).map_err(|e| e.to_string())?;
+
+    let payload = serde_json::json!({
+        "encrypted": true,
+        "passwordProtected": true,
+        "salt": salt,
+        "kdfIterations": 600_000,
+        "kdfType": 0,
+        "encKeyValidation_DO_NOT_EDIT": validation,
+        "data": data,
+    });
+    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+}
+
+/// Import either plaintext OR Bitwarden Password-Protected Encrypted JSON.
+pub fn parse_bitwarden_any_json_import(
+    raw_json: &str,
+    password: Option<&str>,
+) -> Result<Vec<VaultItem>, String> {
+    use crate::crypto::{decrypt_string, make_master_key, stretch_master_key};
+    use crate::types::KdfConfig;
+
+    let v: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("JSON 格式无效: {e}"))?;
+    if v.get("encrypted").and_then(|b| b.as_bool()).unwrap_or(false) {
+        if !v
+            .get("passwordProtected")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+        {
+            return Err("此文件为账号密钥加密 JSON，请使用密码保护加密 JSON 或明文 JSON 导入".into());
+        }
+        let pwd = password
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| "此文件已加密，请输入导出密码".to_string())?;
+        let salt = v
+            .get("salt")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| "缺少 salt 字段".to_string())?;
+        let kdf = KdfConfig {
+            kdf: v.get("kdfType").and_then(|n| n.as_u64()).unwrap_or(0) as u8,
+            kdf_iterations: v
+                .get("kdfIterations")
+                .and_then(|n| n.as_u64())
+                .unwrap_or(600_000) as u32,
+            kdf_memory: v.get("kdfMemory").and_then(|n| n.as_u64()).map(|n| n as u32),
+            kdf_parallelism: v
+                .get("kdfParallelism")
+                .and_then(|n| n.as_u64())
+                .map(|n| n as u32),
+        };
+        let mk = make_master_key(pwd, salt, &kdf).map_err(|e| e.to_string())?;
+        let key = stretch_master_key(&mk);
+        if let Some(val_enc) = v.get("encKeyValidation_DO_NOT_EDIT").and_then(|s| s.as_str()) {
+            decrypt_string(Some(val_enc), &key).map_err(|_| "导入密码错误，无法解密".to_string())?;
+        }
+        let data_enc = v
+            .get("data")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| "缺少加密 data 字段".to_string())?;
+        let plain_json =
+            decrypt_string(Some(data_enc), &key).map_err(|_| "解密 data 失败".to_string())?;
+        return parse_bitwarden_json_import(&plain_json);
+    }
+    parse_bitwarden_json_import(raw_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_valid_1pux_zip_archive() {
+        let item = VaultItem {
+            id: "item-1".into(),
+            cipher_type: CipherType::Login,
+            name: "GitHub".into(),
+            notes: "dev account".into(),
+            favorite: true,
+            reprompt: false,
+            folder_id: Some("f-1".into()),
+            organization_id: None,
+            collection_ids: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            fields: vec![],
+            attachments: vec![],
+            password_history: vec![],
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: "S3curePassword!".into(),
+                totp: "JBSWY3DPEHPK3PXP".into(),
+                uris: vec!["https://github.com".into()],
+                uri_items: vec![],
+                has_passkey: false,
+                password_revision_date: None,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+        };
+        let folders = vec![VaultFolder {
+            id: "f-1".into(),
+            name: "Work".into(),
+        }];
+        let zip_bytes = export_1password_1pux(&[item], &folders, "alice@example.com");
+        // Local file header magic PK\x03\x04
+        assert_eq!(&zip_bytes[0..4], b"PK\x03\x04");
+        // Contains EOCD magic PK\x05\x06
+        assert!(zip_bytes.windows(4).any(|w| w == b"PK\x05\x06"));
+        // Contains both standard 1PUX files & payload
+        let as_lossy = String::from_utf8_lossy(&zip_bytes);
+        assert!(as_lossy.contains("export.attributes"));
+        assert!(as_lossy.contains("export.data"));
+        assert!(as_lossy.contains("alice@example.com"));
+        assert!(as_lossy.contains("otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP"));
+    }
+}

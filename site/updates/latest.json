@@ -1,0 +1,32 @@
+{
+  "version": "1.1.0",
+  "coreVersion": "1.1.0",
+  "pubDate": "2026-12-27T00:00:00Z",
+  "protocolSupport": [
+    "Bitwarden V1",
+    "Bitwarden V2"
+  ],
+  "releaseUrl": "https://github.com/AsterWardenCom/asterwarden/releases",
+  "notes": {
+    "zh-CN": "• 完整支持 Bitwarden Cloud 与自托管 Vaultwarden 的 V1 / V2 账户协议\n• 桌面端安装包内置 aw CLI，支持自动写入 PATH 与设置页一键管理\n• 支持 10 种内置扩展模板、自定义模板、BIP-39 加密钱包生成与内置 OpenSSH Agent",
+    "en": "• Full support for Bitwarden Cloud and self-hosted Vaultwarden V1 & V2 accounts\n• Desktop installers bundle the aw CLI with automatic PATH registration and Settings management\n• Includes 10 built-in extended templates, custom templates, BIP-39 wallet generation, and OpenSSH Agent"
+  },
+  "assets": {
+    "win-x64": {
+      "url": "",
+      "sha256": ""
+    },
+    "mac-arm64": {
+      "url": "",
+      "sha256": ""
+    },
+    "mac-x64": {
+      "url": "",
+      "sha256": ""
+    },
+    "linux-x64": {
+      "url": "",
+      "sha256": ""
+    }
+  }
+}

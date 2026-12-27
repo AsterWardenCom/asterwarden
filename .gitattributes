@@ -1,0 +1,20 @@
+# Normalize text line endings across Windows dev machines and Linux/macOS CI runners
+* text=auto
+
+# Shell scripts & Gradle wrapper MUST always use LF so Linux VPS runners never hit CRLF errors
+*.sh text eol=lf
+gradlew text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Windows scripts keep CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.ico binary
+*.jpg binary
+*.webp binary
+*.jar binary

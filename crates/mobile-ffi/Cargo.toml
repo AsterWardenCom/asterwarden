@@ -1,0 +1,24 @@
+[package]
+name = "asterwarden-mobile-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "asterwarden_mobile"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+v2-create = ["v2-preview", "asterwarden-core/v2-create"]
+v2-preview = ["asterwarden-core/v2-preview"]
+
+[dependencies]
+asterwarden-core = { path = "../core" }
+base64.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

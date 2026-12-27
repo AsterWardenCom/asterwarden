@@ -1,0 +1,805 @@
+import { frequentUsernames } from '@asterwarden/shared';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  AlertCircle,
+  Dices,
+  KeyRound,
+  Send as SendIcon,
+  Settings,
+} from 'lucide-react';
+import {
+  createTranslator,
+  getAllTemplates,
+  resolveLocale,
+} from '@asterwarden/shared';
+import {
+  CipherType,
+  DEFAULT_SETTINGS,
+  VaultItem,
+  VaultStateSnapshot,
+} from '../core/types';
+import { analyzeVaultSecurity } from '../core/watchtower';
+import { getActiveTabInfo, vaultClient } from '../shared/chrome-client';
+import { ExtensionI18nProvider } from './i18n';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { AuthView } from './components/AuthView';
+import { VaultListView } from './components/VaultListView';
+
+const DeviceRequestsView = React.lazy(() => import('./components/DeviceRequestsView').then(m => ({ default: m.DeviceRequestsView })));
+const GeneratorView = React.lazy(() => import('./components/GeneratorView').then(m => ({ default: m.GeneratorView })));
+const ItemEditorView = React.lazy(() => import('./components/ItemEditorView').then(m => ({ default: m.ItemEditorView })));
+const SendView = React.lazy(() => import('./components/SendView').then(m => ({ default: m.SendView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const WatchtowerView = React.lazy(() => import('./components/WatchtowerView').then(m => ({ default: m.WatchtowerView })));
+const ItemDetailView = React.lazy(() => import('./components/ItemDetailView').then(m => ({ default: m.ItemDetailView })));
+
+type BottomTab = 'vault' | 'generator' | 'send' | 'settings';
+
+export function App() {
+  const [state, setState] = useState<VaultStateSnapshot | null>(null);
+  const [activeUrl, setActiveUrl] = useState('');
+  const [activeTab, setActiveTab] = useState<BottomTab>('vault');
+  const [addingAccount, setAddingAccount] = useState<{
+    email?: string;
+    server?: { preset: 'us' | 'eu' | 'custom'; baseUrl?: string };
+  } | null>(null);
+  const [showWatchtower, setShowWatchtower] = useState(false);
+  const [showDeviceRequests, setShowDeviceRequests] = useState(false);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{
+    item?: VaultItem;
+    type?: CipherType;
+    templateId?: string;
+    organizationId?: string | null;
+    collectionIds?: string[];
+  } | null>(null);
+  const editorGuard = useRef({dirty: false, saving: false});
+  const [discard, setDiscard] = useState<(() => void) | null>(null);
+  const leaveEditor = useCallback((action: () => void) => {
+    if (editorGuard.current.saving) return;
+    if (editorGuard.current.dirty) { setDiscard(() => action); return; }
+    action();
+  }, []);
+  const [syncing, setSyncing] = useState(false);
+  const [refreshingSends, setRefreshingSends] = useState(false);
+  const [toast, setToast] = useState<{ message: string; kind: 'ok' | 'err' } | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const clipboardTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const languagePref = state?.settings.language ?? DEFAULT_SETTINGS.language ?? 'auto';
+  const locale = useMemo(() => resolveLocale(languagePref), [languagePref]);
+  const { L, t, localizeError } = useMemo(() => createTranslator(locale), [locale]);
+  const allTemplates = useMemo(() => getAllTemplates(state?.items || []), [state?.items]);
+
+  const showToast = useCallback(
+    (message: string, kind: 'ok' | 'err' = 'ok') => {
+      const display = kind === 'err' ? localizeError(message) : message;
+      setToast({ message: display, kind });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), kind === 'err' ? 3600 : 2400);
+    },
+    [localizeError],
+  );
+
+  // Load initial state + active tab URL, and react live when background finishes WebAuthn unlock, sync, or auto-lock
+  useEffect(() => {
+    const refreshState = (checkStaleSync = false) => {
+      vaultClient.getState().then((res) => {
+        if (!res.ok) return;
+        setState(res.data);
+        if (
+          checkStaleSync &&
+          res.data.status === 'unlocked' &&
+          !res.data.account?.isDemo
+        ) {
+          vaultClient.checkRevisionSync().then((syncRes) => {
+            if (syncRes.ok && syncRes.data.changed) setState(syncRes.data.state);
+          }).catch(() => {});
+        }
+      });
+    };
+
+    refreshState(true);
+    getActiveTabInfo().then((info) => setActiveUrl(info.url));
+
+    if (vaultClient.isExtension) {
+      const visibilityPort = chrome.runtime.connect({name: 'vault-popup'});
+      const onRuntimeMsg = (msg: { type?: string; state?: VaultStateSnapshot; reason?: string }) => {
+        if (msg?.type === 'VAULT_STATE_UPDATED' && msg.state) {
+          setState(msg.state);
+          if (msg.reason === 'webauthn') {
+            showToast('Passkey 验证成功，密码库已解锁');
+          }
+        } else if (msg?.type === 'CLEAR_CLIPBOARD_NOW') {
+          navigator.clipboard.writeText('').catch(() => {});
+        }
+      };
+      const onStorageChange = (
+        changes: Record<string, chrome.storage.StorageChange>,
+        areaName: string
+      ) => {
+        if ((areaName === 'session' && (changes.aw_session_user_key_b64 || changes.aw_session_v2_key_b64)) ||
+            (areaName === 'local' && (changes.aw_encrypted_sync || Object.values(changes).some(change => change.newValue === undefined)))) {
+          refreshState();
+        }
+      };
+
+      chrome.runtime.onMessage.addListener(onRuntimeMsg);
+      chrome.storage?.onChanged?.addListener(onStorageChange);
+      return () => {
+        visibilityPort.disconnect();
+        chrome.runtime.onMessage.removeListener(onRuntimeMsg);
+        chrome.storage?.onChanged?.removeListener(onStorageChange);
+      };
+    }
+  }, [showToast]);
+
+  // Apply Light / Dark / System theme to document root
+  const theme = state?.settings.theme ?? DEFAULT_SETTINGS.theme;
+  useEffect(() => {
+    const root = document.documentElement;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = theme === 'dark' || (theme === 'system' && media.matches);
+      root.classList.toggle('dark', dark);
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [theme]);
+
+  useEffect(() => {
+    if (state?.status !== 'unlocked') {
+      setEditing(null); setSelectedItemId(null); setDiscard(null);
+    }
+  }, [state?.status]);
+
+  // Global keyboard shortcuts inside popup (Ctrl/Cmd+K for search, Escape to go back)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (discard) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault();
+        if (e.key === 'Escape') setDiscard(null);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && editing) {
+        e.preventDefault();
+        document.querySelector<HTMLFormElement>('[data-vault-editor]')?.requestSubmit();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        leaveEditor(() => {
+          setEditing(null);
+          setSelectedItemId(null);
+          setActiveTab('vault');
+          setTimeout(() => searchInputRef.current?.focus(), 20);
+        });
+      } else if (e.key === 'Escape') {
+        if (editing) leaveEditor(() => setEditing(null));
+        else if (selectedItemId) setSelectedItemId(null);
+        else if (showDeviceRequests) setShowDeviceRequests(false);
+        else if (showWatchtower) setShowWatchtower(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editing, selectedItemId, showDeviceRequests, showWatchtower, discard, leaveEditor]);
+
+  const handleCopy = useCallback(
+    async (value: string, label: string) => {
+      try {
+        await navigator.clipboard.writeText(value);
+        const clearSec = state?.settings.clipboardClearSeconds ?? 30;
+        showToast(
+          clearSec > 0 ? `已复制${label} · ${clearSec}秒后自动清空` : `已复制${label}`
+        );
+        if (clipboardTimerRef.current) window.clearTimeout(clipboardTimerRef.current);
+        if (clearSec > 0) {
+          if (vaultClient.isExtension) {
+            void vaultClient.scheduleClipboardClear(clearSec);
+          }
+          clipboardTimerRef.current = window.setTimeout(() => {
+            navigator.clipboard.writeText('').catch(() => {});
+          }, clearSec * 1000);
+        }
+      } catch {
+        showToast('剪贴板写入失败', 'err');
+      }
+    },
+    [showToast, state?.settings.clipboardClearSeconds]
+  );
+
+  const selectedItem = useMemo(
+    () =>
+      state?.items.find((i) => i.id === selectedItemId) ??
+      state?.trashedItems?.find((i) => i.id === selectedItemId) ??
+      null,
+    [state?.items, state?.trashedItems, selectedItemId]
+  );
+
+  const watchtowerSummary = useMemo(() => {
+    if (activeTab !== 'settings' || state?.status !== 'unlocked') return { score: 100, issues: 0 };
+    const r = analyzeVaultSecurity(state.items);
+    return {
+      score: r.score,
+      issues: r.weakItems.length + r.reusedGroups.length + r.unsecuredHttpItems.length,
+    };
+  }, [activeTab, state?.status, state?.items]);
+
+  const selectedReusedCount = useMemo(() => {
+    if (!selectedItem?.login?.password || !state) return 0;
+    return state.items.filter(
+      (i) => i.type === CipherType.Login && i.login?.password === selectedItem.login!.password
+    ).length;
+  }, [selectedItem, state]);
+
+  const handleRefreshSends = useCallback(async (silent = false) => {
+    setRefreshingSends(true);
+    const res = await vaultClient.refreshSends();
+    setRefreshingSends(false);
+    if (res.ok) {
+      setState(res.data);
+      if (!silent) showToast('已刷新 Send 状态');
+    } else if (!silent) {
+      showToast(res.error, 'err');
+    }
+  }, [showToast]);
+
+  // Automatically fetch latest Send access counts whenever switching to Send tab
+  useEffect(() => {
+    if (activeTab === 'send' && state?.status === 'unlocked') {
+      handleRefreshSends(true);
+    }
+  }, [activeTab, state?.status, handleRefreshSends]);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    const res = await vaultClient.sync().finally(() => setSyncing(false));
+    if (!res.ok) { const latest = await vaultClient.getState(); if (latest.ok) setState(latest.data); }
+    if (res.ok) {
+      setState(res.data);
+      showToast('已与 Bitwarden 完成加密同步');
+    } else {
+      showToast(res.error, 'err');
+    }
+  };
+
+  const handleAutofill = async (item: VaultItem) => {
+    const res = await vaultClient.autofillActiveTab(item.id);
+    if (res.ok) {
+      if (res.data.totp) {
+        navigator.clipboard.writeText(res.data.totp).catch(() => {});
+        const clearSec = state?.settings.clipboardClearSeconds ?? 30;
+        if (clearSec > 0 && vaultClient.isExtension) {
+          void vaultClient.scheduleClipboardClear(clearSec);
+        }
+        showToast(`已填充「${item.name}」并复制 2FA 验证码`);
+      } else {
+        showToast(`已填充「${item.name}」`);
+      }
+      if (vaultClient.isExtension) {
+        setTimeout(() => window.close(), 450);
+      }
+    } else {
+      showToast(res.error || '当前页面未检测到可填充表单', 'err');
+    }
+  };
+
+  // Frame styling: exact 384x588 popup inside Chrome; centered showcase card in web preview
+  const shellClass = vaultClient.isExtension
+    ? 'w-[384px] h-[588px] overflow-hidden relative flex flex-col bg-[#F5F6F9] dark:bg-[#12151C] text-slate-900 dark:text-slate-100'
+    : 'w-[384px] h-[588px] overflow-hidden relative flex flex-col bg-[#F5F6F9] dark:bg-[#12151C] text-slate-900 dark:text-slate-100 rounded-2xl shadow-2xl border border-slate-200/80 dark:border-slate-800';
+
+  const content = !state ? (
+    <div className="flex-1 flex items-center justify-center">
+      <div className="w-6 h-6 border-2 border-blue-500/30 border-t-blue-600 rounded-full animate-spin" />
+    </div>
+  ) : state.status !== 'unlocked' || addingAccount !== null ? (
+    <AuthView
+      mode={addingAccount !== null || state.status === 'unlocked' ? 'logged_out' : state.status}
+      account={state.account}
+      accounts={state.accounts || []}
+      desktopAccount={state.desktopAccount || null}
+      prefillAccount={addingAccount || undefined}
+      onCancelAddAccount={addingAccount !== null ? () => setAddingAccount(null) : undefined}
+      onStartAddAccount={(prefill) => setAddingAccount(prefill || {})}
+      onSwitchAccount={async (accountId) => {
+        const res = await vaultClient.switchAccount(accountId);
+        if (res.ok) {
+          setState(res.data);
+          setAddingAccount(null);
+          setSelectedItemId(null);
+          setEditing(null);
+          showToast(L('已切换账号并同步桌面端', 'Switched account & notified desktop'));
+        } else {
+          showToast(res.error, 'err');
+        }
+      }}
+      onLogin={async (params) => {
+        const res = await vaultClient.login(params);
+        if (res.ok) {
+          setState(res.data);
+          setAddingAccount(null);
+          return { ok: true };
+        }
+        return { ok: false, error: res.error, challenge: res.challenge };
+      }}
+      onStartWebAuthn2fa={async (params) => {
+        const res = await vaultClient.startWebAuthn2fa(params);
+        if (res.ok) return { ok: true };
+        return { ok: false, error: res.error };
+      }}
+      onSendEmail2fa={async (params) => {
+        const res = await vaultClient.sendEmail2fa(params);
+        if (res.ok) return { ok: true };
+        return { ok: false, error: res.error };
+      }}
+      onUnlock={async (masterPassword) => {
+        const res = await vaultClient.unlock(masterPassword);
+        if (res.ok) {
+          setState(res.data);
+          return { ok: true };
+        }
+        return { ok: false, error: res.error };
+      }}
+      onUnlockWithDesktop={async () => {
+        const res = await vaultClient.unlockWithDesktop();
+        if (res.ok) {
+          setState(res.data);
+          showToast('已通过桌面端 Windows Hello 解锁');
+          return { ok: true };
+        }
+        return { ok: false, error: res.error };
+      }}
+      onLogout={async () => {
+        const res = await vaultClient.logout();
+        if (res.ok) {
+          setState(res.data);
+          setSelectedItemId(null);
+          setEditing(null);
+        }
+      }}
+    />
+  ) : (
+    <>
+      {/* Keep the list mounted to preserve scroll position while other views load. */}
+      <div className="flex-1 min-h-0 overflow-hidden relative">
+        <div
+          className={
+            !editing && !selectedItem && activeTab === 'vault' ? 'h-full' : 'hidden'
+          }
+        >
+          <VaultListView
+            items={state.items}
+            trashedItems={state.trashedItems || []}
+            folders={state.folders}
+            organizations={state.organizations || []}
+            collections={state.collections || []}
+            activeUrl={activeUrl}
+            iconBaseUrl={state.iconBaseUrl}
+            showFavicons={state.settings.showFavicons}
+            syncing={syncing}
+            searchInputRef={searchInputRef}
+            onSync={handleSync}
+            onLock={async () => {
+              const res = await vaultClient.lock();
+              if (res.ok) {
+                setState(res.data);
+                setSelectedItemId(null);
+                setEditing(null);
+              }
+            }}
+            onSelectItem={(item) => setSelectedItemId(item.id)}
+            onCreateItem={(type, templateId, orgContext) =>
+              setEditing({
+                type,
+                templateId,
+                organizationId: orgContext?.organizationId ?? null,
+                collectionIds: orgContext?.collectionIds ?? [],
+              })
+            }
+            templates={allTemplates}
+            onAutofill={handleAutofill}
+            onCopy={handleCopy}
+          />
+        </div>
+
+        <React.Suspense fallback={
+          <div className="m-auto p-4 text-center text-sm text-slate-500" role="status">{L('正在加载…', 'Loading…')}</div>
+        }>
+          {editing ? (
+            <ItemEditorView
+              initialItem={editing.item}
+              initialType={editing.type}
+              initialTemplateId={editing.templateId}
+              defaultOrganizationId={editing.organizationId}
+              defaultCollectionIds={editing.collectionIds}
+              templates={allTemplates}
+              activeUrl={activeUrl}
+              folders={state.folders}
+              organizations={state.organizations || []}
+              collections={state.collections || []}
+              guard={editorGuard}
+                usernameOptions={frequentUsernames(state.items)}
+              onCancel={() => leaveEditor(() => setEditing(null))}
+              onSave={async (itemData, id) => {
+                const res = await vaultClient.saveItem(itemData, id);
+                if (res.ok) {
+                  setState(res.data);
+                  setEditing(null);
+                  showToast(id ? L('已更新项目','Item updated') : L('已保存到密码库','Saved to vault'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+            />
+          ) : selectedItem ? (
+            <ItemDetailView
+              item={selectedItem}
+              templates={allTemplates}
+              folders={state.folders}
+              organizations={state.organizations || []}
+              collections={state.collections || []}
+              iconBaseUrl={state.iconBaseUrl}
+              showFavicons={state.settings.showFavicons}
+              reusedCount={selectedReusedCount}
+              onBack={() => setSelectedItemId(null)}
+              onEdit={() => setEditing({ item: selectedItem })}
+              onUpdateFields={async (fields) => {
+                const { id, edit: _e, viewPassword: _vp, ...rest } = selectedItem;
+                const res = await vaultClient.saveItem({ ...rest, fields }, id);
+                if (res.ok) setState(res.data);
+              }}
+              onArchive={async () => {
+                const res = await vaultClient.setArchived(selectedItem.id, !selectedItem.archivedDate);
+                if (res.ok) { setState(res.data); setSelectedItemId(null); }
+                else showToast(res.error, 'err');
+              }}
+              onDelete={async () => {
+                const res = await vaultClient.deleteItem(selectedItem.id);
+                if (res.ok) {
+                  setState(res.data);
+                  setSelectedItemId(null);
+                  showToast(L('项目已移至回收站', 'Moved item to Trash'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onRestore={
+                selectedItem.deletedDate
+                  ? async () => {
+                      const res = await vaultClient.restoreItem(selectedItem.id);
+                      if (res.ok) {
+                        setState(res.data);
+                        setSelectedItemId(null);
+                        showToast(L('项目已从回收站恢复', 'Restored item from Trash'));
+                      } else {
+                        showToast(res.error, 'err');
+                      }
+                    }
+                  : undefined
+              }
+              onToggleFavorite={async () => {
+                const res = await vaultClient.toggleFavorite(selectedItem.id);
+                if (res.ok) setState(res.data);
+                else showToast(res.error, 'err');
+              }}
+              onAutofill={() => handleAutofill(selectedItem)}
+              onCopy={handleCopy}
+              onShareToOrg={async (orgId, colIds) => {
+                const res = await vaultClient.shareItemToOrg(selectedItem.id, orgId, colIds);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(L('已共享到组织', 'Shared to organization'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onUpdateCollections={async (colIds) => {
+                const res = await vaultClient.updateItemCollections(selectedItem.id, colIds);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(L('已更新组织集合', 'Updated collections'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onUploadAttachment={
+                state.isV2
+                  ? undefined
+                  : async (file) => {
+                      if (file.size > 25 * 1024 * 1024) {
+                        showToast('浏览器插件附件上限为 25 MB', 'err');
+                        return;
+                      }
+                      const buf = new Uint8Array(await file.arrayBuffer());
+                      let bin = '';
+                      for (let i = 0; i < buf.length; i += 0x8000) {
+                        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+                      }
+                      const res = await vaultClient.uploadAttachment(selectedItem.id, file.name, btoa(bin));
+                      if (res.ok) {
+                        setState(res.data);
+                        showToast(`已加密上传附件「${file.name}」`);
+                      } else {
+                        showToast(res.error, 'err');
+                      }
+                    }
+              }
+              onDownloadAttachment={
+                state.isV2
+                  ? undefined
+                  : async (att) => {
+                      const res = await vaultClient.downloadAttachment(selectedItem.id, att.id);
+                      if (!res.ok) {
+                        showToast(res.error, 'err');
+                        return;
+                      }
+                      const bin = atob(res.data.dataBase64);
+                      const bytes = new Uint8Array(bin.length);
+                      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = res.data.fileName || att.fileName || 'attachment.bin';
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      setTimeout(() => URL.revokeObjectURL(url), 5000);
+                      showToast(`已解密下载「${a.download}」`);
+                    }
+              }
+              onDeleteAttachment={
+                state.isV2
+                  ? undefined
+                  : async (attachmentId) => {
+                      const res = await vaultClient.deleteAttachment(selectedItem.id, attachmentId);
+                      if (res.ok) {
+                        setState(res.data);
+                        showToast('附件已删除');
+                      } else {
+                        showToast(res.error, 'err');
+                      }
+                    }
+              }
+            />
+          ) : activeTab === 'vault' ? null : activeTab === 'generator' ? (
+            <GeneratorView defaultEmail={state.account?.email || ''} onCopy={handleCopy} />
+          ) : activeTab === 'send' ? (
+            <SendView
+              sends={state.sends || []}
+              refreshing={refreshingSends}
+              onRefresh={() => handleRefreshSends(false)}
+              onCreateTextSend={async (payload) => {
+                const res = await vaultClient.createTextSend(payload);
+                if (res.ok) {
+                  setState(res.data);
+                  const newest = res.data.sends[0];
+                  if (newest?.shareUrl) {
+                    handleCopy(newest.shareUrl, 'Send 分享链接');
+                  } else {
+                    showToast('已创建加密 Send');
+                  }
+                  return true;
+                }
+                showToast(res.error, 'err');
+                return false;
+              }}
+              onCreateFileSend={async (payload) => {
+                const res = await vaultClient.createFileSend(payload);
+                if (res.ok) {
+                  setState(res.data);
+                  const newest = res.data.sends[0];
+                  if (newest?.shareUrl) {
+                    handleCopy(newest.shareUrl, '文件 Send 分享链接');
+                  } else {
+                    showToast('已加密上传文件 Send');
+                  }
+                  return true;
+                }
+                showToast(res.error, 'err');
+                return false;
+              }}
+              onDeleteSend={async (id) => {
+                const res = await vaultClient.deleteSend(id);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast('已删除 Send');
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onCopy={handleCopy}
+            />
+          ) : showDeviceRequests ? (
+            <DeviceRequestsView
+              onBack={() => setShowDeviceRequests(false)}
+              onToast={showToast}
+            />
+          ) : showWatchtower ? (
+            <WatchtowerView
+              items={state.items}
+              iconBaseUrl={state.iconBaseUrl}
+              showFavicons={state.settings.showFavicons}
+              onBack={() => setShowWatchtower(false)}
+              onSelectItem={(item) => {
+                setShowWatchtower(false);
+                setSelectedItemId(item.id);
+                setActiveTab('vault');
+              }}
+            />
+          ) : (
+            <SettingsView
+              account={state.account!}
+              accounts={state.accounts || []}
+              desktopAccount={state.desktopAccount || null}
+              isV2={Boolean(state.isV2)}
+              folders={state.folders}
+              settings={state.settings}
+              syncing={syncing}
+              watchtowerScore={watchtowerSummary.score}
+              watchtowerIssues={watchtowerSummary.issues}
+              onOpenWatchtower={() => setShowWatchtower(true)}
+              onOpenDeviceRequests={() => setShowDeviceRequests(true)}
+              onSwitchAccount={async (accountId) => {
+                const res = await vaultClient.switchAccount(accountId);
+                if (res.ok) {
+                  setState(res.data);
+                  setSelectedItemId(null);
+                  setEditing(null);
+                  showToast(L('已切换账号并同步桌面端', 'Switched account & notified desktop'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onAddAccount={(prefill) => setAddingAccount(prefill || {})}
+              onUpdateSettings={async (partial) => {
+                const res = await vaultClient.updateSettings(partial);
+                if (res.ok) setState(res.data);
+              }}
+              onSync={handleSync}
+              onCreateFolder={async (name) => {
+                const res = await vaultClient.createFolder(name);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(`已创建加密文件夹「${name}」`);
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onRenameFolder={async (id, name) => {
+                const res = await vaultClient.renameFolder(id, name);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(L(`已重命名文件夹「${name}」`, `Renamed folder "${name}"`));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onDeleteFolder={async (id) => {
+                const res = await vaultClient.deleteFolder(id);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(L('已删除文件夹', 'Folder deleted'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onLock={async () => {
+                const res = await vaultClient.lock();
+                if (res.ok) {
+                  setState(res.data);
+                  setSelectedItemId(null);
+                  setEditing(null);
+                  setShowWatchtower(false);
+                  setShowDeviceRequests(false);
+                }
+              }}
+              onLogout={async () => {
+                const res = await vaultClient.logout();
+                if (res.ok) {
+                  setState(res.data);
+                  setSelectedItemId(null);
+                  setEditing(null);
+                  setShowWatchtower(false);
+                  setShowDeviceRequests(false);
+                }
+              }}
+              onToast={showToast}
+            />
+          )}
+        </React.Suspense>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(discard)}
+        title={L('放弃未保存的修改？', 'Discard unsaved changes?')}
+        description={L('离开后将无法恢复本次修改，包括新生成的密码。', 'Leaving will discard your changes, including any newly generated password.')}
+        confirmLabel={L('放弃修改', 'Discard')}
+        onCancel={() => setDiscard(null)}
+        onConfirm={() => { setDiscard(null); discard?.(); }}
+      />
+      {/* Bottom Floating Tab Bar (hidden when editing) */}
+      {!editing && (
+        <nav
+          className="shrink-0 grid grid-cols-4 px-2 py-1.5 bg-white/95 dark:bg-[#171B24]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/90"
+        >
+          {(
+            [
+              { id: 'vault', label: L('密码库', 'Vault'), icon: KeyRound },
+              { id: 'generator', label: t('generator'), icon: Dices },
+              { id: 'send', label: 'Send', icon: SendIcon },
+              { id: 'settings', label: t('settings'), icon: Settings },
+            ] as Array<{
+              id: BottomTab;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+            }>
+          ).map((tab) => {
+            const active = !selectedItem && activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setSelectedItemId(null);
+                  setShowWatchtower(false);
+                  setShowDeviceRequests(false);
+                  setActiveTab(tab.id);
+                }}
+                className={`relative flex flex-col items-center justify-center py-1 rounded-xl transition cursor-pointer ${
+                  active
+                    ? 'text-[#0A66FF] dark:text-blue-400'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <tab.icon className="w-[18px] h-[18px]" />
+                <span className="mt-0.5 text-[10px] font-medium">{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+    </>
+  );
+
+  const toastOverlay = toast && (
+    <div role={toast.kind === 'err' ? 'alert' : 'status'} className="pointer-events-none absolute bottom-16 inset-x-3 flex justify-center z-50 animate-fade-up">
+      <div
+        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium shadow-lg break-words ${
+          toast.kind === 'err'
+            ? 'bg-rose-600 text-white'
+            : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+        }`}
+      >
+        {toast.kind === 'err' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 dark:text-emerald-600" />}
+        <span>{toast.message}</span>
+      </div>
+    </div>
+  );
+
+  if (vaultClient.isExtension) {
+    return (
+      <ExtensionI18nProvider languagePref={languagePref}>
+        <div className={shellClass}>
+          {content}
+          {toastOverlay}
+        </div>
+      </ExtensionI18nProvider>
+    );
+  }
+
+  return (
+    <ExtensionI18nProvider languagePref={languagePref}>
+      <div className="min-h-screen w-full flex items-center justify-center bg-gradient-to-br from-slate-200 via-slate-100 to-blue-100 dark:from-[#0B0E14] dark:via-[#101521] dark:to-[#0F172A] p-6">
+        <div className={shellClass}>
+          {content}
+          {toastOverlay}
+        </div>
+      </div>
+    </ExtensionI18nProvider>
+  );
+}

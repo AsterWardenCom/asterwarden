@@ -1,0 +1,34 @@
+{
+  "name": "asterwarden-monorepo",
+  "version": "1.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "homepage": "https://www.asterwarden.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AsterWardenCom/asterwarden.git"
+  },
+  "description": "Aster Warden — Open-Source Bitwarden / Vaultwarden Compatible Password & Passkey Manager Suite (Desktop, Extension, Android, CLI & Rust Security Core)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "version:check": "node scripts/product-version.mjs",
+    "version:sync": "node scripts/product-version.mjs --write",
+    "build:desktop:v2-create": "cargo build --locked -p asterwarden-engine --features v2-create && npm run build:desktop",
+    "build:desktop:v2": "cargo build --locked -p asterwarden-engine --features v2-preview && npm run build:desktop",
+    "build": "npm run build:rust && npm run build:desktop && npm run build:extension",
+    "build:rust": "cargo build --workspace",
+    "build:rust:release": "cargo build --release --workspace",
+    "build:desktop": "npm --prefix apps/desktop run build",
+    "build:extension": "npm --prefix apps/extension run build",
+    "build:android:ffi": "powershell -ExecutionPolicy Bypass -File scripts/build-android-ffi.ps1",
+    "build:android:v2-create": "powershell -ExecutionPolicy Bypass -File scripts/build-android-ffi.ps1 -V2Create && apps\\android\\gradlew.bat -p apps/android assembleDebug",
+    "build:android": "npm run build:android:ffi && apps\\android\\gradlew.bat -p apps/android assembleDebug",
+    "start:desktop": "npm --prefix apps/desktop run start",
+    "test": "cargo test -p asterwarden-core && npm --prefix apps/extension run test",
+    "test:rust": "cargo test --workspace",
+    "test:extension": "npm --prefix apps/extension run test"
+  }
+}

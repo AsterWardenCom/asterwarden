@@ -1,0 +1,600 @@
+//! Local Authenticated IPC Bridge between AsterWarden Desktop Engine, `aw` CLI, and Chrome Native Messaging
+//!
+//! Security Model:
+//! - Desktop engine listens on ephemeral `127.0.0.1:0` with a 256-bit random session token
+//! - Connection descriptor (`ipc.session.json`) is stored in user-private data dir (`0600` on Unix)
+//! - Every request authenticates with constant-time token verification (`subtle::ConstantTimeEq`)
+//! - Descriptor is deleted cleanly when the engine exits
+
+use asterwarden_core::{
+    db::account_id_for,
+    portability::{export_bitwarden_csv, export_bitwarden_encrypted_json, export_bitwarden_json},
+    store::data_dir,
+    totp::generate_totp,
+    ServerConfig, VaultItem, VaultSend, VaultService, VaultStatus,
+};
+use base64::{engine::general_purpose::STANDARD as B64, engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Error)]
+pub enum IpcError {
+    #[error("IPC 通信错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("IPC 协议解析错误: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcSessionDescriptor {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum IpcCommand {
+    Status,
+    List { query: Option<String> },
+    Get { query: String },
+    Totp { query: String },
+    SaveItem { item: VaultItem },
+    DeleteItem { id: String },
+    RestoreItem { id: String },
+    PermanentDeleteItem { id: String },
+    EmptyTrash,
+    FolderList,
+    CreateFolder { name: String },
+    RenameFolder { id: String, name: String },
+    DeleteFolder { id: String },
+    DownloadAttachment { cipher_id: String, attachment_id: String },
+    ExportVault { format: String, password: Option<String> },
+    SendList,
+    Sync,
+    Lock,
+    UnlockBiometric,
+    ExtensionSnapshot,
+    SwitchAccount {
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        server: Option<ServerConfig>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcRequest {
+    pub token: String,
+    pub command: IpcCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum IpcResponse {
+    Ok { data: serde_json::Value },
+    Err { message: String },
+}
+
+pub fn ipc_session_path() -> PathBuf {
+    data_dir().join("ipc.session.json")
+}
+
+pub fn clear_ipc_descriptor() {
+    let _ = fs::remove_file(ipc_session_path());
+}
+
+fn write_ipc_descriptor(desc: &IpcSessionDescriptor) -> std::io::Result<()> {
+    let path = ipc_session_path();
+    let json = serde_json::to_string(desc)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(&path, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn read_ipc_descriptor() -> Option<IpcSessionDescriptor> {
+    let raw = fs::read_to_string(ipc_session_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Spawn the authenticated local IPC server inside the Desktop Engine.
+pub async fn start_ipc_server(vault: Arc<Mutex<VaultService>>) -> std::io::Result<u16> {
+    start_ipc_server_with_hook(vault, None).await
+}
+
+/// Spawn the authenticated local IPC server with an optional state-change callback
+/// (invoked whenever IPC switches account, locks, unlocks, or mutates the vault).
+pub async fn start_ipc_server_with_hook(
+    vault: Arc<Mutex<VaultService>>,
+    on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> std::io::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+
+    let mut token_bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut token_bytes);
+    let token = B64URL.encode(token_bytes);
+
+    write_ipc_descriptor(&IpcSessionDescriptor {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+    })?;
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let vault_ref = Arc::clone(&vault);
+            let expected_token = token.clone();
+            let hook_ref = on_change.clone();
+            tokio::spawn(async move {
+                let _ = handle_client(stream, vault_ref, &expected_token, hook_ref).await;
+            });
+        }
+    });
+
+    Ok(port)
+}
+
+async fn handle_client(
+    stream: TcpStream,
+    vault: Arc<Mutex<VaultService>>,
+    expected_token: &str,
+    on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> std::io::Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut buf_reader = BufReader::new(reader);
+    let mut line = String::new();
+    if buf_reader.read_line(&mut line).await? == 0 {
+        return Ok(());
+    }
+
+    let response = match serde_json::from_str::<IpcRequest>(&line) {
+        Err(e) => IpcResponse::Err {
+            message: format!("无效请求格式: {e}"),
+        },
+        Ok(req) => {
+            let token_ok = req
+                .token
+                .as_bytes()
+                .ct_eq(expected_token.as_bytes())
+                .unwrap_u8()
+                == 1;
+            if !token_ok {
+                IpcResponse::Err {
+                    message: "IPC 令牌认证失败".into(),
+                }
+            } else {
+                execute_command(req.command, vault, on_change.as_ref()).await
+            }
+        }
+    };
+
+    let mut out = serde_json::to_string(&response)
+        .unwrap_or_else(|_| r#"{"status":"err","message":"serialization error"}"#.into());
+    out.push('\n');
+    writer.write_all(out.as_bytes()).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn execute_command(
+    cmd: IpcCommand,
+    vault: Arc<Mutex<VaultService>>,
+    on_change: Option<&Arc<dyn Fn() + Send + Sync>>,
+) -> IpcResponse {
+    let mut svc = vault.lock().await;
+    match cmd {
+        IpcCommand::Status => {
+            let status_str = match svc.status() {
+                VaultStatus::LoggedOut => "logged_out",
+                VaultStatus::Locked => "locked",
+                VaultStatus::Unlocked => "unlocked",
+            };
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "status": status_str,
+                    "accountId": svc.active_account_id(),
+                    "email": svc.account().map(|a| a.email.clone()),
+                    "name": svc.account().map(|a| a.name.clone()),
+                    "server": svc.account().map(|a| a.server.clone()),
+                    "isV2": svc.is_read_only(),
+                    "accounts": svc.list_accounts(),
+                    "itemCount": svc.items.len(),
+                    "sendCount": svc.sends.len(),
+                    "biometricEnabled": svc.has_biometric_enabled(),
+                    "syncStatus": svc.sync_status(),
+                }),
+            }
+        }
+        IpcCommand::SwitchAccount {
+            account_id,
+            email,
+            server,
+        } => {
+            let resolved_id = if let Some(id) = account_id.filter(|s| !s.trim().is_empty()) {
+                Some(id)
+            } else if let (Some(em), Some(srv)) = (email.as_deref(), server.as_ref()) {
+                let candidate = account_id_for(em, srv);
+                let accounts = svc.list_accounts();
+                if accounts.iter().any(|a| a.id == candidate) {
+                    Some(candidate)
+                } else {
+                    let norm = em.trim().to_lowercase();
+                    accounts
+                        .into_iter()
+                        .find(|a| a.email.trim().to_lowercase() == norm)
+                        .map(|a| a.id)
+                }
+            } else if let Some(em) = email.as_deref() {
+                let norm = em.trim().to_lowercase();
+                svc.list_accounts()
+                    .into_iter()
+                    .find(|a| a.email.trim().to_lowercase() == norm)
+                    .map(|a| a.id)
+            } else {
+                None
+            };
+
+            let Some(target_id) = resolved_id else {
+                return IpcResponse::Ok {
+                    data: serde_json::json!({
+                        "switched": false,
+                        "found": false,
+                        "activeAccountId": svc.active_account_id(),
+                        "activeEmail": svc.account().map(|a| a.email.clone()),
+                    }),
+                };
+            };
+
+            if svc.active_account_id() == Some(target_id.as_str()) {
+                return IpcResponse::Ok {
+                    data: serde_json::json!({
+                        "switched": false,
+                        "alreadyActive": true,
+                        "found": true,
+                        "activeAccountId": target_id,
+                        "activeEmail": svc.account().map(|a| a.email.clone()),
+                    }),
+                };
+            }
+
+            match svc.switch_account(&target_id) {
+                Ok(()) => {
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({
+                            "switched": true,
+                            "found": true,
+                            "activeAccountId": svc.active_account_id(),
+                            "activeEmail": svc.account().map(|a| a.email.clone()),
+                            "server": svc.account().map(|a| a.server.clone()),
+                        }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::UnlockBiometric => {
+            if svc.status() == VaultStatus::Unlocked {
+                // Desktop is already unlocked: still verify user presence with Windows Hello
+                // before handing the session UserKey over Native Messaging to Chrome Extension.
+                if let Err(msg) = asterwarden_core::biometric::verify_user(
+                    "使用 Windows Hello 解锁 Aster Warden Chrome 插件",
+                )
+                .await
+                {
+                    return IpcResponse::Err { message: msg };
+                }
+                IpcResponse::Ok {
+                    data: serde_json::json!({
+                        "unlocked": true,
+                        "email": svc.account().map(|a| a.email.clone()),
+                        "userKeyB64": svc.export_session_user_key_b64(),
+                        "itemCount": svc.items.len(),
+                    }),
+                }
+            } else {
+                match svc.unlock_with_biometric().await {
+                    Ok(()) => {
+                        if let Some(cb) = on_change {
+                            cb();
+                        }
+                        IpcResponse::Ok {
+                            data: serde_json::json!({
+                                "unlocked": true,
+                                "email": svc.account().map(|a| a.email.clone()),
+                                "userKeyB64": svc.export_session_user_key_b64(),
+                                "itemCount": svc.items.len(),
+                            }),
+                        }
+                    }
+                    Err(e) => IpcResponse::Err {
+                        message: e.to_string(),
+                    },
+                }
+            }
+        }
+        IpcCommand::ExtensionSnapshot => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定".into(),
+                };
+            }
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "account": svc.account(),
+                    "items": svc.items,
+                    "folders": svc.folders,
+                    "sends": svc.sends,
+                }),
+            }
+        }
+        IpcCommand::List { query } => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
+                };
+            }
+            let items: Vec<VaultItem> = svc.search_items(query.as_deref().unwrap_or(""));
+            IpcResponse::Ok {
+                data: serde_json::to_value(items).unwrap_or_default(),
+            }
+        }
+        IpcCommand::Get { query } => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
+                };
+            }
+            let matches = svc.search_items(&query);
+            match matches.into_iter().next() {
+                Some(item) => IpcResponse::Ok {
+                    data: serde_json::to_value(item).unwrap_or_default(),
+                },
+                None => IpcResponse::Err {
+                    message: format!("未找到匹配「{query}」的条目"),
+                },
+            }
+        }
+        IpcCommand::Totp { query } => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
+                };
+            }
+            let matches = svc.search_items(&query);
+            for item in matches {
+                if let Some(login) = &item.login {
+                    if !login.totp.is_empty() {
+                        if let Some(code) = generate_totp(&login.totp) {
+                            return IpcResponse::Ok {
+                                data: serde_json::json!({
+                                    "name": item.name,
+                                    "code": code.code,
+                                    "formatted": code.formatted,
+                                    "remainingSecs": code.remaining_secs,
+                                }),
+                            };
+                        }
+                    }
+                }
+            }
+            IpcResponse::Err {
+                message: format!("未找到匹配「{query}」且配置了 TOTP 的账号"),
+            }
+        }
+        IpcCommand::SaveItem { item } => match svc.save_item(item).await {
+            Ok(saved) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::to_value(saved).unwrap_or_default(),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::DeleteItem { id } => match svc.delete_item(&id).await {
+            Ok(()) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::json!({ "deleted": true }),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::RestoreItem { id } => match svc.restore_item(&id).await {
+            Ok(()) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::json!({ "restored": true }),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::PermanentDeleteItem { id } => match svc.permanent_delete_item(&id).await {
+            Ok(()) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::json!({ "permanentlyDeleted": true }),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::EmptyTrash => match svc.empty_trash() {
+            Ok(count) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::json!({ "emptied": count }),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::FolderList => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定".into(),
+                };
+            }
+            IpcResponse::Ok {
+                data: serde_json::to_value(&svc.folders).unwrap_or_default(),
+            }
+        }
+        IpcCommand::CreateFolder { name } => match svc.create_folder(&name).await {
+            Ok(f) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::to_value(f).unwrap_or_default(),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::RenameFolder { id, name } => match svc.rename_folder(&id, &name).await {
+            Ok(f) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::to_value(f).unwrap_or_default(),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::DeleteFolder { id } => match svc.delete_folder(&id).await {
+            Ok(()) => {
+                let _ = svc.flush_pending_ops().await;
+                IpcResponse::Ok {
+                    data: serde_json::json!({ "deleted": true }),
+                }
+            }
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::DownloadAttachment {
+            cipher_id,
+            attachment_id,
+        } => match svc.download_attachment(&cipher_id, &attachment_id).await {
+            Ok((file_name, bytes)) => IpcResponse::Ok {
+                data: serde_json::json!({
+                    "fileName": file_name,
+                    "dataBase64": B64.encode(bytes),
+                }),
+            },
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::ExportVault { format, password } => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定".into(),
+                };
+            }
+            let content = match format.to_lowercase().as_str() {
+                "csv" => Ok(export_bitwarden_csv(&svc.items, &svc.folders)),
+                "encrypted_json" => export_bitwarden_encrypted_json(
+                    &svc.items,
+                    &svc.folders,
+                    password.as_deref().unwrap_or(""),
+                ),
+                _ => Ok(export_bitwarden_json(&svc.items, &svc.folders)),
+            };
+            match content {
+                Ok(text) => IpcResponse::Ok {
+                    data: serde_json::json!({ "content": text }),
+                },
+                Err(e) => IpcResponse::Err { message: e },
+            }
+        }
+        IpcCommand::SendList => {
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库已锁定".into(),
+                };
+            }
+            let _ = svc.refresh_sends().await;
+            let sends: &[VaultSend] = &svc.sends;
+            IpcResponse::Ok {
+                data: serde_json::to_value(sends).unwrap_or_default(),
+            }
+        }
+        IpcCommand::Sync => match svc.sync().await {
+            Ok(()) => IpcResponse::Ok {
+                data: serde_json::json!({ "synced": true, "items": svc.items.len() }),
+            },
+            Err(e) => IpcResponse::Err {
+                message: e.to_string(),
+            },
+        },
+        IpcCommand::Lock => {
+            svc.lock();
+            if let Some(cb) = on_change {
+                cb();
+            }
+            IpcResponse::Ok {
+                data: serde_json::json!({ "locked": true }),
+            }
+        }
+    }
+}
+
+/// Try sending a command to the running Desktop Engine via local IPC.
+/// Returns `Ok(None)` if desktop engine is not running.
+pub async fn try_send_ipc(command: IpcCommand) -> Result<Option<IpcResponse>, IpcError> {
+    let Some(desc) = read_ipc_descriptor() else {
+        return Ok(None);
+    };
+
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", desc.port)).await else {
+        return Ok(None);
+    };
+
+    let req = IpcRequest {
+        token: desc.token,
+        command,
+    };
+    let mut payload = serde_json::to_string(&req)?;
+    payload.push('\n');
+    stream.write_all(payload.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+
+    let resp: IpcResponse = serde_json::from_str(&line)?;
+    Ok(Some(resp))
+}

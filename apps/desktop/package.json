@@ -1,0 +1,132 @@
+{
+  "name": "@asterwarden/desktop",
+  "productName": "Aster Warden",
+  "version": "1.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "Aster Warden Contributors",
+  "homepage": "https://www.asterwarden.com",
+  "description": "Aster Warden — Open-Source Bitwarden & Vaultwarden Compatible Password Manager",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:renderer": "tsc --noEmit && vite build",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --alias:@asterwarden/shared=../../packages/shared/src/index.ts --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "package:win": "electron-builder --win nsis portable --publish never",
+    "package:linux": "electron-builder --linux AppImage deb --publish never",
+    "package:mac": "electron-builder --mac dmg --publish never",
+    "start": "electron ."
+  },
+  "build": {
+    "appId": "com.asterwarden.desktop",
+    "productName": "Aster Warden",
+    "electronVersion": "35.7.5",
+    "copyright": "Copyright © 2026 Aster Warden Contributors (www.asterwarden.com)",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "protocols": [{ "name": "Aster Warden Pairing", "schemes": ["asterwarden"] }],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      }
+    ],
+    "win": {
+      "executableName": "AsterWarden",
+      "target": [
+        "nsis",
+        "portable",
+        "dir"
+      ],
+      "icon": "assets/icon.ico",
+      "extraResources": [
+        {
+          "from": "../../target/release/asterwarden-engine.exe",
+          "to": "asterwarden-engine.exe"
+        },
+        {
+          "from": "../../target/release/aw.exe",
+          "to": "bin/aw.exe"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Aster Warden",
+      "include": "build/installer.nsh"
+    },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "icon": "assets/icon-256.png",
+      "target": [
+        "dmg"
+      ],
+      "extraResources": [
+        {
+          "from": "../../target/release/asterwarden-engine",
+          "to": "asterwarden-engine"
+        },
+        {
+          "from": "../../target/release/aw",
+          "to": "bin/aw"
+        }
+      ]
+    },
+    "linux": {
+      "category": "Utility",
+      "executableName": "aster-warden",
+      "artifactName": "asterwarden-desktop-${version}-linux-${arch}.${ext}",
+      "icon": "assets/icon-256.png",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "extraResources": [
+        {
+          "from": "../../target/release/asterwarden-engine",
+          "to": "asterwarden-engine"
+        },
+        {
+          "from": "../../target/release/aw",
+          "to": "bin/aw"
+        }
+      ]
+    },
+    "deb": {
+      "packageName": "aster-warden",
+      "artifactName": "asterwarden-desktop-${version}-linux-${arch}.${ext}",
+      "afterInstall": "build/linux-after-install.sh",
+      "afterRemove": "build/linux-after-remove.sh"
+    }
+  },
+  "dependencies": {
+    "@types/qrcode": "^1.5.6",
+    "framer-motion": "^12.6.0",
+    "lucide-react": "^0.511.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "35.7.5",
+    "esbuild": "^0.25.2",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

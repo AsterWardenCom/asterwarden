@@ -1,0 +1,906 @@
+package dev.asterwarden.android
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.asterwarden.android.core.*
+import dev.asterwarden.android.ui.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+data class WebAuthnCallbackResult(
+    val id: Long = System.nanoTime(),
+    val token: String? = null,
+    val error: String? = null,
+)
+
+private enum class SettingsSubRoute {
+    Account,
+    Appearance,
+    Security,
+    Watchtower,
+    DeviceRequests,
+}
+
+private sealed class ScreenRoute(val depth: Int, val routeKey: String) {
+    data object Auth : ScreenRoute(0, "auth")
+    data object MainTabs : ScreenRoute(0, "main_tabs")
+    data class VaultBucket(val bucket: dev.asterwarden.android.ui.VaultBucket) : ScreenRoute(1, "vault_bucket")
+    data object AccountSettings : ScreenRoute(1, "settings_account")
+    data object AppearanceSettings : ScreenRoute(1, "settings_appearance")
+    data object SecuritySettings : ScreenRoute(1, "settings_security")
+    data object Watchtower : ScreenRoute(1, "settings_watchtower")
+    data object DeviceRequests : ScreenRoute(1, "settings_device_requests")
+    data class ItemDetail(val item: VaultItem) : ScreenRoute(2, "item_detail")
+    data class ItemEditor(
+        val initial: VaultItem?,
+        val defaultCipherType: String = "Login",
+        val defaultTemplateId: String? = null,
+        val defaultOrganizationId: String? = null,
+        val defaultCollectionIds: List<String> = emptyList(),
+    ) : ScreenRoute(3, "item_editor")
+}
+
+class MainActivity : FragmentActivity() {
+
+    private val webAuthnCallbackFlow = MutableStateFlow<WebAuthnCallbackResult?>(null)
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val uri: Uri = intent?.data ?: return
+        android.util.Log.d("AsterWarden", "DeepLink received: $uri")
+        val scheme = uri.scheme?.lowercase() ?: return
+        val host = uri.host?.lowercase() ?: return
+        if ((scheme == "bitwarden" || scheme == "asterwarden") && host == "webauthn-callback") {
+            val data = uri.getQueryParameter("data")
+            val err = uri.getQueryParameter("error")
+            if (!data.isNullOrBlank()) {
+                webAuthnCallbackFlow.value = WebAuthnCallbackResult(token = data)
+            } else if (!err.isNullOrBlank()) {
+                webAuthnCallbackFlow.value = WebAuthnCallbackResult(error = err)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+        NativeBridge.ensureInitialized(applicationContext)
+        handleDeepLinkIntent(intent)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
+
+        setContent {
+            val scope = rememberCoroutineScope()
+            val snackbarHostState = remember { SnackbarHostState() }
+            val webAuthnCallback by webAuthnCallbackFlow.collectAsState()
+
+            var savingItem by remember { mutableStateOf(false) }
+            var snapshot by remember { mutableStateOf(VaultSnapshot()) }
+            var prefs by remember { mutableStateOf(MobilePrefs()) }
+            var tab by remember { mutableStateOf("vault") }
+            var selectedItem by remember { mutableStateOf<VaultItem?>(null) }
+            var editingItem by remember { mutableStateOf<VaultItem?>(null) }
+            var isCreating by remember { mutableStateOf(false) }
+            var createDefaultType by remember { mutableStateOf("Login") }
+            var createDefaultTemplateId by remember { mutableStateOf<String?>(null) }
+            var createDefaultOrgId by remember { mutableStateOf<String?>(null) }
+            var createDefaultCollectionIds by remember { mutableStateOf<List<String>>(emptyList()) }
+            var activeVaultBucket by remember { mutableStateOf<VaultBucket?>(null) }
+            var settingsSubRoute by remember { mutableStateOf<SettingsSubRoute?>(null) }
+            var syncing by remember { mutableStateOf(false) }
+            var backgroundedAtMs by remember { mutableLongStateOf(0L) }
+
+            // Pending export choice for Android SAF CreateDocument launcher
+            var pendingExportFormat by remember { mutableStateOf("encrypted_json") }
+            var pendingExportPassword by remember { mutableStateOf("") }
+
+            val i18n = remember(prefs.language) { AppI18n(prefs.language) }
+            val iconBaseUrl = remember(snapshot.account?.server) {
+                FaviconCache.resolveIconsBase(snapshot.account?.server)
+            }
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            fun toast(msg: String) {
+                scope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                }
+            }
+
+            fun doSync(silent: Boolean = false) {
+                if (syncing) return
+                scope.launch {
+                    syncing = true
+                    val before = snapshot
+                    runCatching { NativeBridge.sync() }
+                        .onSuccess {
+                            if (snapshot === before) snapshot = it
+                            if (!silent) toast(i18n.l("同步完成", "Synced"))
+                        }
+                        .onFailure {
+                            val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                            if (latest != null && (snapshot === before || latest.status != "unlocked")) snapshot = latest
+                            if (!silent || latest?.status == "logged_out") toast(i18n.localizeError(it.message))
+                        }
+                    syncing = false
+                }
+            }
+
+            var prevStatus by remember { mutableStateOf("") }
+            LaunchedEffect(snapshot.status) {
+                val wasUnlocked = prevStatus == "unlocked"
+                prevStatus = snapshot.status
+                if (snapshot.status != "unlocked") {
+                    selectedItem = null
+                    editingItem = null
+                    isCreating = false
+                    activeVaultBucket = null
+                    settingsSubRoute = null
+                    pendingExportPassword = ""
+                    NativeBridge.stopRealtime()
+                } else if (!wasUnlocked) {
+                    // Vault just unlocked: start SignalR foreground push & immediately pull fresh updates if cache > 5s old
+                    NativeBridge.startRealtime()
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    val lastSyncSec = snapshot.syncStatus.lastSync ?: 0L
+                    if (snapshot.account?.isDemo != true && nowSec - lastSyncSec >= 5L) {
+                        doSync(true)
+                    }
+                }
+            }
+
+            LaunchedEffect(snapshot.status, snapshot.account?.email) {
+                if (snapshot.status != "unlocked") return@LaunchedEffect
+                var lastSeq = NativeBridge.realtimeSeq()
+                var ticks = 0
+                while (snapshot.status == "unlocked") {
+                    kotlinx.coroutines.delay(2_000L)
+                    ticks++
+                    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
+                    val curSeq = NativeBridge.realtimeSeq()
+                    if (curSeq != lastSeq) {
+                        lastSeq = curSeq
+                        val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                        if (latest != null) snapshot = latest
+                    } else if (ticks >= 5) {
+                        // Every 10s: ~13-byte revision-date check catches org/collection changes without SignalR frames
+                        ticks = 0
+                        if (snapshot.status == "unlocked" && snapshot.syncStatus.pendingCount == 0 && !syncing) {
+                            val updated = NativeBridge.checkRevisionAndSync()
+                            if (updated != null) snapshot = updated
+                        }
+                    }
+                }
+            }
+
+            // Flush after returning the local save to the UI. Retry while the vault is open.
+            LaunchedEffect(snapshot.status, snapshot.account?.email, snapshot.syncStatus.pendingCount) {
+                while (snapshot.status == "unlocked" && snapshot.syncStatus.pendingCount > 0) {
+                    if (!syncing) {
+                        val before = snapshot
+                        runCatching { NativeBridge.flushPending() }.onSuccess { latest ->
+                            if (snapshot === before || latest.status != "unlocked") snapshot = latest
+                        }
+                    }
+                    kotlinx.coroutines.delay(15_000L)
+                }
+            }
+
+            // Enforce Auto-Lock & Foreground SignalR/Sync Lifecycle
+            DisposableEffect(lifecycleOwner, snapshot.status, prefs.autoLockMinutes) {
+                val obs = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            scope.launch { NativeBridge.stopRealtime() }
+                            if (snapshot.status == "unlocked") {
+                                backgroundedAtMs = System.currentTimeMillis()
+                                if (prefs.autoLockMinutes == 0) {
+                                    scope.launch {
+                                        runCatching { NativeBridge.lock() }.onSuccess { snapshot = it }
+                                    }
+                                }
+                            }
+                        }
+                        Lifecycle.Event.ON_RESUME -> {
+                            val bgAt = backgroundedAtMs
+                            backgroundedAtMs = 0L
+                            if (snapshot.status == "unlocked") {
+                                val shouldLock = bgAt > 0L && prefs.autoLockMinutes >= 0 && (
+                                    prefs.autoLockMinutes == 0 ||
+                                        (System.currentTimeMillis() - bgAt) >= prefs.autoLockMinutes * 60_000L
+                                    )
+                                if (shouldLock) {
+                                    scope.launch {
+                                        runCatching { NativeBridge.lock() }.onSuccess {
+                                            snapshot = it
+                                            selectedItem = null
+                                            editingItem = null
+                                            isCreating = false
+                                            activeVaultBucket = null
+                                            settingsSubRoute = null
+                                        }
+                                    }
+                                } else {
+                                    scope.launch {
+                                        NativeBridge.startRealtime()
+                                        if (snapshot.account?.isDemo != true && snapshot.syncStatus.pendingCount == 0) {
+                                            val updated = NativeBridge.checkRevisionAndSync()
+                                            if (updated != null) snapshot = updated
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+
+            // Unified multi-format Export & Import via Android SAF Document Contracts
+            val exportVaultLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("*/*"),
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val fmt = pendingExportFormat
+                val pwd = pendingExportPassword
+                pendingExportPassword = ""
+                scope.launch {
+                    runCatching {
+                        val res = NativeBridge.exportVault(fmt, pwd)
+                        val bytes = if (res.isBase64) {
+                            android.util.Base64.decode(res.content, android.util.Base64.DEFAULT)
+                        } else {
+                            res.content.toByteArray(Charsets.UTF_8)
+                        }
+                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        res.count
+                    }.onSuccess { count ->
+                        toast(i18n.l("已导出 $count 项凭证", "Exported $count items"))
+                    }.onFailure { toast(i18n.localizeError(it.message)) }
+                }
+            }
+
+            val importVaultLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    runCatching {
+                        val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: throw RuntimeException("Cannot read file")
+                        NativeBridge.importVault(raw)
+                    }.onSuccess { (count, snap) ->
+                        snapshot = snap
+                        toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                    }.onFailure { toast(i18n.localizeError(it.message)) }
+                }
+            }
+
+            var pendingUploadCipherId by remember { mutableStateOf<String?>(null) }
+            var pendingDownloadAttachment by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+            val uploadAttachmentLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                val cipherId = pendingUploadCipherId
+                pendingUploadCipherId = null
+                if (uri == null || cipherId.isNullOrBlank()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val tempFile = java.io.File(cacheDir, "aw_att_up_${System.currentTimeMillis()}")
+                    try {
+                        var displayName = "attachment.bin"
+                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                            }
+                        }
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            tempFile.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw RuntimeException("Cannot read selected file")
+                        val snap = NativeBridge.uploadAttachment(cipherId, displayName, tempFile.absolutePath)
+                        snapshot = snap
+                        toast(i18n.l("附件已端到端加密上传", "Attachment encrypted & uploaded"))
+                    } catch (e: Throwable) {
+                        toast(i18n.localizeError(e.message))
+                    } finally {
+                        tempFile.delete()
+                    }
+                }
+            }
+
+            val downloadAttachmentLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("*/*"),
+            ) { uri ->
+                val req = pendingDownloadAttachment
+                pendingDownloadAttachment = null
+                if (uri == null || req == null) return@rememberLauncherForActivityResult
+                val (cipherId, attachmentId) = req
+                scope.launch {
+                    val tempFile = java.io.File(cacheDir, "aw_att_dl_${System.currentTimeMillis()}")
+                    try {
+                        val (fileName, _) = NativeBridge.downloadAttachmentToPath(cipherId, attachmentId, tempFile.absolutePath)
+                        contentResolver.openOutputStream(uri)?.use { output ->
+                            tempFile.inputStream().use { input -> input.copyTo(output) }
+                        }
+                        toast(i18n.l("已解密保存附件「$fileName」", "Decrypted & saved \"$fileName\""))
+                    } catch (e: Throwable) {
+                        toast(i18n.localizeError(e.message))
+                    } finally {
+                        tempFile.delete()
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                prefs = NativeBridge.loadPrefs()
+                snapshot = runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot())
+            }
+
+            // System Back / Swipe-Right Gesture Navigation (never jump straight to home screen!)
+            BackHandler(enabled = snapshot.status == "unlocked" && !isCreating && editingItem == null && selectedItem != null) {
+                selectedItem = null
+            }
+            BackHandler(enabled = snapshot.status == "unlocked" && !isCreating && editingItem == null && selectedItem == null && activeVaultBucket != null) {
+                activeVaultBucket = null
+            }
+            BackHandler(enabled = snapshot.status == "unlocked" && !isCreating && editingItem == null && selectedItem == null && activeVaultBucket == null && settingsSubRoute != null) {
+                settingsSubRoute = null
+            }
+            BackHandler(enabled = snapshot.status == "unlocked" && !isCreating && editingItem == null && selectedItem == null && activeVaultBucket == null && settingsSubRoute == null && tab != "vault") {
+                tab = "vault"
+            }
+
+            val currentRoute: ScreenRoute = when {
+                snapshot.status != "unlocked" -> ScreenRoute.Auth
+                isCreating || editingItem != null -> ScreenRoute.ItemEditor(
+                    initial = editingItem,
+                    defaultCipherType = createDefaultType,
+                    defaultTemplateId = createDefaultTemplateId,
+                    defaultOrganizationId = if (editingItem == null) createDefaultOrgId else null,
+                    defaultCollectionIds = if (editingItem == null) createDefaultCollectionIds else emptyList(),
+                )
+                selectedItem != null -> ScreenRoute.ItemDetail(selectedItem!!)
+                activeVaultBucket != null -> ScreenRoute.VaultBucket(activeVaultBucket!!)
+                settingsSubRoute == SettingsSubRoute.Account -> ScreenRoute.AccountSettings
+                settingsSubRoute == SettingsSubRoute.Appearance -> ScreenRoute.AppearanceSettings
+                settingsSubRoute == SettingsSubRoute.Security -> ScreenRoute.SecuritySettings
+                settingsSubRoute == SettingsSubRoute.Watchtower -> ScreenRoute.Watchtower
+                settingsSubRoute == SettingsSubRoute.DeviceRequests -> ScreenRoute.DeviceRequests
+                else -> ScreenRoute.MainTabs
+            }
+
+            AsterWardenTheme(themePref = prefs.theme) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Unified Native Push / Pop Horizontal Slide Transitions for ALL Vault & Settings pages
+                        AnimatedContent(
+                            targetState = currentRoute,
+                            contentKey = { it.routeKey },
+                            label = "aster_route_transition",
+                            transitionSpec = {
+                                val animSpec = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
+                                val fadeSpec = tween<Float>(240, easing = FastOutSlowInEasing)
+                                when {
+                                    targetState.depth > initialState.depth -> {
+                                        // Push deeper: new solid page slides in on top from right, previous shifts slightly left
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(animSpec) { it },
+                                            initialContentExit = slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec, targetAlpha = 0.88f),
+                                            targetContentZIndex = targetState.depth.toFloat(),
+                                        )
+                                    }
+                                    targetState.depth < initialState.depth -> {
+                                        // Pop back: exiting page stays on top sliding out right, previous glides out from underneath
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec, initialAlpha = 0.88f),
+                                            initialContentExit = slideOutHorizontally(animSpec) { it },
+                                            targetContentZIndex = targetState.depth.toFloat(),
+                                        )
+                                    }
+                                    else -> {
+                                        ContentTransform(
+                                            targetContentEnter = fadeIn(tween(180)),
+                                            initialContentExit = fadeOut(tween(140)),
+                                            targetContentZIndex = targetState.depth.toFloat(),
+                                        )
+                                    }
+                                }
+                            },
+                        ) { route ->
+                            when (route) {
+                                ScreenRoute.Auth -> {
+                                    AuthScreen(
+                                        activity = this@MainActivity,
+                                        snapshot = snapshot,
+                                        i18n = i18n,
+                                        webAuthnCallback = webAuthnCallback,
+                                        onConsumeWebAuthnCallback = { webAuthnCallbackFlow.value = null },
+                                        onSnapshotUpdated = { snapshot = it },
+                                        onToast = ::toast,
+                                    )
+                                }
+                                is ScreenRoute.ItemEditor -> {
+                                    ItemEditorScreen(
+                                        usernameOptions = remember(snapshot.items) {
+                                            snapshot.items.asSequence().filter {
+                                                !it.reprompt && it.archivedDate.isNullOrBlank() && it.deletedDate.isNullOrBlank()
+                                            }.mapNotNull { it.login?.username?.trim()?.takeIf(String::isNotEmpty) }
+                                                .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+                                        },
+                                        initial = route.initial,
+                                        saving = savingItem,
+                                        defaultCipherType = route.defaultCipherType,
+                                        defaultTemplateId = route.defaultTemplateId,
+                                        defaultOrganizationId = route.defaultOrganizationId,
+                                        defaultCollectionIds = route.defaultCollectionIds,
+                                        templates = VaultTemplates.allTemplates(snapshot.items),
+                                        folders = snapshot.folders,
+                                        organizations = snapshot.organizations,
+                                        collections = snapshot.collections,
+                                        i18n = i18n,
+                                        onCancel = {
+                                            isCreating = false
+                                            editingItem = null
+                                            createDefaultTemplateId = null
+                                            createDefaultOrgId = null
+                                            createDefaultCollectionIds = emptyList()
+                                        },
+                                        onSave = { built ->
+                                            if (!savingItem) {
+                                                savingItem = true
+                                                scope.launch {
+                                                runCatching { NativeBridge.saveItem(built, deferSync = true) }
+                                                    .onSuccess { snap ->
+                                                        snapshot = snap
+                                                        selectedItem = snap.items.find { it.id == built.id } ?: selectedItem
+                                                        isCreating = false
+                                                        editingItem = null
+                                                        createDefaultTemplateId = null
+                                                        createDefaultOrgId = null
+                                                        createDefaultCollectionIds = emptyList()
+                                                        toast(if (snap.syncStatus.pendingCount > 0)
+                                                            i18n.l("已保存到本机，等待同步", "Saved locally. Sync pending.")
+                                                        else i18n.l("已加密保存", "Saved securely"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                                savingItem = false
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                is ScreenRoute.ItemDetail -> {
+                                    val latest = snapshot.items.find { it.id == route.item.id }
+                                        ?: snapshot.trashedItems.find { it.id == route.item.id }
+                                        ?: route.item
+                                    ItemDetailScreen(
+                                        item = latest,
+                                        isV2 = snapshot.readOnly,
+                                        folders = snapshot.folders,
+                                        organizations = snapshot.organizations,
+                                        collections = snapshot.collections,
+                                        i18n = i18n,
+                                        iconBaseUrl = iconBaseUrl,
+                                        showFavicons = prefs.showFavicons,
+                                        onBack = { selectedItem = null },
+                                        onEdit = { editingItem = latest },
+                                        onShareToOrg = { orgId, colIds ->
+                                            scope.launch {
+                                                runCatching { NativeBridge.shareItemToOrg(latest.id, orgId, colIds) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        toast(i18n.l("已共享到组织", "Shared to organization"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                        onUpdateCollections = { colIds ->
+                                            scope.launch {
+                                                runCatching { NativeBridge.updateItemCollections(latest.id, colIds) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        toast(i18n.l("已更新组织集合", "Updated collections"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                        onToggleFavorite = {
+                                            scope.launch {
+                                                runCatching { NativeBridge.toggleFavorite(latest.id) }
+                                                    .onSuccess { snapshot = it }
+                                            }
+                                        },
+                                        onArchive = {
+                                            scope.launch {
+                                                runCatching { NativeBridge.setArchived(latest.id, latest.archivedDate.isNullOrBlank()) }
+                                                    .onSuccess { snapshot = it; selectedItem = null }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                        onDelete = {
+                                            scope.launch {
+                                                runCatching { NativeBridge.deleteItem(latest.id) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        selectedItem = null
+                                                        toast(i18n.l("已移入回收站", "Moved to Trash"))
+                                                    }
+                                            }
+                                        },
+                                        onUploadAttachment = {
+                                            pendingUploadCipherId = latest.id
+                                            uploadAttachmentLauncher.launch(arrayOf("*/*"))
+                                        },
+                                        onDownloadAttachment = { att ->
+                                            pendingDownloadAttachment = latest.id to att.id
+                                            downloadAttachmentLauncher.launch(att.fileName.ifBlank { "attachment.bin" })
+                                        },
+                                        onDeleteAttachment = { attId ->
+                                            scope.launch {
+                                                runCatching { NativeBridge.deleteAttachment(latest.id, attId) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        toast(i18n.l("附件已删除", "Attachment deleted"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                        onCopySecret = { label, value ->
+                                            OtpClipboardNotifier.copySensitive(
+                                                applicationContext,
+                                                label,
+                                                value,
+                                                prefs.clipboardClearSeconds,
+                                            )
+                                            toast(
+                                                if (prefs.clipboardClearSeconds > 0) i18n.l("已复制$label（${prefs.clipboardClearSeconds}秒后清空）", "Copied $label (${prefs.clipboardClearSeconds}s)")
+                                                else i18n.l("已复制$label", "Copied $label"),
+                                            )
+                                        },
+                                    )
+                                }
+                                is ScreenRoute.VaultBucket -> {
+                                    VaultBucketScreen(
+                                        bucket = route.bucket,
+                                        snapshot = snapshot,
+                                        i18n = i18n,
+                                        iconBaseUrl = iconBaseUrl,
+                                        showFavicons = prefs.showFavicons,
+                                        onBack = { activeVaultBucket = null },
+                                        onSelectItem = { selectedItem = it },
+                                        onCreateInBucket = { ct, tplId, orgId, colIds ->
+                                            editingItem = null
+                                            createDefaultType = ct
+                                            createDefaultTemplateId = tplId
+                                            createDefaultOrgId = orgId
+                                            createDefaultCollectionIds = colIds
+                                            isCreating = true
+                                        },
+                                        onRestoreItem = { id ->
+                                            scope.launch {
+                                                runCatching { NativeBridge.restoreItem(id) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        toast(i18n.l("已从回收站恢复", "Restored from Trash"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                        onPermanentDeleteItem = { id ->
+                                            scope.launch {
+                                                runCatching { NativeBridge.permanentDeleteItem(id) }
+                                                    .onSuccess {
+                                                        snapshot = it
+                                                        toast(i18n.l("已彻底删除", "Deleted permanently"))
+                                                    }
+                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                            }
+                                        },
+                                    )
+                                }
+                                ScreenRoute.AccountSettings -> {
+                                    AccountSettingsScreen(
+                                        snapshot = snapshot,
+                                        i18n = i18n,
+                                        syncing = syncing,
+                                        onBack = { settingsSubRoute = null },
+                                        onSync = { doSync() },
+                                        onExportFormat = { fmt, pwd ->
+                                            pendingExportFormat = fmt
+                                            pendingExportPassword = pwd
+                                            val fileName = when (fmt) {
+                                                "encrypted_json" -> "asterwarden-export.encrypted.json"
+                                                "csv" -> "asterwarden-bitwarden.csv"
+                                                "1pux" -> "asterwarden-1password.1pux"
+                                                "1password_csv" -> "asterwarden-1password.csv"
+                                                "chrome_csv" -> "asterwarden-chrome.csv"
+                                                "cxf" -> "asterwarden-exchange.cxf.json"
+                                                else -> "asterwarden-export.json"
+                                            }
+                                            exportVaultLauncher.launch(fileName)
+                                        },
+                                        onImportVault = {
+                                            importVaultLauncher.launch(arrayOf("application/json", "*/*"))
+                                        },
+                                        onLogout = {
+                                            scope.launch {
+                                                BiometricKeystoreManager.clearEnrollment(this@MainActivity)
+                                                runCatching { NativeBridge.logout() }.onSuccess {
+                                                    snapshot = it
+                                                    selectedItem = null
+                                                    settingsSubRoute = null
+                                                }
+                                            }
+                                        },
+                                        onToast = ::toast,
+                                    )
+                                }
+                                ScreenRoute.AppearanceSettings -> {
+                                    AppearanceSettingsScreen(
+                                        prefs = prefs,
+                                        i18n = i18n,
+                                        onBack = { settingsSubRoute = null },
+                                        onUpdatePrefs = { next ->
+                                            prefs = next
+                                            scope.launch { runCatching { NativeBridge.savePrefs(next) } }
+                                        },
+                                    )
+                                }
+                                ScreenRoute.SecuritySettings -> {
+                                    SecuritySettingsScreen(
+                                        activity = this@MainActivity,
+                                        isV2 = snapshot.readOnly,
+                                        prefs = prefs,
+                                        i18n = i18n,
+                                        onBack = { settingsSubRoute = null },
+                                        onUpdatePrefs = { next ->
+                                            prefs = next
+                                            scope.launch { runCatching { NativeBridge.savePrefs(next) } }
+                                        },
+                                        onToast = ::toast,
+                                    )
+                                }
+                                ScreenRoute.Watchtower -> {
+                                    WatchtowerScreen(
+                                        snapshot = snapshot,
+                                        i18n = i18n,
+                                        iconBaseUrl = iconBaseUrl,
+                                        showFavicons = prefs.showFavicons,
+                                        onBack = { settingsSubRoute = null },
+                                        onSelectItem = { item -> selectedItem = item },
+                                        onToast = ::toast,
+                                    )
+                                }
+                                ScreenRoute.DeviceRequests -> {
+                                    DeviceRequestsScreen(
+                                        i18n = i18n,
+                                        onBack = { settingsSubRoute = null },
+                                        onToast = ::toast,
+                                    )
+                                }
+                                ScreenRoute.MainTabs -> {
+                                    Scaffold(
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                        bottomBar = {
+                                            NavigationBar(
+                                                containerColor = MaterialTheme.colorScheme.surface,
+                                                tonalElevation = 0.dp,
+                                            ) {
+                                                val navColors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = AsterBlue,
+                                                    selectedTextColor = AsterBlue,
+                                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                NavigationBarItem(
+                                                    selected = tab == "vault",
+                                                    onClick = { tab = "vault" },
+                                                    icon = { Icon(Icons.Default.Key, null, modifier = Modifier.size(20.dp)) },
+                                                    label = { Text(i18n.l("密码库", "Vault"), fontSize = 10.5.sp) },
+                                                    colors = navColors,
+                                                )
+                                                NavigationBarItem(
+                                                    selected = tab == "generator",
+                                                    onClick = { tab = "generator" },
+                                                    icon = { Icon(Icons.Default.Casino, null, modifier = Modifier.size(20.dp)) },
+                                                    label = { Text(i18n.l("生成器", "Generator"), fontSize = 10.5.sp) },
+                                                    colors = navColors,
+                                                )
+                                                NavigationBarItem(
+                                                    selected = tab == "send",
+                                                    onClick = { tab = "send" },
+                                                    icon = { Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(20.dp)) },
+                                                    label = { Text("Send", fontSize = 10.5.sp) },
+                                                    colors = navColors,
+                                                )
+                                                NavigationBarItem(
+                                                    selected = tab == "settings",
+                                                    onClick = { tab = "settings" },
+                                                    icon = { Icon(Icons.Default.Settings, null, modifier = Modifier.size(20.dp)) },
+                                                    label = { Text(i18n.l("设置", "Settings"), fontSize = 10.5.sp) },
+                                                    colors = navColors,
+                                                )
+                                            }
+                                        },
+                                    ) { tabPadding ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(bottom = tabPadding.calculateBottomPadding()),
+                                        ) {
+                                            AnimatedContent(
+                                                targetState = tab,
+                                                label = "aster_tab_transition",
+                                                transitionSpec = {
+                                                    fadeIn(tween(150)).togetherWith(fadeOut(tween(120)))
+                                                },
+                                            ) { curTab ->
+                                                when (curTab) {
+                                                    "generator" -> {
+                                                        GeneratorScreen(
+                                                            i18n = i18n,
+                                                            defaultEmail = snapshot.account?.email ?: "",
+                                                            onCopySecret = { label, value ->
+                                                                OtpClipboardNotifier.copySensitive(
+                                                                    applicationContext,
+                                                                    label,
+                                                                    value,
+                                                                    prefs.clipboardClearSeconds,
+                                                                )
+                                                                toast(i18n.l("已复制$label", "Copied $label"))
+                                                            },
+                                                            onToast = ::toast,
+                                                        )
+                                                    }
+                                                    "send" -> {
+                                                        SendScreen(
+                                                            snapshot = snapshot,
+                                                            i18n = i18n,
+                                                            onSnapshotUpdated = { snapshot = it },
+                                                            onCopySecret = { label, value ->
+                                                                OtpClipboardNotifier.copySensitive(
+                                                                    applicationContext,
+                                                                    label,
+                                                                    value,
+                                                                    prefs.clipboardClearSeconds,
+                                                                )
+                                                                toast(
+                                                                    if (prefs.clipboardClearSeconds > 0) i18n.l("已复制$label（${prefs.clipboardClearSeconds}秒后清空）", "Copied $label")
+                                                                    else i18n.l("已复制$label", "Copied $label"),
+                                                                )
+                                                            },
+                                                            onToast = ::toast,
+                                                        )
+                                                    }
+                                                    "settings" -> {
+                                                        SettingsScreen(
+                                                            activity = this@MainActivity,
+                                                            snapshot = snapshot,
+                                                            prefs = prefs,
+                                                            i18n = i18n,
+                                                            syncing = syncing,
+                                                            onSync = { doSync() },
+                                                            onOpenAccount = { settingsSubRoute = SettingsSubRoute.Account },
+                                                            onOpenAppearance = { settingsSubRoute = SettingsSubRoute.Appearance },
+                                                            onOpenSecurity = { settingsSubRoute = SettingsSubRoute.Security },
+                                                            onOpenWatchtower = { settingsSubRoute = SettingsSubRoute.Watchtower },
+                                                            onOpenDeviceRequests = { settingsSubRoute = SettingsSubRoute.DeviceRequests },
+                                                            onLock = {
+                                                                scope.launch {
+                                                                    runCatching { NativeBridge.lock() }.onSuccess {
+                                                                        snapshot = it
+                                                                        selectedItem = null
+                                                                        settingsSubRoute = null
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                    else -> {
+                                                        VaultListScreen(
+                                                            snapshot = snapshot,
+                                                            i18n = i18n,
+                                                            iconBaseUrl = iconBaseUrl,
+                                                            showFavicons = prefs.showFavicons,
+                                                            syncing = syncing,
+                                                            onSync = { doSync() },
+                                                            onLock = {
+                                                                scope.launch {
+                                                                    runCatching { NativeBridge.lock() }.onSuccess {
+                                                                        snapshot = it
+                                                                        activeVaultBucket = null
+                                                                        settingsSubRoute = null
+                                                                    }
+                                                                }
+                                                            },
+                                                            onOpenBucket = { activeVaultBucket = it },
+                                                            onSelectItem = { selectedItem = it },
+                                                            onCreateItem = { cType, tplId ->
+                                                                createDefaultType = cType
+                                                                createDefaultTemplateId = tplId
+                                                                createDefaultOrgId = null
+                                                                createDefaultCollectionIds = emptyList()
+                                                                editingItem = null
+                                                                isCreating = true
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = if (currentRoute is ScreenRoute.MainTabs) 82.dp else 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

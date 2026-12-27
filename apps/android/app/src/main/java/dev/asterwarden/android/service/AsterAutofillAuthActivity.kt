@@ -1,0 +1,304 @@
+package dev.asterwarden.android.service
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.service.autofill.Dataset
+import android.view.autofill.AutofillId
+import android.view.autofill.AutofillManager
+import android.view.autofill.AutofillValue
+import android.widget.RemoteViews
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import dev.asterwarden.android.R
+import dev.asterwarden.android.core.*
+import dev.asterwarden.android.ui.AsterWardenTheme
+import kotlinx.coroutines.launch
+
+/**
+ * Handles two autofill flows seamlessly:
+ * 1. Direct TOTP-enabled dataset tap (`EXTRA_DIRECT_ITEM_ID`): instantly returns credentials AND
+ *    auto-copies live TOTP + fires the OTP notification banner with zero visible friction!
+ * 2. Locked or "Search Aster Warden" flow: unlocks via BiometricPrompt / Master Password and lets
+ *    the user pick any item to fill (also auto-copying OTP + firing notification if present!).
+ */
+class AsterAutofillAuthActivity : FragmentActivity() {
+
+    private var usernameId: AutofillId? = null
+    private var passwordId: AutofillId? = null
+    private var otpId: AutofillId? = null
+
+    @Suppress("DEPRECATION")
+    private fun getAutofillIdExtra(key: String): AutofillId? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(key, AutofillId::class.java)
+        } else {
+            intent.getParcelableExtra(key)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        NativeBridge.ensureInitialized(applicationContext)
+
+        usernameId = getAutofillIdExtra(EXTRA_USERNAME_ID)
+        passwordId = getAutofillIdExtra(EXTRA_PASSWORD_ID)
+        otpId = getAutofillIdExtra(EXTRA_OTP_ID)
+
+        val directItemId = intent.getStringExtra(EXTRA_DIRECT_ITEM_ID)
+        if (!directItemId.isNullOrBlank()) {
+            lifecycleScope.launch {
+                val snap = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                val item = snap?.items?.find { it.id == directItemId }
+                if (item != null) {
+                    completeFillWithItem(item)
+                } else {
+                    setResult(Activity.RESULT_CANCELED)
+                    finish()
+                }
+            }
+            return
+        }
+
+        val webDomain = intent.getStringExtra(EXTRA_WEB_DOMAIN)
+        val pkgName = intent.getStringExtra(EXTRA_PACKAGE)
+
+        setContent {
+            var prefs by remember { mutableStateOf(MobilePrefs()) }
+            var snapshot by remember { mutableStateOf(VaultSnapshot()) }
+            var query by remember { mutableStateOf(webDomain ?: "") }
+            var password by remember { mutableStateOf("") }
+            var error by remember { mutableStateOf<String?>(null) }
+
+            val i18n = remember(prefs.language) { AppI18n(prefs.language) }
+
+            LaunchedEffect(Unit) {
+                prefs = NativeBridge.loadPrefs()
+                snapshot = runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot())
+                if (snapshot.status == "locked" && BiometricKeystoreManager.isEnrolled(this@AsterAutofillAuthActivity)) {
+                    BiometricKeystoreManager.unlockWithPrompt(
+                        activity = this@AsterAutofillAuthActivity,
+                        title = i18n.l("解锁 Aster Warden", "Unlock Aster Warden"),
+                        subtitle = webDomain ?: pkgName ?: "Autofill",
+                        cancelText = i18n.l("使用主密码", "Use Master Password"),
+                        onSuccess = { key ->
+                            lifecycleScope.launch {
+                                runCatching { NativeBridge.unlockWithKey(key) }
+                                    .onSuccess { snapshot = it }
+                                    .onFailure { error = it.message }
+                            }
+                        },
+                        onError = { /* fallback to password input */ },
+                    )
+                }
+            }
+
+            AsterWardenTheme(themePref = prefs.theme) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    if (snapshot.status != "unlocked") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = i18n.l("解锁以自动填充", "Unlock to Autofill"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = webDomain ?: pkgName ?: "Aster Warden",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(20.dp))
+                            if (BiometricKeystoreManager.isEnrolled(this@AsterAutofillAuthActivity)) {
+                                Button(
+                                    onClick = {
+                                        BiometricKeystoreManager.unlockWithPrompt(
+                                            activity = this@AsterAutofillAuthActivity,
+                                            title = i18n.l("解锁 Aster Warden", "Unlock Aster Warden"),
+                                            subtitle = webDomain ?: pkgName ?: "Autofill",
+                                            cancelText = i18n.l("取消", "Cancel"),
+                                            onSuccess = { key ->
+                                                lifecycleScope.launch {
+                                                    runCatching { NativeBridge.unlockWithKey(key) }
+                                                        .onSuccess { snapshot = it }
+                                                        .onFailure { error = it.message }
+                                                }
+                                            },
+                                            onError = { error = it },
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.Default.Fingerprint, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(i18n.l("使用生物识别解锁", "Unlock with Biometrics"))
+                                }
+                                Spacer(Modifier.height(12.dp))
+                            }
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it; error = null },
+                                label = { Text(i18n.l("主密码", "Master Password")) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            if (error != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    lifecycleScope.launch {
+                                        runCatching { NativeBridge.unlock(password) }
+                                            .onSuccess { snapshot = it }
+                                            .onFailure { error = it.message }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(i18n.l("解锁密码库", "Unlock Vault"))
+                            }
+                        }
+                    } else {
+                        val logins = remember(snapshot.items, query) {
+                            val q = query.trim().lowercase()
+                            snapshot.items.filter { it.cipherType == "Login" }.filter {
+                                q.isBlank() ||
+                                    it.name.lowercase().contains(q) ||
+                                    (it.login?.username?.lowercase()?.contains(q) == true) ||
+                                    (it.login?.uris?.any { u -> u.lowercase().contains(q) } == true)
+                            }
+                        }
+
+                        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                placeholder = { Text(i18n.l("搜索要填充的账号...", "Search login to fill...")) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(logins, key = { it.id }) { item ->
+                                    ElevatedCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                lifecycleScope.launch { completeFillWithItem(item) }
+                                            },
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Column(Modifier.padding(14.dp)) {
+                                            Text(item.name, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                item.subtitle(i18n.isEn),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun completeFillWithItem(item: VaultItem) {
+        val login = item.login
+        if (login == null) {
+            setResult(Activity.RESULT_CANCELED)
+            finish()
+            return
+        }
+
+        val prefs = NativeBridge.loadPrefs()
+        val i18n = AppI18n(prefs.language)
+
+        // Auto-copy live OTP & trigger local notification banner on login fill!
+        if (login.totp.isNotBlank() && prefs.autoCopyOtpOnFill) {
+            runCatching { NativeBridge.generateTotp(login.totp) }.onSuccess { totp ->
+                OtpClipboardNotifier.copyOtpAndNotify(
+                    context = applicationContext,
+                    itemName = item.name,
+                    code = totp.code,
+                    formatted = totp.formatted,
+                    remainingSeconds = totp.remainingSeconds,
+                    isEn = i18n.isEn,
+                    clearAfterSeconds = prefs.clipboardClearSeconds,
+                    showNotification = prefs.otpNotificationOnFill,
+                )
+            }
+        }
+
+        val presentation = RemoteViews(packageName, R.layout.autofill_suggestion_item).apply {
+            setTextViewText(R.id.autofill_title, item.name)
+            setTextViewText(R.id.autofill_subtitle, login.username)
+        }
+
+        val dsBuilder = Dataset.Builder()
+        if (usernameId != null && login.username.isNotBlank()) {
+            @Suppress("DEPRECATION")
+            dsBuilder.setValue(usernameId!!, AutofillValue.forText(login.username), presentation)
+        }
+        if (passwordId != null && login.password.isNotBlank()) {
+            @Suppress("DEPRECATION")
+            dsBuilder.setValue(passwordId!!, AutofillValue.forText(login.password), presentation)
+        }
+        if (otpId != null && login.totp.isNotBlank()) {
+            val totp = runCatching { NativeBridge.generateTotp(login.totp) }.getOrNull()
+            if (totp != null) {
+                @Suppress("DEPRECATION")
+                dsBuilder.setValue(otpId!!, AutofillValue.forText(totp.code), presentation)
+            }
+        }
+
+        val reply = Intent().apply {
+            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dsBuilder.build())
+        }
+        setResult(Activity.RESULT_OK, reply)
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_WEB_DOMAIN = "extra_web_domain"
+        const val EXTRA_PACKAGE = "extra_package"
+        const val EXTRA_USERNAME_ID = "extra_username_id"
+        const val EXTRA_PASSWORD_ID = "extra_password_id"
+        const val EXTRA_OTP_ID = "extra_otp_id"
+        const val EXTRA_DIRECT_ITEM_ID = "extra_direct_item_id"
+    }
+}

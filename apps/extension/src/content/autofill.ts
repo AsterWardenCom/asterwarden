@@ -1,0 +1,1809 @@
+/**
+ * AsterWarden 1Password-Style Inline Autofill Content Script
+ *
+ * Security Guarantees:
+ * - All injected UI renders inside a CLOSED Shadow DOM (`mode: 'closed'`)
+ * - Never receives full vault or decryption keys
+ * - Never auto-fills silently on page load (requires explicit user click or shortcut)
+ * - Dispatches native value setters + input/change events for React/Vue/Angular compatibility
+ */
+
+import { DEFAULT_GENERATOR_OPTIONS, generateSecret } from '../core/generator';
+import { CreatedPasskeyAttestation, SignedPasskeyAssertion } from '../core/passkey-crypto';
+import {
+  ContentMatchesResult,
+  FillPayload,
+  InlineMatchSummary,
+  PasskeyCreateCandidate,
+  PasskeyCreateQueryResult,
+  PasskeyMatchSummary,
+  PasskeyQueryResult,
+  RuntimeRequest,
+  RuntimeResponse,
+} from '../shared/messages';
+
+(function initAsterWardenContent() {
+  if ((window as unknown as { __asterWardenInit?: boolean }).__asterWardenInit) return;
+  (window as unknown as { __asterWardenInit?: boolean }).__asterWardenInit = true;
+
+  let activeInput: HTMLInputElement | null = null;
+  let triggerHost: HTMLDivElement | null = null;
+  let popoverHost: HTMLDivElement | null = null;
+  let bannerHost: HTMLDivElement | null = null;
+  let lastFilledPassword = '';
+  let cachedState: ContentMatchesResult | null = null;
+
+  // Relay top-level HTTPS Desktop Passkey Bridge messages on `/webauthn-connector` to Background Service Worker
+  if (window.location.pathname.includes('webauthn-connector')) {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window || ev.origin !== window.location.origin) return;
+      const msg = ev.data;
+      if (!msg || msg.type !== 'AW_DESKTOP_RELAY_REQ') return;
+      sendMsg({
+        type: 'DESKTOP_WEBAUTHN_RELAY',
+        payload: {
+          port: msg.port,
+          nonce: msg.nonce,
+          action: msg.action === 'cancel' ? 'cancel' : 'complete',
+          assertionJson: msg.assertionJson,
+          reason: msg.reason,
+        },
+      }).then((res) => {
+        window.postMessage(
+          {
+            type: 'AW_DESKTOP_RELAY_RES',
+            reqId: msg.reqId,
+            ok: res.ok,
+            error: res.ok ? undefined : res.error,
+          },
+          window.location.origin
+        );
+      });
+    });
+  }
+
+  function sendMsg<T>(msg: RuntimeRequest): Promise<RuntimeResponse<T>> {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (res: RuntimeResponse<T>) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message || 'error' });
+            return;
+          }
+          resolve(res || { ok: false, error: 'empty' });
+        });
+      } catch {
+        resolve({ ok: false, error: 'disconnected' });
+      }
+    });
+  }
+
+  function isVisible(el: HTMLElement): boolean {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 22 || rect.height < 18) return false;
+    const style = window.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
+  }
+
+  function isPasswordInput(el: HTMLInputElement): boolean {
+    return el.type === 'password';
+  }
+
+  function isNewPasswordInput(el: HTMLInputElement): boolean {
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const hint = `${el.name} ${el.id} ${el.placeholder}`.toLowerCase();
+    return (
+      ac === 'new-password' ||
+      (el.type === 'password' && /(new|confirm|signup|register|create|新密码|确认密码)/.test(hint))
+    );
+  }
+
+  function findSegmentedOtpGroup(el: HTMLInputElement): HTMLInputElement[] | null {
+    if (el.maxLength !== 1) return null;
+    const container = el.form || el.parentElement?.parentElement || el.parentElement;
+    if (!container) return null;
+    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input')).filter(
+      (i) =>
+        !i.disabled &&
+        !i.readOnly &&
+        isVisible(i) &&
+        i.maxLength === 1 &&
+        ['text', 'tel', 'number', 'password', ''].includes(i.type)
+    );
+    if (boxes.length >= 6 && boxes.length <= 8 && boxes.includes(el)) {
+      return boxes;
+    }
+    return null;
+  }
+
+  function isTotpInput(el: HTMLInputElement): boolean {
+    if (el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'submit' || el.type === 'email' || el.type === 'search') {
+      return false;
+    }
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac === 'one-time-code') return true;
+    if (findSegmentedOtpGroup(el)) return true;
+
+    if (!['text', 'tel', 'number', ''].includes(el.type)) return false;
+    const hint = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+    if (/(captcha|图形|图片|phone|mobile|zip|postal|card|cvv|year|month|day|search|email|user)/.test(hint)) {
+      return false;
+    }
+    if (/(totp|2fa|two.?factor|otp|one.?time|auth.?code|verif(y|ication).?code|security.?code|mfa|passcode|dynamic.?code|6.?digit|验证码|动态码|令牌|两步验证|二次验证)/.test(hint)) {
+      return true;
+    }
+    if (
+      (el.inputMode === 'numeric' || el.maxLength === 6) &&
+      /(code|token|pin|码)/.test(hint)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isUsernameInput(el: HTMLInputElement): boolean {
+    if (el.type === 'password' || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'submit' || el.type === 'search') {
+      return false;
+    }
+    if (isTotpInput(el)) return false;
+    if (!['text', 'email', 'tel', ''].includes(el.type)) return false;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac === 'username' || ac === 'email') return true;
+    const hint = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+    return /(user|email|mail|login|account|phone|mobile|账号|邮箱|用户名|手机)/.test(hint);
+  }
+
+  function isLoginRelevantInput(el: EventTarget | null): el is HTMLInputElement {
+    if (!(el instanceof HTMLInputElement)) return false;
+    if (el.disabled || el.readOnly || !isVisible(el)) return false;
+    if (isTotpInput(el)) return true;
+    if (isPasswordInput(el)) return true;
+    if (isUsernameInput(el)) {
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      if (ac === 'username' || ac === 'email') return true;
+      const scope = el.form || document;
+      return Boolean(scope.querySelector('input[type="password"]'));
+    }
+    return false;
+  }
+
+  function setNativeValue(input: HTMLInputElement, value: string): void {
+    const proto = Object.getPrototypeOf(input);
+    const descriptor =
+      Object.getOwnPropertyDescriptor(proto, 'value') ||
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+    input.focus();
+    if (descriptor?.set) {
+      descriptor.set.call(input, value);
+    } else {
+      input.value = value;
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  }
+
+  function findFormPair(anchor?: HTMLInputElement | null): {
+    userInput: HTMLInputElement | null;
+    passInput: HTMLInputElement | null;
+  } {
+    const root: ParentNode = anchor?.form || document;
+    const inputs = Array.from(root.querySelectorAll('input')).filter(
+      (i): i is HTMLInputElement => !i.disabled && !i.readOnly && isVisible(i)
+    );
+
+    let passInput: HTMLInputElement | null = null;
+    if (anchor && isPasswordInput(anchor)) {
+      passInput = anchor;
+    } else {
+      passInput = inputs.find((i) => isPasswordInput(i)) || null;
+    }
+
+    let userInput: HTMLInputElement | null = null;
+    if (anchor && !isPasswordInput(anchor)) {
+      userInput = anchor;
+    } else if (passInput) {
+      const passIdx = inputs.indexOf(passInput);
+      // Prefer closest username/email input appearing before password input
+      for (let i = passIdx - 1; i >= 0; i--) {
+        if (isUsernameInput(inputs[i]) || inputs[i].type === 'text' || inputs[i].type === 'email') {
+          userInput = inputs[i];
+          break;
+        }
+      }
+    } else {
+      userInput = inputs.find((i) => isUsernameInput(i)) || null;
+    }
+
+    return { userInput, passInput };
+  }
+
+  function fillTotpInput(input: HTMLInputElement, code: string): boolean {
+    if (!code) return false;
+    const group = findSegmentedOtpGroup(input);
+    if (group) {
+      const digits = Array.from(code.replace(/\s+/g, ''));
+      group.forEach((box, idx) => {
+        if (idx < digits.length) {
+          setNativeValue(box, digits[idx]);
+        }
+      });
+      return true;
+    }
+    setNativeValue(input, code);
+    return true;
+  }
+
+  function performFill(payload: FillPayload, anchor?: HTMLInputElement | null): boolean {
+    const targetInput = anchor || activeInput;
+
+    // Dedicated TOTP fill when triggered on a 2FA/OTP input
+    if (targetInput && isTotpInput(targetInput)) {
+      if (!payload.totp) {
+        showInlineToast(`「${payload.name}」未配置一次性密码 (TOTP)`);
+        closePopover();
+        return false;
+      }
+      fillTotpInput(targetInput, payload.totp);
+      showInlineToast(`已填入「${payload.name}」一次性验证码`);
+      closePopover();
+      return true;
+    }
+
+    const { userInput, passInput } = findFormPair(targetInput);
+    if (!userInput && !passInput) {
+      // Fallback: if page only has a visible TOTP input (e.g., 2FA step triggered from popup)
+      const totpField = Array.from(document.querySelectorAll<HTMLInputElement>('input')).find(
+        (i) => !i.disabled && !i.readOnly && isVisible(i) && isTotpInput(i)
+      );
+      if (totpField && payload.totp) {
+        fillTotpInput(totpField, payload.totp);
+        showInlineToast(`已填入「${payload.name}」一次性验证码`);
+        closePopover();
+        return true;
+      }
+      return false;
+    }
+
+    if (userInput && payload.username) {
+      setNativeValue(userInput, payload.username);
+    }
+    if (passInput && payload.password) {
+      setNativeValue(passInput, payload.password);
+      lastFilledPassword = payload.password;
+    }
+
+    if (payload.totp) {
+      navigator.clipboard?.writeText(payload.totp).catch(() => {});
+      showInlineToast(`已填充「${payload.name}」，2FA 验证码已复制`);
+    } else {
+      showInlineToast(`已通过 Aster Warden 填充「${payload.name}」`);
+    }
+    closePopover();
+    return true;
+  }
+
+  // --- Closed Shadow DOM UI Helpers ---
+
+  function removeEl(el: HTMLElement | null): void {
+    el?.remove();
+  }
+
+  function closePopover(): void {
+    removeEl(popoverHost);
+    popoverHost = null;
+  }
+
+  function removeTrigger(): void {
+    removeEl(triggerHost);
+    triggerHost = null;
+  }
+
+  function positionTrigger(input: HTMLInputElement): void {
+    if (!triggerHost) return;
+    const group = findSegmentedOtpGroup(input);
+    const anchorEl = group ? group[group.length - 1] : input;
+    const rect = anchorEl.getBoundingClientRect();
+    if (rect.width < 22 || rect.height < 18) {
+      triggerHost.style.display = 'none';
+      return;
+    }
+    const size = 22;
+    triggerHost.style.display = 'block';
+    triggerHost.style.top = `${window.scrollY + rect.top + (rect.height - size) / 2}px`;
+    // For narrow single-digit OTP boxes, place button cleanly outside the right edge of the last box
+    triggerHost.style.left = group
+      ? `${window.scrollX + rect.right + 8}px`
+      : `${window.scrollX + rect.right - size - 8}px`;
+  }
+
+  function showTriggerForInput(input: HTMLInputElement): void {
+    removeTrigger();
+    const host = document.createElement('div');
+    host.style.position = 'absolute';
+    host.style.zIndex = '2147483646';
+    host.style.width = '22px';
+    host.style.height = '22px';
+    host.style.pointerEvents = 'auto';
+
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.title = 'Aster Warden 自动填充';
+    btn.style.cssText = `
+      width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px;
+      background: linear-gradient(135deg, #288BFF, #0A58E5);
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; box-shadow: 0 1px 4px rgba(10,102,255,0.35);
+      transition: transform 140ms ease, box-shadow 140ms ease;
+    `;
+    btn.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 64 64" fill="none">
+        <circle cx="32" cy="32" r="17" stroke="white" stroke-width="5.5"/>
+        <path d="M32 20L35 29L44 32L35 35L32 44L29 35L20 32L29 29L32 20Z" fill="white"/>
+      </svg>
+    `;
+    btn.addEventListener('mouseenter', () => {
+      btn.style.transform = 'scale(1.08)';
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.transform = 'scale(1)';
+    });
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (popoverHost) {
+        closePopover();
+      } else {
+        openPopoverForInput(input);
+      }
+    });
+
+    shadow.appendChild(btn);
+    document.documentElement.appendChild(host);
+    triggerHost = host;
+    positionTrigger(input);
+  }
+
+  function escapeHtml(str: string): string {
+    return str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function openPopoverForInput(input: HTMLInputElement): Promise<void> {
+    const res = await sendMsg<ContentMatchesResult>({ type: 'CONTENT_GET_MATCHES' });
+    if (!res.ok || !res.data.inlineAutofill) return;
+    cachedState = res.data;
+
+    closePopover();
+    const rect = input.getBoundingClientRect();
+    const host = document.createElement('div');
+    host.style.position = 'absolute';
+    host.style.zIndex = '2147483647';
+    host.style.top = `${window.scrollY + rect.bottom + 6}px`;
+    host.style.left = `${window.scrollX + rect.left}px`;
+    host.style.width = `${Math.max(272, Math.min(340, rect.width))}px`;
+
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", sans-serif; }
+      .card {
+        background: ${isDark ? '#191D26' : '#FFFFFF'};
+        color: ${isDark ? '#F1F5F9' : '#0F172A'};
+        border: 1px solid ${isDark ? '#2B3242' : '#E2E8F0'};
+        border-radius: 14px;
+        box-shadow: 0 14px 36px rgba(15, 23, 42, ${isDark ? '0.55' : '0.16'}), 0 2px 6px rgba(15, 23, 42, 0.06);
+        overflow: hidden;
+        animation: awPop 140ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes awPop { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      .header {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 8px 12px;
+        font-size: 11px; font-weight: 600;
+        color: ${isDark ? '#94A3B8' : '#64748B'};
+        background: ${isDark ? '#141820' : '#F8FAFC'};
+        border-bottom: 1px solid ${isDark ? '#252B39' : '#EEF2F6'};
+      }
+      .brand { display: flex; align-items: center; gap: 6px; }
+      .list { max-height: 220px; overflow-y: auto; padding: 4px; }
+      .row {
+        width: 100%; border: none; background: transparent; color: inherit;
+        display: flex; align-items: center; gap: 10px;
+        padding: 8px 9px; border-radius: 10px;
+        text-align: left; cursor: pointer; transition: background 120ms ease;
+      }
+      .row:hover { background: ${isDark ? '#242B3A' : '#F1F5F9'}; }
+      .avatar {
+        width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+        background: linear-gradient(135deg, #288BFF, #0A58E5);
+        color: #fff; font-weight: 700; font-size: 13px;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .meta { min-width: 0; flex: 1; }
+      .title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sub { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+      .badge {
+        font-size: 9px; font-weight: 700; padding: 2px 5px; border-radius: 4px;
+        background: rgba(16, 185, 129, 0.14); color: #10B981;
+      }
+      .empty { padding: 14px 12px; font-size: 12px; color: ${isDark ? '#94A3B8' : '#64748B'}; text-align: center; }
+      .action-btn {
+        width: 100%; border: none; border-radius: 9px; padding: 8px 10px;
+        background: #0A66FF; color: #fff; font-size: 12px; font-weight: 600;
+        cursor: pointer; margin-top: 8px;
+      }
+      .action-btn:hover { background: #0052D6; }
+      .gen-row {
+        width: 100%; border: none; background: transparent; color: #0A66FF;
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 9px 12px; font-size: 12px; font-weight: 600;
+        border-top: 1px solid ${isDark ? '#252B39' : '#EEF2F6'};
+        cursor: pointer;
+      }
+      .gen-row:hover { background: ${isDark ? 'rgba(10,102,255,0.12)' : '#EFF6FF'}; }
+    `;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const isTotpMode = isTotpInput(input);
+    const displayMatches = isTotpMode
+      ? res.data.matches.filter((m) => m.hasTotp)
+      : res.data.matches;
+
+    card.innerHTML = `
+      <div class="header">
+        <div class="brand">
+          <svg width="14" height="14" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#0A66FF"/>
+            <circle cx="32" cy="32" r="16" stroke="white" stroke-width="5"/>
+            <g stroke="white" stroke-width="6.5" stroke-linecap="round"><line x1="32" y1="15" x2="32" y2="49"/><line x1="17.3" y1="23.5" x2="46.7" y2="40.5"/><line x1="46.7" y1="23.5" x2="17.3" y2="40.5"/></g>
+          </svg>
+          <span>${isTotpMode ? 'Aster Warden · 填入一次性密码' : 'Aster Warden'}</span>
+        </div>
+        ${res.data.status === 'unlocked' && displayMatches.length > 0 ? `<span>${displayMatches.length} 项匹配</span>` : ''}
+      </div>
+    `;
+
+    if (res.data.status !== 'unlocked') {
+      const box = document.createElement('div');
+      box.className = 'empty';
+      box.innerHTML = `
+        <div>${res.data.status === 'locked' ? '密码库已锁定，请先解锁以自动填充' : '尚未登录 Aster Warden'}</div>
+        <button class="action-btn" type="button">打开 Aster Warden 解锁</button>
+      `;
+      box.querySelector('button')?.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        sendMsg({ type: 'CONTENT_OPEN_POPUP' });
+        closePopover();
+      });
+      card.appendChild(box);
+    } else if (displayMatches.length === 0) {
+      const box = document.createElement('div');
+      box.className = 'empty';
+      box.textContent = isTotpMode
+        ? '当前网站暂无配置一次性密码 (TOTP) 的账号'
+        : '当前网站暂无已保存账号';
+      card.appendChild(box);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'list';
+
+      displayMatches.forEach((m: InlineMatchSummary) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'row';
+        const initial = (m.name || '?').slice(0, 1).toUpperCase();
+        row.innerHTML = `
+          <div class="avatar">${escapeHtml(initial)}</div>
+          <div class="meta">
+            <div class="title">${escapeHtml(m.name)}</div>
+            <div class="sub">${escapeHtml(m.username || (isTotpMode ? '点击填入 2FA 验证码' : '点击自动填充'))}</div>
+          </div>
+          ${m.hasTotp ? `<span class="badge">${isTotpMode ? '填入 2FA' : '2FA'}</span>` : ''}
+        `;
+        row.addEventListener('mousedown', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const fillRes = await sendMsg<FillPayload>({
+            type: 'CONTENT_REQUEST_FILL',
+            payload: { itemId: m.id },
+          });
+          if (fillRes.ok) {
+            performFill(fillRes.data, input);
+          }
+        });
+        list.appendChild(row);
+      });
+      card.appendChild(list);
+    }
+
+    // 1Password-style Suggest Strong Password on password/signup fields (never on TOTP fields)
+    if (!isTotpMode && (isPasswordInput(input) || isNewPasswordInput(input))) {
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = 'gen-row';
+      genBtn.innerHTML = `<span>✨ 生成并填入强密码</span><span style="opacity:.7;font-size:11px">20 位</span>`;
+      genBtn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pwd = generateSecret(DEFAULT_GENERATOR_OPTIONS);
+        setNativeValue(input, pwd);
+        navigator.clipboard?.writeText(pwd).catch(() => {});
+        showInlineToast('已生成并填入强密码（已同步复制到剪贴板）');
+        closePopover();
+      });
+      card.appendChild(genBtn);
+    }
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.documentElement.appendChild(host);
+    popoverHost = host;
+  }
+
+  function showInlineToast(message: string): void {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:18px;right:18px;z-index:2147483647;pointer-events:none;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = `
+      <div style="
+        font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;
+        background:#0F172A;color:#FFFFFF;padding:10px 14px;border-radius:12px;
+        font-size:12px;font-weight:600;box-shadow:0 10px 28px rgba(0,0,0,0.28);
+        display:flex;align-items:center;gap:8px;border:1px solid rgba(255,255,255,0.12);
+      ">
+        <span style="width:8px;height:8px;border-radius:99px;background:#10B981;display:inline-block"></span>
+        <span>${escapeHtml(message)}</span>
+      </div>
+    `;
+    document.documentElement.appendChild(host);
+    setTimeout(() => host.remove(), 2600);
+  }
+
+  function showSaveLoginBanner(username: string, password: string): void {
+    removeEl(bannerHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:310px;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const siteName = document.title?.split(/[|\-·]/)[0]?.trim() || window.location.hostname;
+
+    shadow.innerHTML = `
+      <div style="
+        font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;
+        background:${isDark ? '#191D26' : '#FFFFFF'};
+        color:${isDark ? '#F1F5F9' : '#0F172A'};
+        border:1px solid ${isDark ? '#2B3242' : '#E2E8F0'};
+        border-radius:16px;padding:14px;
+        box-shadow:0 16px 40px rgba(15,23,42,0.22);
+      ">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#288BFF,#0A58E5);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="16" stroke="white" stroke-width="5"/>
+              <path d="M32 20L35 29L44 32L35 35L32 44L29 35L20 32L29 29L32 20Z" fill="white"/>
+            </svg>
+          </div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13px;font-weight:700;">保存到 Aster Warden？</div>
+            <div style="font-size:11px;color:#64748B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${escapeHtml(siteName)} · ${escapeHtml(username)}
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button id="aw-dismiss" type="button" style="flex:1;padding:7px;border-radius:10px;border:1px solid ${isDark ? '#334155' : '#E2E8F0'};background:transparent;color:inherit;font-size:12px;font-weight:600;cursor:pointer;">暂不</button>
+          <button id="aw-save" type="button" style="flex:1.4;padding:7px;border-radius:10px;border:none;background:#0A66FF;color:#fff;font-size:12px;font-weight:600;cursor:pointer;">加密保存</button>
+        </div>
+      </div>
+    `;
+
+    shadow.getElementById('aw-dismiss')?.addEventListener('click', () => {
+      host.remove();
+      bannerHost = null;
+    });
+    shadow.getElementById('aw-save')?.addEventListener('click', async () => {
+      const res = await sendMsg({
+        type: 'SAVE_CAPTURED_LOGIN',
+        payload: {
+          url: window.location.href,
+          title: siteName,
+          username,
+          password,
+        },
+      });
+      host.remove();
+      bannerHost = null;
+      if (res.ok) {
+        showInlineToast('已加密保存到 Aster Warden');
+      }
+    });
+
+    document.documentElement.appendChild(host);
+    bannerHost = host;
+    setTimeout(() => {
+      if (bannerHost === host) {
+        host.remove();
+        bannerHost = null;
+      }
+    }, 15000);
+  }
+
+  // --- Event Listeners ---
+
+  document.addEventListener(
+    'focusin',
+    async (e) => {
+      if (!isLoginRelevantInput(e.target)) return;
+      activeInput = e.target;
+
+      const res = await sendMsg<ContentMatchesResult>({ type: 'CONTENT_GET_MATCHES' });
+      if (!res.ok || !res.data.inlineAutofill) return;
+      cachedState = res.data;
+
+      // Only show the inline AsterWarden trigger button on focus; open dropdown strictly when clicked
+      showTriggerForInput(e.target);
+    },
+    true
+  );
+
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.target !== activeInput) {
+        closePopover();
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (activeInput && triggerHost) positionTrigger(activeInput);
+      closePopover();
+    },
+    { passive: true }
+  );
+
+  window.addEventListener('resize', () => {
+    if (activeInput && triggerHost) positionTrigger(activeInput);
+    closePopover();
+  });
+
+  // Detect new login form submission for Save-Login prompt
+  document.addEventListener(
+    'submit',
+    (e) => {
+      if (!cachedState || cachedState.status !== 'unlocked' || !cachedState.saveLoginPrompt) return;
+      const form = e.target instanceof HTMLFormElement ? e.target : null;
+      if (!form) return;
+      const passInput = form.querySelector<HTMLInputElement>('input[type="password"]');
+      if (!passInput || !passInput.value || passInput.value === lastFilledPassword) return;
+      const { userInput } = findFormPair(passInput);
+      const username = userInput?.value?.trim() || '';
+      if (!username) return;
+      showSaveLoginBanner(username, passInput.value);
+    },
+    true
+  );
+
+  // --- 1Password-Style Closed Shadow DOM Passkey Authorization Modal ---
+
+  let passkeyModalHost: HTMLDivElement | null = null;
+
+  function showPasskeyAuthorizationModal(params: {
+    matches: PasskeyMatchSummary[];
+    rpId: string;
+    challengeB64Url: string;
+    origin: string;
+    crossOrigin?: boolean;
+    onResolved: (
+      result:
+        | { action: 'signed'; assertion: SignedPasskeyAssertion }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => void;
+  }): void {
+    removeEl(passkeyModalHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:336px;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    const closeAndResolve = (
+      res:
+        | { action: 'signed'; assertion: SignedPasskeyAssertion }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => {
+      host.remove();
+      if (passkeyModalHost === host) passkeyModalHost = null;
+      params.onResolved(res);
+    };
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card {
+        background: ${isDark ? '#181C26' : '#FFFFFF'};
+        color: ${isDark ? '#F1F5F9' : '#0F172A'};
+        border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        border-radius: 18px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, ${isDark ? '0.55' : '0.22'});
+        overflow: hidden;
+        animation: awSlide 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes awSlide { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      .head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 14px;
+        background: ${isDark ? '#131720' : '#F8FAFC'};
+        border-bottom: 1px solid ${isDark ? '#252B3B' : '#EEF2F6'};
+      }
+      .brand { display: flex; align-items: center; gap: 9px; }
+      .title { font-size: 13px; font-weight: 700; }
+      .sub { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; }
+      .close {
+        border: none; background: transparent; color: #94A3B8; font-size: 16px;
+        cursor: pointer; padding: 2px 6px; border-radius: 6px;
+      }
+      .close:hover { background: ${isDark ? '#252C3C' : '#E2E8F0'}; color: inherit; }
+      .body { padding: 10px 12px 12px; }
+      .pk-row {
+        width: 100%; border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        background: ${isDark ? '#202636' : '#F8FAFC'};
+        color: inherit; border-radius: 12px; padding: 10px 12px;
+        display: flex; align-items: center; gap: 10px;
+        cursor: pointer; text-align: left; margin-bottom: 8px;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .pk-row:hover { border-color: #0A66FF; background: ${isDark ? '#253049' : '#EFF6FF'}; }
+      .pk-icon {
+        width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+        background: linear-gradient(135deg, #288BFF, #0A58E5);
+        color: #fff; display: flex; align-items: center; justify-content: center;
+      }
+      .pk-meta { min-width: 0; flex: 1; }
+      .pk-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pk-user { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+      .pk-cta {
+        font-size: 11px; font-weight: 600; padding: 5px 10px; border-radius: 8px;
+        background: #0A66FF; color: #fff; flex-shrink: 0;
+      }
+      .err {
+        margin-bottom: 8px; padding: 8px 10px; border-radius: 9px; font-size: 11px;
+        background: rgba(244, 63, 94, 0.12); color: #F43F5E; display: none;
+      }
+      .foot {
+        display: flex; gap: 8px; padding-top: 2px;
+      }
+      .fallback-btn {
+        flex: 1; padding: 8px 10px; border-radius: 10px;
+        border: 1px solid ${isDark ? '#334155' : '#CBD5E1'};
+        background: transparent; color: ${isDark ? '#CBD5E1' : '#475569'};
+        font-size: 11px; font-weight: 600; cursor: pointer;
+      }
+      .fallback-btn:hover { border-color: #0A66FF; color: #0A66FF; }
+    `;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="head">
+        <div class="brand">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#1D63F2"/>
+            <g stroke="white" stroke-width="7.2" stroke-linecap="round">
+              <line x1="32" y1="15" x2="32" y2="49"/>
+              <line x1="17.3" y1="23.5" x2="46.7" y2="40.5"/>
+              <line x1="46.7" y1="23.5" x2="17.3" y2="40.5"/>
+            </g>
+          </svg>
+          <div>
+            <div class="title">使用 Aster Warden 通行密钥</div>
+            <div class="sub">${escapeHtml(params.rpId)}</div>
+          </div>
+        </div>
+        <button id="aw-pk-close" class="close" type="button" title="取消">×</button>
+      </div>
+      <div class="body">
+        <div id="aw-pk-err" class="err"></div>
+        <div id="aw-pk-list"></div>
+        <div class="foot">
+          <button id="aw-pk-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
+        </div>
+      </div>
+    `;
+
+    const listEl = card.querySelector('#aw-pk-list') as HTMLDivElement;
+    const errEl = card.querySelector('#aw-pk-err') as HTMLDivElement;
+
+    params.matches.forEach((m) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pk-row';
+      btn.innerHTML = `
+        <div class="pk-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/>
+            <circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>
+          </svg>
+        </div>
+        <div class="pk-meta">
+          <div class="pk-name">${escapeHtml(m.itemName || m.rpName || m.rpId)}</div>
+          <div class="pk-user">${escapeHtml(m.userName || m.userDisplayName || 'Passkey')}</div>
+        </div>
+        <span class="pk-cta">授权登录</span>
+      `;
+      btn.addEventListener('click', async () => {
+        const cta = btn.querySelector('.pk-cta');
+        if (cta) cta.textContent = '签名中...';
+        btn.disabled = true;
+
+        const signRes = await sendMsg<SignedPasskeyAssertion>({
+          type: 'CONTENT_PASSKEY_SIGN',
+          payload: {
+            itemId: m.itemId,
+            credentialId: m.credentialId,
+            rpId: params.rpId,
+            challengeB64Url: params.challengeB64Url,
+            origin: params.origin,
+            crossOrigin: params.crossOrigin,
+          },
+        });
+
+        if (signRes.ok) {
+          showInlineToast(`已通过通行密钥登录「${m.itemName || m.rpId}」`);
+          closeAndResolve({ action: 'signed', assertion: signRes.data });
+        } else {
+          btn.disabled = false;
+          if (cta) cta.textContent = '授权登录';
+          errEl.style.display = 'block';
+          errEl.textContent = signRes.error || '通行密钥签名失败';
+        }
+      });
+      listEl.appendChild(btn);
+    });
+
+    card.querySelector('#aw-pk-close')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'cancel' });
+    });
+    card.querySelector('#aw-pk-fallback')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'fallback' });
+    });
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.documentElement.appendChild(host);
+    passkeyModalHost = host;
+  }
+
+  function showPasskeyUnlockModal(params: {
+    rpId: string;
+    allowCredentialIds: string[];
+    challengeB64Url: string;
+    origin: string;
+    crossOrigin?: boolean;
+    onResolved: (
+      result:
+        | { action: 'signed'; assertion: SignedPasskeyAssertion }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => void;
+  }): void {
+    removeEl(passkeyModalHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:336px;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    let finished = false;
+    let pollTimer: number | null = null;
+
+    const cleanup = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      host.remove();
+      if (passkeyModalHost === host) passkeyModalHost = null;
+    };
+
+    const closeAndResolve = (
+      res:
+        | { action: 'signed'; assertion: SignedPasskeyAssertion }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      params.onResolved(res);
+    };
+
+    const checkIfUnlocked = async () => {
+      if (finished) return;
+      const qRes = await sendMsg<PasskeyQueryResult>({
+        type: 'CONTENT_PASSKEY_QUERY',
+        payload: {
+          rpId: params.rpId,
+          allowCredentialIds: params.allowCredentialIds,
+        },
+      });
+      if (finished || !qRes.ok) return;
+      if (qRes.data.status === 'unlocked') {
+        cleanup();
+        if (!qRes.data.enabled || qRes.data.matches.length === 0) {
+          finished = true;
+          params.onResolved({ action: 'fallback' });
+          return;
+        }
+        finished = true;
+        showPasskeyAuthorizationModal({
+          matches: qRes.data.matches,
+          rpId: params.rpId,
+          challengeB64Url: params.challengeB64Url,
+          origin: params.origin,
+          crossOrigin: params.crossOrigin,
+          onResolved: params.onResolved,
+        });
+      }
+    };
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card {
+        background: ${isDark ? '#181C26' : '#FFFFFF'};
+        color: ${isDark ? '#F1F5F9' : '#0F172A'};
+        border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        border-radius: 18px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, ${isDark ? '0.55' : '0.22'});
+        overflow: hidden;
+        animation: awSlide 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes awSlide { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      .head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 14px;
+        background: ${isDark ? '#131720' : '#F8FAFC'};
+        border-bottom: 1px solid ${isDark ? '#252B3B' : '#EEF2F6'};
+      }
+      .brand { display: flex; align-items: center; gap: 9px; }
+      .title { font-size: 13px; font-weight: 700; }
+      .sub { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; }
+      .close {
+        border: none; background: transparent; color: #94A3B8; font-size: 16px;
+        cursor: pointer; padding: 2px 6px; border-radius: 6px;
+      }
+      .close:hover { background: ${isDark ? '#252C3C' : '#E2E8F0'}; color: inherit; }
+      .body { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+      .desc { font-size: 12px; line-height: 1.5; color: ${isDark ? '#CBD5E1' : '#475569'}; }
+      .primary-btn {
+        width: 100%; padding: 9px 12px; border-radius: 11px; border: none;
+        background: #0A66FF; color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: background 120ms ease;
+      }
+      .primary-btn:hover { background: #0052D6; }
+      .primary-btn:disabled { opacity: 0.6; cursor: wait; }
+      .bio-btn {
+        width: 100%; padding: 8px 12px; border-radius: 11px;
+        border: 1px solid ${isDark ? 'rgba(96, 165, 250, 0.4)' : '#BFDBFE'};
+        background: ${isDark ? 'rgba(59, 130, 246, 0.18)' : '#EFF6FF'};
+        color: ${isDark ? '#BFDBFE' : '#1D4ED8'};
+        font-size: 12px; font-weight: 600; cursor: pointer;
+      }
+      .bio-btn:hover { background: ${isDark ? 'rgba(59, 130, 246, 0.28)' : '#DBEAFE'}; }
+      .bio-btn:disabled { opacity: 0.6; cursor: wait; }
+      .err {
+        padding: 7px 10px; border-radius: 9px; font-size: 11px;
+        background: rgba(244, 63, 94, 0.12); color: #F43F5E; display: none;
+      }
+      .fallback-btn {
+        width: 100%; padding: 7px 10px; border-radius: 10px;
+        border: 1px solid ${isDark ? '#334155' : '#CBD5E1'};
+        background: transparent; color: ${isDark ? '#CBD5E1' : '#475569'};
+        font-size: 11px; font-weight: 600; cursor: pointer;
+      }
+      .fallback-btn:hover { border-color: #0A66FF; color: #0A66FF; }
+    `;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="head">
+        <div class="brand">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#1D63F2"/>
+            <g stroke="white" stroke-width="7.2" stroke-linecap="round">
+              <line x1="32" y1="15" x2="32" y2="49"/>
+              <line x1="17.3" y1="23.5" x2="46.7" y2="40.5"/>
+              <line x1="46.7" y1="23.5" x2="17.3" y2="40.5"/>
+            </g>
+          </svg>
+          <div>
+            <div class="title">解锁 Aster Warden 使用通行密钥</div>
+            <div class="sub">${escapeHtml(params.rpId)}</div>
+          </div>
+        </div>
+        <button id="aw-pk-close" class="close" type="button" title="取消">×</button>
+      </div>
+      <div class="body">
+        <div class="desc">插件当前已锁定，解锁后将自动显示此网站可用的通行密钥授权。</div>
+        <div id="aw-pk-err" class="err"></div>
+        <button id="aw-pk-open" class="primary-btn" type="button">打开 Aster Warden 解锁</button>
+        <button id="aw-pk-bio" class="bio-btn" type="button">使用 Windows Hello / 桌面端解锁</button>
+        <button id="aw-pk-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
+      </div>
+    `;
+
+    const errEl = card.querySelector('#aw-pk-err') as HTMLDivElement;
+    const openBtn = card.querySelector('#aw-pk-open') as HTMLButtonElement;
+    const bioBtn = card.querySelector('#aw-pk-bio') as HTMLButtonElement;
+
+    openBtn.addEventListener('click', () => {
+      void sendMsg({ type: 'CONTENT_OPEN_POPUP' });
+    });
+
+    bioBtn.addEventListener('click', async () => {
+      bioBtn.disabled = true;
+      bioBtn.textContent = '正在等待 Windows Hello 验证...';
+      errEl.style.display = 'none';
+      const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
+      if (res.ok && res.data?.unlocked) {
+        await checkIfUnlocked();
+      } else {
+        bioBtn.disabled = false;
+        bioBtn.textContent = '使用 Windows Hello / 桌面端解锁';
+        errEl.style.display = 'block';
+        errEl.textContent =
+          (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
+      }
+    });
+
+    card.querySelector('#aw-pk-close')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'cancel' });
+    });
+    card.querySelector('#aw-pk-fallback')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'fallback' });
+    });
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.documentElement.appendChild(host);
+    passkeyModalHost = host;
+
+    // Poll every 600ms so unlocking via toolbar popup seamlessly advances to Passkey authorization!
+    pollTimer = window.setInterval(() => {
+      void checkIfUnlocked();
+    }, 600);
+  }
+
+  function showPasskeyCreateModal(params: {
+    candidates: PasskeyCreateCandidate[];
+    alreadyExists: boolean;
+    rpId: string;
+    rpName: string;
+    userIdB64Url: string;
+    userName: string;
+    userDisplayName: string;
+    challengeB64Url: string;
+    origin: string;
+    crossOrigin?: boolean;
+    discoverable?: boolean;
+    onResolved: (
+      result:
+        | { action: 'created'; attestation: CreatedPasskeyAttestation }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => void;
+  }): void {
+    removeEl(passkeyModalHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:356px;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    const closeAndResolve = (
+      res:
+        | { action: 'created'; attestation: CreatedPasskeyAttestation }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => {
+      host.remove();
+      if (passkeyModalHost === host) passkeyModalHost = null;
+      params.onResolved(res);
+    };
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card {
+        background: ${isDark ? '#181C26' : '#FFFFFF'};
+        color: ${isDark ? '#F1F5F9' : '#0F172A'};
+        border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        border-radius: 18px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, ${isDark ? '0.55' : '0.22'});
+        overflow: hidden;
+        animation: awSlide 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes awSlide { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      .head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 14px;
+        background: ${isDark ? '#131720' : '#F8FAFC'};
+        border-bottom: 1px solid ${isDark ? '#252B3B' : '#EEF2F6'};
+      }
+      .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+      .title { font-size: 13px; font-weight: 700; }
+      .sub { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .close {
+        border: none; background: transparent; color: #94A3B8; font-size: 16px;
+        cursor: pointer; padding: 2px 6px; border-radius: 6px; flex-shrink: 0;
+      }
+      .close:hover { background: ${isDark ? '#252C3C' : '#E2E8F0'}; color: inherit; }
+      .body { padding: 11px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+      .acct-pill {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px 10px; border-radius: 11px;
+        background: ${isDark ? '#1E2433' : '#F1F5F9'};
+        font-size: 11.5px; color: ${isDark ? '#CBD5E1' : '#334155'};
+      }
+      .acct-pill strong { color: ${isDark ? '#F8FAFC' : '#0F172A'}; font-weight: 600; }
+      .warn {
+        padding: 7px 10px; border-radius: 9px; font-size: 11px; line-height: 1.45;
+        background: ${isDark ? 'rgba(245, 158, 11, 0.14)' : '#FFFBEB'};
+        color: ${isDark ? '#FCD34D' : '#B45309'};
+        border: 1px solid ${isDark ? 'rgba(245, 158, 11, 0.28)' : '#FDE68A'};
+      }
+      .sec-label {
+        font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em;
+        color: ${isDark ? '#94A3B8' : '#64748B'}; padding: 2px 2px 0;
+      }
+      .list {
+        max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      }
+      .pk-row {
+        width: 100%; border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        background: ${isDark ? '#202636' : '#F8FAFC'};
+        color: inherit; border-radius: 11px; padding: 8px 10px;
+        display: flex; align-items: center; gap: 9px;
+        cursor: pointer; text-align: left;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .pk-row:hover { border-color: #0A66FF; background: ${isDark ? '#253049' : '#EFF6FF'}; }
+      .pk-row:disabled { opacity: 0.6; cursor: wait; }
+      .pk-icon {
+        width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0;
+        background: linear-gradient(135deg, #288BFF, #0A58E5);
+        color: #fff; display: flex; align-items: center; justify-content: center;
+      }
+      .pk-meta { min-width: 0; flex: 1; }
+      .pk-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pk-user { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+      .pk-cta {
+        font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 8px;
+        background: #0A66FF; color: #fff; flex-shrink: 0;
+      }
+      .new-box {
+        padding: 9px 10px; border-radius: 12px;
+        border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        background: ${isDark ? '#1B2130' : '#F8FAFC'};
+        display: flex; flex-direction: column; gap: 7px;
+      }
+      .name-input {
+        width: 100%; padding: 7px 10px; border-radius: 9px;
+        border: 1px solid ${isDark ? '#334155' : '#CBD5E1'};
+        background: ${isDark ? '#131720' : '#FFFFFF'};
+        color: inherit; font-size: 12px; outline: none;
+      }
+      .name-input:focus { border-color: #0A66FF; }
+      .primary-btn {
+        width: 100%; padding: 8.5px 12px; border-radius: 10px; border: none;
+        background: #0A66FF; color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: background 120ms ease;
+      }
+      .primary-btn:hover { background: #0052D6; }
+      .primary-btn:disabled { opacity: 0.6; cursor: wait; }
+      .err {
+        padding: 7px 10px; border-radius: 9px; font-size: 11px;
+        background: rgba(244, 63, 94, 0.12); color: #F43F5E; display: none;
+      }
+      .fallback-btn {
+        width: 100%; padding: 7.5px 10px; border-radius: 10px;
+        border: 1px solid ${isDark ? '#334155' : '#CBD5E1'};
+        background: transparent; color: ${isDark ? '#CBD5E1' : '#475569'};
+        font-size: 11px; font-weight: 600; cursor: pointer;
+      }
+      .fallback-btn:hover { border-color: #0A66FF; color: #0A66FF; }
+    `;
+
+    const displayUser = params.userName || params.userDisplayName || params.rpId;
+    const defaultItemName = params.rpName || params.rpId;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="head">
+        <div class="brand">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#1D63F2"/>
+            <g stroke="white" stroke-width="7.2" stroke-linecap="round">
+              <line x1="32" y1="15" x2="32" y2="49"/>
+              <line x1="17.3" y1="23.5" x2="46.7" y2="40.5"/>
+              <line x1="46.7" y1="23.5" x2="17.3" y2="40.5"/>
+            </g>
+          </svg>
+          <div>
+            <div class="title">保存通行密钥到 Aster Warden</div>
+            <div class="sub">${escapeHtml(params.rpId)}</div>
+          </div>
+        </div>
+        <button id="aw-pkc-close" class="close" type="button" title="取消">×</button>
+      </div>
+      <div class="body">
+        <div class="acct-pill">
+          <span>通行密钥账号：</span>
+          <strong>${escapeHtml(displayUser)}</strong>
+        </div>
+        ${
+          params.alreadyExists
+            ? `<div class="warn">密码库中已存在此站点的通行密钥。您仍可继续新增一个，或点击下方改用系统 / 硬件安全密钥。</div>`
+            : ''
+        }
+        <div id="aw-pkc-err" class="err"></div>
+        ${
+          params.candidates.length > 0
+            ? `<div class="sec-label">保存到现有登录项目</div><div id="aw-pkc-list" class="list"></div>`
+            : ''
+        }
+        <div class="new-box">
+          <div class="sec-label" style="padding:0">${params.candidates.length > 0 ? '或新建登录项目保存' : '新建登录项目名称'}</div>
+          <input id="aw-pkc-name" class="name-input" type="text" value="${escapeHtml(defaultItemName)}" placeholder="项目名称" />
+          <button id="aw-pkc-create" class="primary-btn" type="button">新建项目并保存通行密钥</button>
+        </div>
+        <button id="aw-pkc-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
+      </div>
+    `;
+
+    const errEl = card.querySelector('#aw-pkc-err') as HTMLDivElement;
+    const listEl = card.querySelector('#aw-pkc-list') as HTMLDivElement | null;
+    const nameInput = card.querySelector('#aw-pkc-name') as HTMLInputElement;
+    const createBtn = card.querySelector('#aw-pkc-create') as HTMLButtonElement;
+
+    const setBusy = (busy: boolean) => {
+      createBtn.disabled = busy;
+      nameInput.disabled = busy;
+      listEl?.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+        b.disabled = busy;
+      });
+    };
+
+    const doSave = async (targetItemId: string | null, label: string, restoreText?: () => void) => {
+      setBusy(true);
+      errEl.style.display = 'none';
+      const saveRes = await sendMsg<CreatedPasskeyAttestation>({
+        type: 'CONTENT_PASSKEY_CREATE_SAVE',
+        payload: {
+          targetItemId,
+          itemName: targetItemId ? undefined : nameInput.value.trim() || defaultItemName,
+          rpId: params.rpId,
+          rpName: params.rpName,
+          userIdB64Url: params.userIdB64Url,
+          userName: params.userName,
+          userDisplayName: params.userDisplayName,
+          challengeB64Url: params.challengeB64Url,
+          origin: params.origin,
+          crossOrigin: params.crossOrigin,
+          discoverable: params.discoverable,
+        },
+      });
+      if (saveRes.ok) {
+        showInlineToast(`已保存「${label}」的通行密钥到 Aster Warden`);
+        closeAndResolve({ action: 'created', attestation: saveRes.data });
+      } else {
+        setBusy(false);
+        restoreText?.();
+        errEl.style.display = 'block';
+        errEl.textContent = saveRes.error || '保存通行密钥失败';
+      }
+    };
+
+    if (listEl) {
+      params.candidates.forEach((c) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pk-row';
+        const subText = [c.username || '无用户名', c.hasPasskey ? '已有通行密钥' : '']
+          .filter(Boolean)
+          .join(' · ');
+        btn.innerHTML = `
+          <div class="pk-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z"/>
+              <circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>
+            </svg>
+          </div>
+          <div class="pk-meta">
+            <div class="pk-name">${escapeHtml(c.itemName)}</div>
+            <div class="pk-user">${escapeHtml(subText)}</div>
+          </div>
+          <span class="pk-cta">保存到此项</span>
+        `;
+        btn.addEventListener('click', () => {
+          const cta = btn.querySelector('.pk-cta');
+          if (cta) cta.textContent = '保存中...';
+          void doSave(c.itemId, c.itemName, () => {
+            if (cta) cta.textContent = '保存到此项';
+          });
+        });
+        listEl.appendChild(btn);
+      });
+    }
+
+    createBtn.addEventListener('click', () => {
+      createBtn.textContent = '正在生成并保存...';
+      void doSave(null, nameInput.value.trim() || defaultItemName, () => {
+        createBtn.textContent = '新建项目并保存通行密钥';
+      });
+    });
+
+    card.querySelector('#aw-pkc-close')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'cancel' });
+    });
+    card.querySelector('#aw-pkc-fallback')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'fallback' });
+    });
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.documentElement.appendChild(host);
+    passkeyModalHost = host;
+  }
+
+  function showPasskeyCreateUnlockModal(params: {
+    rpId: string;
+    rpName: string;
+    userIdB64Url: string;
+    userName: string;
+    userDisplayName: string;
+    challengeB64Url: string;
+    excludeCredentialIds: string[];
+    origin: string;
+    crossOrigin?: boolean;
+    discoverable?: boolean;
+    onResolved: (
+      result:
+        | { action: 'created'; attestation: CreatedPasskeyAttestation }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => void;
+  }): void {
+    removeEl(passkeyModalHost);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:336px;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    let finished = false;
+    let pollTimer: number | null = null;
+
+    const cleanup = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      host.remove();
+      if (passkeyModalHost === host) passkeyModalHost = null;
+    };
+
+    const closeAndResolve = (
+      res:
+        | { action: 'created'; attestation: CreatedPasskeyAttestation }
+        | { action: 'fallback' }
+        | { action: 'cancel' }
+    ) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      params.onResolved(res);
+    };
+
+    const checkIfUnlocked = async () => {
+      if (finished) return;
+      const qRes = await sendMsg<PasskeyCreateQueryResult>({
+        type: 'CONTENT_PASSKEY_CREATE_QUERY',
+        payload: {
+          rpId: params.rpId,
+          excludeCredentialIds: params.excludeCredentialIds,
+        },
+      });
+      if (finished || !qRes.ok) return;
+      if (qRes.data.status === 'unlocked') {
+        cleanup();
+        finished = true;
+        if (!qRes.data.enabled) {
+          params.onResolved({ action: 'fallback' });
+          return;
+        }
+        showPasskeyCreateModal({
+          candidates: qRes.data.candidates,
+          alreadyExists: qRes.data.alreadyExists,
+          rpId: params.rpId,
+          rpName: params.rpName,
+          userIdB64Url: params.userIdB64Url,
+          userName: params.userName,
+          userDisplayName: params.userDisplayName,
+          challengeB64Url: params.challengeB64Url,
+          origin: params.origin,
+          crossOrigin: params.crossOrigin,
+          discoverable: params.discoverable,
+          onResolved: params.onResolved,
+        });
+      }
+    };
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .card {
+        background: ${isDark ? '#181C26' : '#FFFFFF'};
+        color: ${isDark ? '#F1F5F9' : '#0F172A'};
+        border: 1px solid ${isDark ? '#2B3345' : '#E2E8F0'};
+        border-radius: 18px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, ${isDark ? '0.55' : '0.22'});
+        overflow: hidden;
+        animation: awSlide 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      @keyframes awSlide { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+      .head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 12px 14px;
+        background: ${isDark ? '#131720' : '#F8FAFC'};
+        border-bottom: 1px solid ${isDark ? '#252B3B' : '#EEF2F6'};
+      }
+      .brand { display: flex; align-items: center; gap: 9px; }
+      .title { font-size: 13px; font-weight: 700; }
+      .sub { font-size: 11px; color: ${isDark ? '#94A3B8' : '#64748B'}; }
+      .close {
+        border: none; background: transparent; color: #94A3B8; font-size: 16px;
+        cursor: pointer; padding: 2px 6px; border-radius: 6px;
+      }
+      .close:hover { background: ${isDark ? '#252C3C' : '#E2E8F0'}; color: inherit; }
+      .body { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+      .desc { font-size: 12px; line-height: 1.5; color: ${isDark ? '#CBD5E1' : '#475569'}; }
+      .primary-btn {
+        width: 100%; padding: 9px 12px; border-radius: 11px; border: none;
+        background: #0A66FF; color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: background 120ms ease;
+      }
+      .primary-btn:hover { background: #0052D6; }
+      .bio-btn {
+        width: 100%; padding: 8px 12px; border-radius: 11px;
+        border: 1px solid ${isDark ? 'rgba(96, 165, 250, 0.4)' : '#BFDBFE'};
+        background: ${isDark ? 'rgba(59, 130, 246, 0.18)' : '#EFF6FF'};
+        color: ${isDark ? '#BFDBFE' : '#1D4ED8'};
+        font-size: 12px; font-weight: 600; cursor: pointer;
+      }
+      .bio-btn:hover { background: ${isDark ? 'rgba(59, 130, 246, 0.28)' : '#DBEAFE'}; }
+      .bio-btn:disabled { opacity: 0.6; cursor: wait; }
+      .err {
+        padding: 7px 10px; border-radius: 9px; font-size: 11px;
+        background: rgba(244, 63, 94, 0.12); color: #F43F5E; display: none;
+      }
+      .fallback-btn {
+        width: 100%; padding: 7px 10px; border-radius: 10px;
+        border: 1px solid ${isDark ? '#334155' : '#CBD5E1'};
+        background: transparent; color: ${isDark ? '#CBD5E1' : '#475569'};
+        font-size: 11px; font-weight: 600; cursor: pointer;
+      }
+      .fallback-btn:hover { border-color: #0A66FF; color: #0A66FF; }
+    `;
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="head">
+        <div class="brand">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#1D63F2"/>
+            <g stroke="white" stroke-width="7.2" stroke-linecap="round">
+              <line x1="32" y1="15" x2="32" y2="49"/>
+              <line x1="17.3" y1="23.5" x2="46.7" y2="40.5"/>
+              <line x1="46.7" y1="23.5" x2="17.3" y2="40.5"/>
+            </g>
+          </svg>
+          <div>
+            <div class="title">解锁 Aster Warden 保存通行密钥</div>
+            <div class="sub">${escapeHtml(params.rpId)}</div>
+          </div>
+        </div>
+        <button id="aw-pkcu-close" class="close" type="button" title="取消">×</button>
+      </div>
+      <div class="body">
+        <div class="desc">插件当前已锁定，解锁后即可将此网站的通行密钥保存到 Aster Warden。</div>
+        <div id="aw-pkcu-err" class="err"></div>
+        <button id="aw-pkcu-open" class="primary-btn" type="button">打开 Aster Warden 解锁</button>
+        <button id="aw-pkcu-bio" class="bio-btn" type="button">使用 Windows Hello / 桌面端解锁</button>
+        <button id="aw-pkcu-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
+      </div>
+    `;
+
+    const errEl = card.querySelector('#aw-pkcu-err') as HTMLDivElement;
+    const openBtn = card.querySelector('#aw-pkcu-open') as HTMLButtonElement;
+    const bioBtn = card.querySelector('#aw-pkcu-bio') as HTMLButtonElement;
+
+    openBtn.addEventListener('click', () => {
+      void sendMsg({ type: 'CONTENT_OPEN_POPUP' });
+    });
+
+    bioBtn.addEventListener('click', async () => {
+      bioBtn.disabled = true;
+      bioBtn.textContent = '正在等待 Windows Hello 验证...';
+      errEl.style.display = 'none';
+      const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
+      if (res.ok && res.data?.unlocked) {
+        await checkIfUnlocked();
+      } else {
+        bioBtn.disabled = false;
+        bioBtn.textContent = '使用 Windows Hello / 桌面端解锁';
+        errEl.style.display = 'block';
+        errEl.textContent =
+          (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
+      }
+    });
+
+    card.querySelector('#aw-pkcu-close')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'cancel' });
+    });
+    card.querySelector('#aw-pkcu-fallback')?.addEventListener('click', () => {
+      closeAndResolve({ action: 'fallback' });
+    });
+
+    shadow.appendChild(style);
+    shadow.appendChild(card);
+    document.documentElement.appendChild(host);
+    passkeyModalHost = host;
+
+    pollTimer = window.setInterval(() => {
+      void checkIfUnlocked();
+    }, 600);
+  }
+
+  // Bridge MAIN-world `passkey-main.js` Passkey requests -> Background Service Worker
+  window.addEventListener('message', async (ev) => {
+    if (ev.source !== window || ev.origin !== window.location.origin) return;
+    const msg = ev.data;
+    if (!msg || !msg.requestId) return;
+
+    if (msg.type === 'AW_PASSKEY_CREATE_REQUEST') {
+      const reply = (payload: Record<string, unknown>) => {
+        window.postMessage(
+          { type: 'AW_PASSKEY_CREATE_RESPONSE', requestId: msg.requestId, ...payload },
+          window.location.origin
+        );
+      };
+
+      const rpId = String(msg.rpId || window.location.hostname);
+      const rpName = String(msg.rpName || rpId);
+      const userIdB64Url = String(msg.userIdB64Url || '');
+      const userName = String(msg.userName || '');
+      const userDisplayName = String(msg.userDisplayName || userName);
+      const challengeB64Url = String(msg.challengeB64Url || '');
+      const excludeCredentialIds = Array.isArray(msg.excludeCredentialIds)
+        ? msg.excludeCredentialIds
+        : [];
+      const origin = String(msg.origin || window.location.origin);
+      const crossOrigin = Boolean(msg.crossOrigin);
+      const discoverable = msg.discoverable !== false;
+
+      const queryRes = await sendMsg<PasskeyCreateQueryResult>({
+        type: 'CONTENT_PASSKEY_CREATE_QUERY',
+        payload: { rpId, excludeCredentialIds },
+      });
+
+      if (!queryRes.ok || !queryRes.data.enabled || queryRes.data.status === 'logged_out') {
+        reply({ action: 'fallback' });
+        return;
+      }
+
+      if (queryRes.data.status === 'locked') {
+        showPasskeyCreateUnlockModal({
+          rpId,
+          rpName,
+          userIdB64Url,
+          userName,
+          userDisplayName,
+          challengeB64Url,
+          excludeCredentialIds,
+          origin,
+          crossOrigin,
+          discoverable,
+          onResolved: (res) => {
+            reply(res);
+          },
+        });
+        return;
+      }
+
+      showPasskeyCreateModal({
+        candidates: queryRes.data.candidates,
+        alreadyExists: queryRes.data.alreadyExists,
+        rpId,
+        rpName,
+        userIdB64Url,
+        userName,
+        userDisplayName,
+        challengeB64Url,
+        origin,
+        crossOrigin,
+        discoverable,
+        onResolved: (res) => {
+          reply(res);
+        },
+      });
+      return;
+    }
+
+    if (msg.type !== 'AW_PASSKEY_GET_REQUEST') return;
+
+    const reply = (payload: Record<string, unknown>) => {
+      window.postMessage(
+        { type: 'AW_PASSKEY_GET_RESPONSE', requestId: msg.requestId, ...payload },
+        window.location.origin
+      );
+    };
+
+    const rpId = String(msg.rpId || window.location.hostname);
+    const allowCredentialIds = Array.isArray(msg.allowCredentialIds) ? msg.allowCredentialIds : [];
+    const challengeB64Url = String(msg.challengeB64Url || '');
+    const origin = String(msg.origin || window.location.origin);
+    const crossOrigin = Boolean(msg.crossOrigin);
+
+    const queryRes = await sendMsg<PasskeyQueryResult>({
+      type: 'CONTENT_PASSKEY_QUERY',
+      payload: {
+        rpId,
+        allowCredentialIds,
+      },
+    });
+
+    if (!queryRes.ok || !queryRes.data.enabled) {
+      reply({ action: 'fallback' });
+      return;
+    }
+
+    if (queryRes.data.status === 'locked') {
+      showPasskeyUnlockModal({
+        rpId,
+        allowCredentialIds,
+        challengeB64Url,
+        origin,
+        crossOrigin,
+        onResolved: (res) => {
+          reply(res);
+        },
+      });
+      return;
+    }
+
+    if (queryRes.data.status !== 'unlocked' || queryRes.data.matches.length === 0) {
+      reply({ action: 'fallback' });
+      return;
+    }
+
+    showPasskeyAuthorizationModal({
+      matches: queryRes.data.matches,
+      rpId,
+      challengeB64Url,
+      origin,
+      crossOrigin,
+      onResolved: (res) => {
+        reply(res);
+      },
+    });
+  });
+
+  // Listen for direct Autofill commands from Popup, Context Menu, or Keyboard Shortcut
+  function fillMatchingInputs(pairs: Array<[RegExp, string]>): number {
+    const inputs = Array.from(
+      document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')
+    ).filter((el) => !el.disabled && !('readOnly' in el && el.readOnly) && isVisible(el));
+
+    let count = 0;
+    for (const [pattern, value] of pairs) {
+      if (!value) continue;
+      const target = inputs.find((el) => {
+        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        const hint = `${ac} ${el.name} ${el.id} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+        return pattern.test(hint);
+      });
+      if (target) {
+        if (target instanceof HTMLInputElement) {
+          setNativeValue(target, value);
+        } else {
+          target.value = value;
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        count++;
+      }
+    }
+    return count;
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'PERFORM_AUTOFILL' && message.payload) {
+      const ok = performFill(message.payload as FillPayload);
+      sendResponse({ ok });
+      return true;
+    }
+    if (message?.type === 'PERFORM_CARD_AUTOFILL' && message.payload) {
+      const c = message.payload as {
+        name: string;
+        cardholderName: string;
+        number: string;
+        expMonth: string;
+        expYear: string;
+        code: string;
+      };
+      const filled = fillMatchingInputs([
+        [/cc-name|card.?holder|name.?on.?card|持卡人/, c.cardholderName],
+        [/cc-number|card.?num|卡号/, c.number],
+        [/cc-exp-month|exp.?month|月/, c.expMonth],
+        [/cc-exp-year|exp.?year|年/, c.expYear],
+        [/cc-exp$|expiry|expiration|有效期/, c.expMonth && c.expYear ? `${c.expMonth}/${c.expYear.slice(-2)}` : ''],
+        [/cc-csc|cvv|cvc|security.?code|安全码/, c.code],
+      ]);
+      if (filled > 0) showInlineToast(`已自动填充银行卡「${c.name}」`);
+      sendResponse({ ok: filled > 0 });
+      return true;
+    }
+    if (message?.type === 'PERFORM_IDENTITY_AUTOFILL' && message.payload) {
+      const id = message.payload as {
+        name: string;
+        firstName: string;
+        lastName: string;
+        email: string;
+        phone: string;
+        company: string;
+        address1: string;
+        city: string;
+        state: string;
+        postalCode: string;
+        country: string;
+      };
+      const fullName = `${id.firstName} ${id.lastName}`.trim();
+      const filled = fillMatchingInputs([
+        [/given-name|first.?name/, id.firstName],
+        [/family-name|last.?name/, id.lastName],
+        [/^name$|full.?name|姓名/, fullName],
+        [/email|邮箱/, id.email],
+        [/tel|phone|mobile|手机|电话/, id.phone],
+        [/organization|company|公司/, id.company],
+        [/street-address|address-line1|address|地址/, id.address1],
+        [/address-level2|city|城市/, id.city],
+        [/address-level1|state|province|省/, id.state],
+        [/postal-code|zip|邮编/, id.postalCode],
+        [/country|国家/, id.country],
+      ]);
+      if (filled > 0) showInlineToast(`已自动填充身份资料「${id.name}」`);
+      sendResponse({ ok: filled > 0 });
+      return true;
+    }
+    if (message?.type === 'AW_SHOW_TOAST' && typeof message.message === 'string') {
+      showInlineToast(message.message);
+      sendResponse({ ok: true });
+      return true;
+    }
+    return false;
+  });
+})();

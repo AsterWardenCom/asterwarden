@@ -1,0 +1,2774 @@
+//! Unified Local-First, Multi-Account, Zero-Knowledge VaultService
+//! Shared by `asterwarden-engine` (Electron Desktop App), Chrome Native Messaging, and `aw` CLI.
+//!
+//! Architecture Highlights:
+//! - Encrypted SQLite 3 (WAL mode) with seamless migration from legacy `vault.encrypted.json`.
+//! - Local-First 0ms Optimistic Writes: Save / Favorite / Delete / Folder / Batch mutations
+//!   immediately update RAM + encrypted SQLite and enqueue a durable `pending_ops` record,
+//!   while background sync reconciles with Bitwarden / Vaultwarden asynchronously.
+//! - Multi-account support, Windows Hello / PIN unlock, Master Password Reprompt verification,
+//!   Encrypted Attachments, Text & File Send + Edit Send, Share to Org, Login with Device, API Key.
+
+mod sync;
+#[cfg(feature = "v2-preview")]
+mod preview;
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use chrono::Utc;
+use rand::RngCore;
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, LineEnding};
+use rsa::{Oaep, RsaPrivateKey, RsaPublicKey};
+use sha1::Sha1;
+use sha2::Sha256;
+use thiserror::Error;
+use zeroize::Zeroize;
+
+use crate::api::{resolve_endpoints, ApiError, BitwardenClient, LoginOutcome};
+use crate::biometric;
+use crate::crypto::{
+    decrypt_bytes, decrypt_user_key, encrypt_bytes, encrypt_string, hash_master_password,
+    make_master_key, stretch_master_key, CryptoError, SymmetricKey,
+};
+use crate::db::{
+    account_id_for, count_pending_ops, delete_account, delete_app_setting,
+    get_app_setting, load_account_by_id, load_active_account,
+    mark_pending_op_error, set_active_account,
+    set_app_setting, unwrap_user_key_for_biometric, unwrap_user_key_with_pin, upsert_account,
+    wrap_user_key_for_biometric, wrap_user_key_with_pin, StoredAccountRecord,
+};
+use crate::mapper::{
+    decrypt_cipher, decrypt_sync_vault, encrypt_cipher_request, DecryptedVaultBundle, KeyRing,
+};
+use crate::send::{
+    decrypt_binary_buffer, decrypt_send, encrypt_binary_buffer, encrypt_new_file_send,
+    encrypt_new_text_send, encrypt_update_send, NewFileSendParams, NewTextSendParams,
+    UpdateSendParams,
+};
+use crate::store::{build_encrypted_demo_state, StoredTokens};
+use crate::types::{
+    AccountMetadata, AccountSummary, AuthChallenge, AuthRequestState, IncomingAuthRequest,
+    KdfConfig, RawCipher, RawFolder, ServerConfig, ServerPreset, SyncStatus, VaultCollection,
+    VaultFolder, VaultItem, VaultOrganization, VaultSend,
+};
+use crate::watchtower::{analyze_vault, WatchtowerReport};
+
+#[derive(Debug, Error)]
+pub enum VaultError {
+    #[error("{0}")]
+    Crypto(#[from] CryptoError),
+    #[error("{0}")]
+    Api(#[from] ApiError),
+    #[error("本地存储读写失败: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("密码库已锁定，请先解锁")]
+    Locked,
+    #[error("尚未登录任何账号")]
+    LoggedOut,
+    #[error("主密码不正确，无法解密本地密钥")]
+    WrongMasterPassword,
+    #[error("{0}")]
+    Custom(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultStatus {
+    LoggedOut,
+    Locked,
+    Unlocked,
+}
+
+fn stable_device_id() -> String {
+    if let Some(existing) = get_app_setting("install_device_id") {
+        let trimmed = existing.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let _ = set_app_setting("install_device_id", &id);
+    id
+}
+
+fn two_factor_remember_key(server: &ServerConfig, email: &str) -> String {
+    format!("tf_remember::{}", account_id_for(&email.trim().to_lowercase(), server))
+}
+
+fn load_remembered_2fa(server: &ServerConfig, email: &str) -> Option<String> {
+    if email.trim().is_empty() {
+        return None;
+    }
+    get_app_setting(&two_factor_remember_key(server, email))
+        .map(|s| {
+            let unquoted = s.trim().trim_matches('"');
+            crate::store::unprotect_local_secret(unquoted).trim().to_string()
+        })
+        .filter(|s| !s.is_empty())
+}
+
+fn save_remembered_2fa(server: &ServerConfig, email: &str, token: &str) {
+    let trimmed = token.trim();
+    if !email.trim().is_empty() && !trimmed.is_empty() {
+        let protected = crate::store::protect_local_secret(trimmed);
+        let _ = set_app_setting(&two_factor_remember_key(server, email), &protected);
+    }
+}
+
+fn clear_remembered_2fa_internal(server: &ServerConfig, email: &str) {
+    if !email.trim().is_empty() {
+        delete_app_setting(&two_factor_remember_key(server, email));
+    }
+}
+
+fn compute_auth_fingerprint_phrase(email: &str, pub_der: &[u8]) -> String {
+    crate::crypto::compute_fingerprint_phrase(&email.trim().to_lowercase(), pub_der)
+}
+
+pub enum VaultLoginOutcome {
+    Unlocked,
+    Challenge(AuthChallenge),
+}
+
+pub enum DevicePollOutcome {
+    Pending,
+    Denied,
+    Approved,
+    Challenge(AuthChallenge),
+}
+
+pub struct VaultService {
+    api: BitwardenClient,
+    active_record: Option<StoredAccountRecord>,
+    key_ring: Option<KeyRing>,
+    #[cfg(feature = "v2-preview")]
+    v2_session: Option<crate::v2::Session>,
+    pub items: Vec<VaultItem>,
+    pub trashed_items: Vec<VaultItem>,
+    pub folders: Vec<VaultFolder>,
+    pub organizations: Vec<VaultOrganization>,
+    pub collections: Vec<VaultCollection>,
+    pub sends: Vec<VaultSend>,
+    id_changes: std::collections::HashMap<String, String>,
+    session_epoch: u64,
+    pub sync_in_flight: bool,
+    pub realtime_connected: bool,
+    pub last_sync_error: Option<String>,
+    pub last_revision_date: Option<i64>,
+}
+
+impl VaultService {
+    pub fn load() -> Self {
+        let active_record = load_active_account();
+        Self {
+            api: BitwardenClient::new(),
+            active_record,
+            key_ring: None,
+            #[cfg(feature = "v2-preview")]
+            v2_session: None,
+            items: Vec::new(),
+            trashed_items: Vec::new(),
+            folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
+            sends: Vec::new(),
+            id_changes: Default::default(),
+            session_epoch: 0,
+            sync_in_flight: false,
+            realtime_connected: false,
+            last_sync_error: None,
+            last_revision_date: None,
+        }
+    }
+
+    pub fn status(&self) -> VaultStatus {
+        if self
+            .active_record
+            .as_ref()
+            .is_none_or(|r| !r.account.is_demo && r.protected_user_key.is_empty())
+        {
+            VaultStatus::LoggedOut
+        } else if !self.has_unlocked_keys() {
+            VaultStatus::Locked
+        } else {
+            VaultStatus::Unlocked
+        }
+    }
+
+    fn has_unlocked_keys(&self) -> bool {
+        #[cfg(feature = "v2-preview")]
+        if self.v2_session.is_some() { return true; }
+        self.key_ring.is_some()
+    }
+
+    pub fn encryption_version(&self) -> u8 {
+        if self.is_read_only() { 2 } else { 1 }
+    }
+
+    pub async fn refresh_server_version(&mut self) -> Option<String> {
+        let server = self.active_record.as_ref()?.account.server.clone();
+        if self.active_record.as_ref().is_some_and(|r| r.account.is_demo) {
+            return None;
+        }
+        let ver = self.api.fetch_server_version(&server).await?;
+        if let Some(rec) = self.active_record.as_mut() {
+            if rec.account.server_version.as_deref() != Some(ver.as_str()) {
+                rec.account.server_version = Some(ver.clone());
+                let _ = upsert_account(rec);
+            }
+        }
+        Some(ver)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.active_record.as_ref().is_some_and(|r| r.encrypted_sync.v2.is_some())
+    }
+
+    fn require_v1(&self) -> Result<(), VaultError> {
+        if self.is_read_only() {
+            return Err(VaultError::Custom("V2 只读预览，请在网页保险库中修改。".into()));
+        }
+        Ok(())
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.session_epoch
+    }
+
+    pub fn account(&self) -> Option<&AccountMetadata> {
+        self.active_record.as_ref().map(|r| &r.account)
+    }
+
+    pub fn active_account_id(&self) -> Option<&str> {
+        self.active_record.as_ref().map(|r| r.id.as_str())
+    }
+
+    /// Export the unlocked 64-byte UserKey as base64 strictly for authenticated local
+    /// Desktop <-> Chrome Extension Native Messaging biometric unlock handoff.
+    pub fn export_session_user_key_b64(&self) -> Option<String> {
+        let uk = &self.key_ring.as_ref()?.user_key;
+        let mut raw = [0u8; 64];
+        raw[..32].copy_from_slice(&uk.enc_key);
+        raw[32..].copy_from_slice(&uk.mac_key);
+        let b64 = B64.encode(raw);
+        raw.zeroize();
+        Some(b64)
+    }
+
+    pub fn has_biometric_enabled(&self) -> bool {
+        self.active_record
+            .as_ref()
+            .and_then(|r| r.biometric_wrapped_key.as_ref())
+            .is_some()
+    }
+
+    pub fn has_pin_enabled(&self) -> bool {
+        self.active_record
+            .as_ref()
+            .and_then(|r| r.pin_wrapped_key.as_ref())
+            .is_some()
+    }
+
+    pub fn sync_status(&self) -> SyncStatus {
+        let pending_count = self
+            .active_record
+            .as_ref()
+            .map(|r| count_pending_ops(&r.id))
+            .unwrap_or(0);
+        let state = if self.sync_in_flight {
+            "syncing"
+        } else if pending_count > 0 {
+            if self.last_sync_error.is_some() {
+                "offline"
+            } else {
+                "pending"
+            }
+        } else if self.last_sync_error.is_some() {
+            "error"
+        } else {
+            "synced"
+        };
+        SyncStatus {
+            state: state.into(),
+            pending_count,
+            realtime_connected: self.realtime_connected,
+            last_sync: self.active_record.as_ref().and_then(|r| r.account.last_sync),
+            last_error: self.last_sync_error.clone(),
+        }
+    }
+
+    pub fn list_accounts(&self) -> Vec<AccountSummary> {
+        let active_id = self.active_account_id().unwrap_or("");
+        let count = self.active_record.as_ref().map_or(0, |r| {
+            r.encrypted_sync
+                .ciphers
+                .iter()
+                .filter(|c| c.deleted_date.is_none())
+                .count()
+        });
+        crate::db::account_headers(active_id, count)
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(id, account, biometric_enabled, pin_enabled, item_count)| {
+                    let server_label = if account.is_demo {
+                        "本地加密演示库".into()
+                    } else {
+                        match account.server.preset {
+                            ServerPreset::Us => "Bitwarden Cloud (US)".into(),
+                            ServerPreset::Eu => "Bitwarden Cloud (EU)".into(),
+                            ServerPreset::Custom => account
+                                .server
+                                .base_url
+                                .clone()
+                                .unwrap_or_else(|| "自托管".into()),
+                        }
+                    };
+                    AccountSummary {
+                        is_active: id == active_id,
+                        id: id,
+                        email: account.email,
+                        name: account.name,
+                        server_label,
+                        is_demo: account.is_demo,
+                        biometric_enabled,
+                        pin_enabled,
+                        item_count,
+                    }
+                },
+            )
+            .collect()
+    }
+
+    pub fn switch_account(&mut self, account_id: &str) -> Result<(), VaultError> {
+        let target = load_account_by_id(account_id)
+            .ok_or_else(|| VaultError::Custom("未找到指定账号".into()))?;
+        self.lock();
+        set_active_account(account_id)?;
+        let mut target = target;
+        target.is_active = true;
+        self.active_record = Some(target);
+        self.last_sync_error = None;
+        Ok(())
+    }
+
+    fn apply_bundle(&mut self, b: DecryptedVaultBundle) {
+        self.lock();
+        self.key_ring = Some(b.ring);
+        self.items = b.items;
+        self.trashed_items = b.trashed_items;
+        self.folders = b.folders;
+        self.organizations = b.organizations;
+        self.collections = b.collections;
+        self.sends = b.sends;
+    }
+
+    fn web_vault_base(&self) -> String {
+        if let Some(r) = &self.active_record {
+            if !r.account.is_demo {
+                if let Ok(ep) = resolve_endpoints(&r.account.server) {
+                    return ep.web_vault;
+                }
+            }
+        }
+        "https://vault.bitwarden.com".into()
+    }
+
+    pub fn start_demo(&mut self) -> Result<(), VaultError> {
+        let (state, user_key) = build_encrypted_demo_state()?;
+        let id = account_id_for(&state.account.email, &state.account.server);
+        let rec = StoredAccountRecord {
+            id,
+            account: state.account,
+            protected_user_key: state.protected_user_key,
+            tokens: state.tokens,
+            encrypted_sync: state.encrypted_sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+        upsert_account(&rec)?;
+        let bundle =
+            decrypt_sync_vault(&rec.encrypted_sync, user_key, "https://vault.bitwarden.com");
+        self.active_record = Some(rec);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    pub fn has_remembered_2fa(&self, server: &ServerConfig, email: &str) -> bool {
+        load_remembered_2fa(server, email).is_some()
+    }
+
+    pub fn clear_remembered_2fa(&self, server: &ServerConfig, email: &str) {
+        clear_remembered_2fa_internal(server, email);
+    }
+
+    pub fn clear_active_remembered_2fa(&self) -> bool {
+        if let Some(rec) = &self.active_record {
+            clear_remembered_2fa_internal(&rec.account.server, &rec.account.email);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn login(
+        &mut self,
+        server: ServerConfig,
+        email: &str,
+        master_password: &str,
+        two_factor: Option<(u8, &str, bool)>,
+        new_device_otp: Option<&str>,
+    ) -> Result<VaultLoginOutcome, VaultError> {
+        let normalized_email = email.trim().to_lowercase();
+        let kdf = self.api.prelogin(&server, &normalized_email).await?;
+        let master_key = make_master_key(master_password, &normalized_email, &kdf)?;
+        let password_hash = hash_master_password(master_password, &master_key, 1);
+        let acc_id = account_id_for(&normalized_email, &server);
+        let existing = load_account_by_id(&acc_id);
+        let device_id = existing
+            .as_ref()
+            .map(|e| e.account.device_id.clone())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(stable_device_id);
+
+        let remembered_token = if two_factor.is_none() {
+            load_remembered_2fa(&server, &normalized_email)
+        } else {
+            None
+        };
+        let used_remembered = remembered_token.is_some();
+        let effective_tf: Option<(u8, &str, bool)> = two_factor
+            .or_else(|| remembered_token.as_deref().map(|t| (5u8, t, false)));
+
+        match self
+            .api
+            .login_password(
+                &server,
+                &normalized_email,
+                &password_hash,
+                &device_id,
+                effective_tf,
+                new_device_otp,
+            )
+            .await?
+        {
+            LoginOutcome::Challenge(ch) => {
+                if used_remembered {
+                    // Server rejected/expired our remembered 2FA token — wipe it immediately!
+                    clear_remembered_2fa_internal(&server, &normalized_email);
+                }
+                Ok(VaultLoginOutcome::Challenge(ch))
+            }
+            LoginOutcome::Success(tok) => {
+                let mut sync = self.api.read_snapshot(&server, &tok.access_token, true).await?;
+                #[cfg(feature = "v2-preview")]
+                if sync.v2.is_some() {
+                    return self.login_v2(sync, tok, server, &normalized_email, kdf, device_id, &master_key);
+                }
+                if existing.as_ref().is_some_and(|r| r.encrypted_sync.v2.is_some()) {
+                    return Err(ApiError::Server("invalid_client_version".into()).into());
+                }
+                if let Some(tf_tok) = tok.two_factor_token.as_deref() {
+                    save_remembered_2fa(&server, &normalized_email, tf_tok);
+                }
+                let stretched = stretch_master_key(&master_key);
+                let protected_key = tok.key.unwrap_or_else(|| sync.profile.key.clone());
+                let user_key = decrypt_user_key(&protected_key, &stretched)?;
+
+                // Never overwrite the queued local snapshot on re-authentication.
+                if let Some(old) = existing.as_ref().filter(|_| count_pending_ops(&acc_id) > 0) {
+                    let matches = old.account.user_id == sync.profile.id
+                        && old
+                            .encrypted_sync
+                            .profile
+                            .private_key
+                            .as_deref()
+                            .is_some_and(|wrapped| {
+                                wrapped.starts_with("2.")
+                                    && crate::crypto::decrypt_bytes(wrapped, &user_key)
+                                        .map(zeroize::Zeroizing::new)
+                                        .is_ok()
+                            });
+                    if !matches {
+                        return Err(VaultError::Custom(
+                            "存在未同步修改，无法验证原密钥，已保留本地数据并暂停同步".into(),
+                        ));
+                    }
+                    let profile = sync.profile;
+                    sync = old.encrypted_sync.clone();
+                    sync.profile = profile;
+                }
+                let web_base = resolve_endpoints(&server)
+                    .map(|e| e.web_vault)
+                    .unwrap_or_else(|_| "https://vault.bitwarden.com".into());
+
+                let bundle = decrypt_sync_vault(&sync, user_key, &web_base);
+
+                let account = AccountMetadata {
+                    user_id: sync.profile.id.clone(),
+                    email: sync.profile.email.clone(),
+                    name: sync.profile.name.clone().unwrap_or_else(|| {
+                        normalized_email
+                            .split('@')
+                            .next()
+                            .unwrap_or("User")
+                            .into()
+                    }),
+                    server,
+                    is_demo: false,
+                    last_sync: Some(Utc::now().timestamp()),
+                    kdf,
+                    device_id,
+                    server_version: existing.as_ref().and_then(|e| e.account.server_version.clone()),
+                };
+
+                let rec = StoredAccountRecord {
+                    id: acc_id,
+                    account,
+                    protected_user_key: protected_key,
+                    tokens: Some(StoredTokens {
+                        access_token: tok.access_token,
+                        refresh_token: tok.refresh_token,
+                        expires_at: Utc::now().timestamp() + tok.expires_in,
+                    }),
+                    encrypted_sync: sync,
+                    biometric_wrapped_key: existing.as_ref().and_then(|e| e.biometric_wrapped_key.clone()),
+                    pin_wrapped_key: existing.as_ref().and_then(|e| e.pin_wrapped_key.clone()),
+                    pin_salt: existing.as_ref().and_then(|e| e.pin_salt.clone()),
+                    is_active: true,
+                };
+                upsert_account(&rec)?;
+
+                self.active_record = Some(rec);
+                self.apply_bundle(bundle);
+                self.last_sync_error = None;
+                Ok(VaultLoginOutcome::Unlocked)
+            }
+        }
+    }
+
+    /// Official Bitwarden API Key login (`client_id`, `client_secret` + Master Password to decrypt local UserKey).
+    pub async fn login_with_api_key(
+        &mut self,
+        server: ServerConfig,
+        client_id: &str,
+        client_secret: &str,
+        master_password: &str,
+    ) -> Result<(), VaultError> {
+        let device_id = uuid::Uuid::new_v4().to_string();
+        let tok = self
+            .api
+            .login_api_key(&server, client_id, client_secret, &device_id)
+            .await?;
+        let sync = self.api.sync(&server, &tok.access_token).await?;
+        let email = sync.profile.email.trim().to_lowercase();
+        let kdf = self.api.prelogin(&server, &email).await?;
+        let mk = make_master_key(master_password, &email, &kdf)?;
+        let stretched = stretch_master_key(&mk);
+        let protected_key = tok.key.unwrap_or_else(|| sync.profile.key.clone());
+        let user_key = decrypt_user_key(&protected_key, &stretched)
+            .map_err(|_| VaultError::WrongMasterPassword)?;
+
+        let web_base = resolve_endpoints(&server)
+            .map(|e| e.web_vault)
+            .unwrap_or_else(|_| "https://vault.bitwarden.com".into());
+        let bundle = decrypt_sync_vault(&sync, user_key, &web_base);
+
+        let acc_id = account_id_for(&email, &server);
+        let rec = StoredAccountRecord {
+            id: acc_id,
+            account: AccountMetadata {
+                user_id: sync.profile.id.clone(),
+                email: sync.profile.email.clone(),
+                name: sync
+                    .profile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| email.split('@').next().unwrap_or("User").into()),
+                server,
+                is_demo: false,
+                last_sync: Some(Utc::now().timestamp()),
+                kdf,
+                device_id,
+                server_version: None,
+            },
+            protected_user_key: protected_key,
+            tokens: Some(StoredTokens {
+                access_token: tok.access_token,
+                refresh_token: tok.refresh_token,
+                expires_at: Utc::now().timestamp() + tok.expires_in,
+            }),
+            encrypted_sync: sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+        if count_pending_ops(&rec.id) > 0 {
+            return Err(VaultError::Custom(
+                "有未同步修改，请使用主密码重新登录".into(),
+            ));
+        }
+        upsert_account(&rec)?;
+        self.active_record = Some(rec);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    /// Start Bitwarden Login with Device (passwordless approval from phone/another client).
+    pub async fn start_device_login(
+        &self,
+        server: &ServerConfig,
+        email: &str,
+    ) -> Result<AuthRequestState, VaultError> {
+        let mut rng = rand::rngs::OsRng;
+        let priv_key = RsaPrivateKey::new(&mut rng, 2048)
+            .map_err(|e| VaultError::Custom(format!("生成临时 RSA 密钥失败: {e}")))?;
+        let pub_der = priv_key
+            .to_public_key()
+            .to_public_key_der()
+            .map_err(|e| VaultError::Custom(format!("导出公钥失败: {e}")))?;
+        let pub_b64 = B64.encode(pub_der.as_bytes());
+        let priv_pem = priv_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|e| VaultError::Custom(format!("导出私钥失败: {e}")))?
+            .to_string();
+
+        let mut code_bytes = [0u8; 25];
+        rng.fill_bytes(&mut code_bytes);
+        let access_code = B64.encode(code_bytes);
+        let device_id = stable_device_id();
+
+        let resp = self
+            .api
+            .create_auth_request(server, email, &pub_b64, &device_id, &access_code)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("AuthRequest doesn't exist") {
+                    VaultError::Custom(
+                        "当前设备尚未在该服务器注册：Vaultwarden / Bitwarden 安全策略要求新设备首次必须先通过「主密码 + Passkey/2FA」登录一次，之后即可免密使用设备推送批准登录。".into(),
+                    )
+                } else {
+                    VaultError::Api(e)
+                }
+            })?;
+        let id = resp
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| VaultError::Custom("服务器未返回 auth-request ID".into()))?
+            .to_string();
+
+        // Compute readable fingerprint verification phrase (SHA-256 of email + public key)
+        let phrase = compute_auth_fingerprint_phrase(email, pub_der.as_bytes());
+
+        Ok(AuthRequestState {
+            id,
+            access_code,
+            fingerprint_phrase: phrase,
+            private_key_pem: priv_pem,
+            device_id,
+            approved: None,
+        })
+    }
+
+    /// Poll a pending Login with Device request; if approved, exchanges the authRequest for tokens
+    /// (automatically attaching any saved Remember-2FA token, or accepting an explicit 2FA token
+    /// for seamless continuation), decrypts the approved key, and logs in!
+    pub async fn poll_device_login(
+        &mut self,
+        server: ServerConfig,
+        email: &str,
+        req: &AuthRequestState,
+        two_factor: Option<(u8, &str, bool)>,
+    ) -> Result<DevicePollOutcome, VaultError> {
+        let resp = match self
+            .api
+            .poll_auth_request(&server, &req.id, &req.access_code)
+            .await
+        {
+            Ok(v) => v,
+            Err(ApiError::NotFound) => return Ok(DevicePollOutcome::Denied),
+            Err(ApiError::Server(msg)) if msg.contains("AuthRequest doesn't exist") => {
+                // Vaultwarden deletes denied or expired auth requests immediately
+                return Ok(DevicePollOutcome::Denied);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // IMPORTANT: Vaultwarden serializes pending requests as `"requestApproved": false, "responseDate": null`!
+        let approved = resp
+            .get("requestApproved")
+            .or_else(|| resp.get("RequestApproved"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let has_response_date = resp
+            .get("responseDate")
+            .or_else(|| resp.get("ResponseDate"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+        if !approved {
+            if has_response_date {
+                return Ok(DevicePollOutcome::Denied);
+            }
+            return Ok(DevicePollOutcome::Pending);
+        }
+
+        let enc_key_str = resp
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| VaultError::Custom("设备授权响应缺少加密密钥".into()))?;
+        let priv_key = RsaPrivateKey::from_pkcs8_pem(&req.private_key_pem)
+            .map_err(|e| VaultError::Custom(format!("解析临时私钥失败: {e}")))?;
+
+        // Parse Bitwarden RSA-OAEP EncString (`4.<b64>` = SHA-1, `3.<b64>` = SHA-256)
+        let (ct_b64, use_sha256) = if let Some(rest) = enc_key_str.strip_prefix("4.") {
+            (rest, false)
+        } else if let Some(rest) = enc_key_str.strip_prefix("3.") {
+            (rest, true)
+        } else {
+            (enc_key_str, false)
+        };
+        let ct = B64
+            .decode(ct_b64)
+            .map_err(|_| VaultError::Custom("无法解码授权密钥".into()))?;
+        let mut raw_key = if use_sha256 {
+            priv_key.decrypt(Oaep::new::<Sha256>(), &ct)
+        } else {
+            priv_key.decrypt(Oaep::new::<Sha1>(), &ct)
+        }
+        .map_err(|e| VaultError::Custom(format!("RSA 解密授权密钥失败: {e}")))?;
+
+        let device_id = if req.device_id.trim().is_empty() {
+            stable_device_id()
+        } else {
+            req.device_id.clone()
+        };
+        let master_hash = resp
+            .get("masterPasswordHash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let normalized = email.trim().to_lowercase();
+        let kdf = self.api.prelogin(&server, &normalized).await?;
+        let ep = resolve_endpoints(&server)?;
+
+        let remembered_token = if two_factor.is_none() {
+            load_remembered_2fa(&server, &normalized)
+        } else {
+            None
+        };
+        let used_remembered = remembered_token.is_some();
+        let effective_tf: Option<(u8, &str, bool)> = two_factor
+            .or_else(|| remembered_token.as_deref().map(|t| (5u8, t, false)));
+
+        // Reuse `self.api` (same HTTP/2 Keep-Alive connection pool that created the auth request)
+        let outcome = self
+            .api
+            .exchange_auth_request_token(
+                &server,
+                &normalized,
+                &device_id,
+                &req.access_code,
+                &req.id,
+                master_hash,
+                effective_tf,
+            )
+            .await?;
+
+        let tok = match outcome {
+            LoginOutcome::Challenge(ch) => {
+                raw_key.zeroize();
+                if used_remembered {
+                    // Server rejected/expired our remembered 2FA token — wipe it immediately!
+                    clear_remembered_2fa_internal(&server, &normalized);
+                }
+                return Ok(DevicePollOutcome::Challenge(ch));
+            }
+            LoginOutcome::Success(t) => t,
+        };
+
+        if let Some(tf_tok) = tok.two_factor_token.as_deref() {
+            save_remembered_2fa(&server, &normalized, tf_tok);
+        }
+
+        let access_token = tok.access_token;
+        let refresh_token = tok.refresh_token;
+        let expires_in = tok.expires_in;
+
+        let sync = self.api.sync(&server, &access_token).await?;
+        let protected_key = tok.key.unwrap_or_else(|| sync.profile.key.clone());
+
+        // Bitwarden / Vaultwarden approval may return either 64-byte UserKey directly
+        // or 32-byte MasterKey (which we stretch to decrypt protected_key).
+        let user_key = if raw_key.len() == 32 {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&raw_key);
+            let mk = crate::crypto::MasterKey(arr);
+            arr.zeroize();
+            let stretched = stretch_master_key(&mk);
+            raw_key.zeroize();
+            decrypt_user_key(&protected_key, &stretched)?
+        } else {
+            let uk = SymmetricKey::from_bytes(&raw_key)?;
+            raw_key.zeroize();
+            uk
+        };
+
+        let bundle = decrypt_sync_vault(&sync, user_key, &ep.web_vault);
+        let acc_id = account_id_for(&normalized, &server);
+        let rec = StoredAccountRecord {
+            id: acc_id,
+            account: AccountMetadata {
+                user_id: sync.profile.id.clone(),
+                email: sync.profile.email.clone(),
+                name: sync
+                    .profile
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| normalized.split('@').next().unwrap_or("User").into()),
+                server,
+                is_demo: false,
+                last_sync: Some(Utc::now().timestamp()),
+                kdf,
+                device_id,
+                server_version: None,
+            },
+            protected_user_key: protected_key,
+            tokens: Some(StoredTokens {
+                access_token,
+                refresh_token,
+                expires_at: Utc::now().timestamp() + expires_in,
+            }),
+            encrypted_sync: sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+        if count_pending_ops(&rec.id) > 0 {
+            return Err(VaultError::Custom(
+                "有未同步修改，请使用主密码重新登录".into(),
+            ));
+        }
+        upsert_account(&rec)?;
+        self.active_record = Some(rec);
+        self.apply_bundle(bundle);
+        Ok(DevicePollOutcome::Approved)
+    }
+
+    /// List pending Login-with-Device requests awaiting approval on this trusted unlocked device.
+    pub async fn list_pending_auth_requests(&mut self) -> Result<Vec<IncomingAuthRequest>, VaultError> {
+        if self.is_read_only() || self.status() != VaultStatus::Unlocked {
+            return Ok(vec![]);
+        }
+        let email = self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.email.clone())
+            .unwrap_or_default();
+        let (server, token) = self.valid_access_token().await?;
+        let raw = match self.api.list_pending_auth_requests(&server, &token).await {
+            Ok(v) => v,
+            Err(ApiError::Unauthorized) => {
+                let (srv2, tok2) = self.force_refresh_access_token().await?;
+                self.api.list_pending_auth_requests(&srv2, &tok2).await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let arr = raw
+            .get("data")
+            .or_else(|| raw.get("Data"))
+            .and_then(|v| v.as_array())
+            .or_else(|| raw.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut out = Vec::new();
+        for entry in arr {
+            // IMPORTANT: Vaultwarden serializes pending requests as `"requestApproved": false, "responseDate": null`!
+            // Skip ONLY requests that are already approved (`requestApproved == true`) or already responded (`responseDate` non-empty).
+            let already_approved = entry
+                .get("requestApproved")
+                .or_else(|| entry.get("RequestApproved"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let already_responded = entry
+                .get("responseDate")
+                .or_else(|| entry.get("ResponseDate"))
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if already_approved || already_responded {
+                continue;
+            }
+            let id = entry
+                .get("id")
+                .or_else(|| entry.get("Id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let public_key = entry
+                .get("publicKey")
+                .or_else(|| entry.get("PublicKey"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() || public_key.is_empty() {
+                continue;
+            }
+            let pub_der = B64.decode(public_key.trim()).unwrap_or_default();
+            let phrase = compute_auth_fingerprint_phrase(&email, &pub_der);
+            let dev_val = entry
+                .get("requestDeviceType")
+                .or_else(|| entry.get("RequestDeviceType"));
+            let dev_type = dev_val
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    dev_val.and_then(|v| v.as_u64()).map(|n| match n {
+                        0 => "Android",
+                        1 => "iOS",
+                        2 => "Chrome",
+                        6 => "Windows",
+                        7 => "macOS",
+                        8 => "Linux",
+                        _ => "Bitwarden Client",
+                    })
+                })
+                .unwrap_or("New Device")
+                .to_string();
+            let ip = entry
+                .get("requestIpAddress")
+                .or_else(|| entry.get("RequestIpAddress"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown IP")
+                .to_string();
+            let created = entry
+                .get("creationDate")
+                .or_else(|| entry.get("CreationDate"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            out.push(IncomingAuthRequest {
+                id,
+                public_key,
+                request_device_type: dev_type,
+                request_ip_address: ip,
+                creation_date: created,
+                fingerprint_phrase: phrase,
+            });
+        }
+        // Newest requests first so user always sees the latest attempt at the top
+        out.sort_by(|a, b| b.creation_date.cmp(&a.creation_date));
+        Ok(out)
+    }
+
+    /// Approve or deny an incoming Login-with-Device request by RSA-OAEP encrypting the UserKey.
+    pub async fn respond_auth_request(
+        &mut self,
+        request_id: &str,
+        public_key_b64: &str,
+        approved: bool,
+    ) -> Result<(), VaultError> {
+        self.require_v1()?;
+        let user_key_bytes = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .to_bytes();
+        let (server, token) = self.valid_access_token().await?;
+        // Vaultwarden verifies `headers.device.uuid == data.deviceIdentifier` against the JWT `device` claim.
+        // Extract the exact `device` UUID from the active JWT if available so approval never fails device verification.
+        let jwt_device_id = token.split('.').nth(1).and_then(|seg| {
+            use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+            let bytes = URL_SAFE_NO_PAD.decode(seg).ok()?;
+            let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            claims
+                .get("device")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+        let device_id = jwt_device_id
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                self.active_record
+                    .as_ref()
+                    .map(|r| r.account.device_id.clone())
+                    .filter(|d| !d.is_empty())
+            })
+            .unwrap_or_else(stable_device_id);
+
+        let encrypted_key = if approved {
+            let pub_der = B64
+                .decode(public_key_b64.trim())
+                .map_err(|_| VaultError::Custom("无效的请求端公钥".into()))?;
+            let pub_key = RsaPublicKey::from_public_key_der(&pub_der)
+                .map_err(|e| VaultError::Custom(format!("解析请求端 RSA 公钥失败: {e}")))?;
+            let mut rng = rand::rngs::OsRng;
+            let ct = pub_key
+                .encrypt(&mut rng, Oaep::new::<Sha1>(), &user_key_bytes)
+                .map_err(|e| VaultError::Custom(format!("RSA-OAEP 加密授权密钥失败: {e}")))?;
+            format!("4.{}", B64.encode(&ct))
+        } else {
+            String::new()
+        };
+
+        match self
+            .api
+            .respond_auth_request(
+                &server,
+                &token,
+                &device_id,
+                request_id,
+                &encrypted_key,
+                approved,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(ApiError::Unauthorized) => {
+                let (srv2, tok2) = self.force_refresh_access_token().await?;
+                self.api
+                    .respond_auth_request(
+                        &srv2,
+                        &tok2,
+                        &device_id,
+                        request_id,
+                        &encrypted_key,
+                        approved,
+                    )
+                    .await?;
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Register a new zero-knowledge Bitwarden / Vaultwarden account directly from desktop.
+    pub async fn register_account(
+        &self,
+        server: &ServerConfig,
+        email: &str,
+        name: &str,
+        master_password: &str,
+        hint: Option<&str>,
+    ) -> Result<(), VaultError> {
+        let normalized = email.trim().to_lowercase();
+        let kdf = KdfConfig::default();
+        let mk = make_master_key(master_password, &normalized, &kdf)?;
+        let stretched = stretch_master_key(&mk);
+        let password_hash = hash_master_password(master_password, &mk, 1);
+
+        let user_key = SymmetricKey::generate();
+        let mut raw_uk = [0u8; 64];
+        raw_uk[..32].copy_from_slice(&user_key.enc_key);
+        raw_uk[32..].copy_from_slice(&user_key.mac_key);
+        let protected_user_key = encrypt_bytes(&raw_uk, &stretched)?;
+        raw_uk.zeroize();
+
+        let mut rng = rand::rngs::OsRng;
+        let rsa_priv = RsaPrivateKey::new(&mut rng, 2048)
+            .map_err(|e| VaultError::Custom(format!("生成账号 RSA 密钥对失败: {e}")))?;
+        let pub_der = rsa_priv
+            .to_public_key()
+            .to_public_key_der()
+            .map_err(|e| VaultError::Custom(e.to_string()))?;
+        let priv_der = rsa_priv
+            .to_pkcs8_der()
+            .map_err(|e| VaultError::Custom(e.to_string()))?;
+        let enc_priv = encrypt_bytes(priv_der.as_bytes(), &user_key)?;
+
+        let payload = serde_json::json!({
+            "name": name.trim(),
+            "email": normalized,
+            "masterPasswordHash": password_hash,
+            "masterPasswordHint": hint.filter(|h| !h.trim().is_empty()),
+            "key": protected_user_key,
+            "kdf": kdf.kdf,
+            "kdfIterations": kdf.kdf_iterations,
+            "keys": {
+                "publicKey": B64.encode(pub_der.as_bytes()),
+                "encryptedPrivateKey": enc_priv,
+            }
+        });
+        self.api.register_account(server, &payload).await?;
+        Ok(())
+    }
+
+    pub fn unlock(&mut self, master_password: &str) -> Result<(), VaultError> {
+        if self.status() == VaultStatus::LoggedOut {
+            return Err(VaultError::LoggedOut);
+        }
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let mk = make_master_key(master_password, &rec.account.email, &rec.account.kdf)?;
+        #[cfg(feature = "v2-preview")]
+        if rec.encrypted_sync.v2.is_some() {
+            let web_base = self.web_vault_base();
+            let session = crate::v2::Session::from_cache(rec, &mk)?;
+            let view = session.read(&rec.encrypted_sync, &web_base)?;
+            self.publish_v2(session, view);
+            return Ok(());
+        }
+        self.require_v1()?;
+        let stretched = stretch_master_key(&mk);
+        let user_key = decrypt_user_key(&rec.protected_user_key, &stretched)
+            .map_err(|_| VaultError::WrongMasterPassword)?;
+
+        let web_base = self.web_vault_base();
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    /// Verify Master Password without modifying lock state (used for Master Password Reprompt!).
+    pub fn verify_master_password(&self, master_password: &str) -> Result<(), VaultError> {
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let mk = make_master_key(master_password, &rec.account.email, &rec.account.kdf)?;
+        #[cfg(feature = "v2-preview")]
+        if rec.encrypted_sync.v2.is_some() {
+            return crate::v2::Session::from_cache(rec, &mk).map(|_| ());
+        }
+        self.require_v1()?;
+        let stretched = stretch_master_key(&mk);
+        decrypt_user_key(&rec.protected_user_key, &stretched)
+            .map_err(|_| VaultError::WrongMasterPassword)?;
+        Ok(())
+    }
+
+    /// Unlock directly using an OS hardware-protected UserKey (Android Keystore BiometricPrompt / iOS Secure Enclave).
+    pub fn unlock_with_key_b64(&mut self, user_key_b64: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.status() == VaultStatus::LoggedOut {
+            return Err(VaultError::LoggedOut);
+        }
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD as B64;
+        let bytes = B64
+            .decode(user_key_b64.trim())
+            .map_err(|_| VaultError::Custom("无效的硬件解封密钥".into()))?;
+        let user_key = crate::crypto::SymmetricKey::from_bytes(&bytes)
+            .map_err(|_| VaultError::Custom("硬件解封密钥长度无效".into()))?;
+        let web_base = self.web_vault_base();
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    // --- Hardware Biometric (Windows Hello) & PIN Unlock ---
+
+    pub async fn enable_biometric(&mut self) -> Result<(), VaultError> {
+        self.require_v1()?;
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        biometric::verify_user("验证您的身份以启用 Aster Warden 生物识别快速解锁")
+            .await
+            .map_err(VaultError::Custom)?;
+        let wrapped = wrap_user_key_for_biometric(&user_key);
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.biometric_wrapped_key = Some(wrapped);
+            upsert_account(rec)?;
+        }
+        Ok(())
+    }
+
+    pub fn disable_biometric(&mut self) -> Result<(), VaultError> {
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.biometric_wrapped_key = None;
+            upsert_account(rec)?;
+        }
+        Ok(())
+    }
+
+    pub async fn unlock_with_biometric(&mut self) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.status() == VaultStatus::LoggedOut {
+            return Err(VaultError::LoggedOut);
+        }
+        let wrapped = self
+            .active_record
+            .as_ref()
+            .ok_or(VaultError::LoggedOut)?
+            .biometric_wrapped_key
+            .clone()
+            .ok_or_else(|| VaultError::Custom("当前账号尚未启用生物识别解锁".into()))?;
+
+        biometric::verify_user("使用 Windows Hello 解锁 Aster Warden 密码库")
+            .await
+            .map_err(VaultError::Custom)?;
+
+        let user_key = unwrap_user_key_for_biometric(&wrapped)
+            .ok_or_else(|| VaultError::Custom("无法解密本地生物识别密钥，请使用主密码解锁".into()))?;
+        let web_base = self.web_vault_base();
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    pub fn enable_pin(&mut self, pin: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if pin.trim().len() < 4 {
+            return Err(VaultError::Custom("PIN 码至少需要 4 位".into()));
+        }
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let (wrapped, salt) =
+            wrap_user_key_with_pin(&user_key, pin.trim()).map_err(VaultError::Custom)?;
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.pin_wrapped_key = Some(wrapped);
+            rec.pin_salt = Some(salt);
+            upsert_account(rec)?;
+        }
+        Ok(())
+    }
+
+    pub fn disable_pin(&mut self) -> Result<(), VaultError> {
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.pin_wrapped_key = None;
+            rec.pin_salt = None;
+            upsert_account(rec)?;
+        }
+        Ok(())
+    }
+
+    pub fn unlock_with_pin(&mut self, pin: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.status() == VaultStatus::LoggedOut {
+            return Err(VaultError::LoggedOut);
+        }
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let wrapped = rec
+            .pin_wrapped_key
+            .as_deref()
+            .ok_or_else(|| VaultError::Custom("尚未设置本地 PIN 码".into()))?;
+        let salt = rec
+            .pin_salt
+            .as_deref()
+            .ok_or_else(|| VaultError::Custom("PIN 盐值缺失".into()))?;
+        let user_key = unwrap_user_key_with_pin(wrapped, salt, pin.trim())
+            .map_err(VaultError::Custom)?;
+        let web_base = self.web_vault_base();
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
+
+    pub fn id_changes(&self) -> &std::collections::HashMap<String, String> {
+        &self.id_changes
+    }
+
+    pub fn lock(&mut self) {
+        self.id_changes.clear();
+        self.session_epoch += 1;
+        self.key_ring = None;
+        #[cfg(feature = "v2-preview")]
+        { self.v2_session = None; }
+        for item in &mut self.items {
+            item.zeroize_secrets();
+        }
+        for item in &mut self.trashed_items {
+            item.zeroize_secrets();
+        }
+        self.items.clear();
+        self.trashed_items.clear();
+        self.folders.clear();
+        self.organizations.clear();
+        self.collections.clear();
+        self.sends.clear();
+        self.last_revision_date = None;
+    }
+
+    // Invalidate offline unlock without deleting encrypted edits awaiting upload.
+    pub fn expire_session(&mut self) {
+        self.lock();
+        self.realtime_connected = false;
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.tokens = None;
+            rec.pin_salt = None;
+            rec.pin_wrapped_key = None;
+            rec.biometric_wrapped_key = None;
+            rec.protected_user_key.clear();
+            rec.encrypted_sync.profile.key.clear();
+            clear_remembered_2fa_internal(&rec.account.server, &rec.account.email);
+            if upsert_account(rec).is_err() {
+                self.last_sync_error = Some("无法持久化会话失效状态，请检查磁盘".into());
+            }
+        }
+    }
+
+    pub fn logout(&mut self) -> Result<(), VaultError> {
+        let remove_id = self.active_record.as_ref().map(|r| r.id.clone());
+        self.lock();
+        if let Some(id) = remove_id {
+            delete_account(&id)?;
+        }
+        self.active_record = load_active_account();
+        self.last_sync_error = None;
+        Ok(())
+    }
+
+    pub async fn valid_access_token(&mut self) -> Result<(ServerConfig, String), VaultError> {
+        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+        let server = rec.account.server.clone();
+        let (needs_refresh, refresh_tok, current_access) = {
+            let tokens = rec.tokens.as_ref().ok_or(VaultError::LoggedOut)?;
+            (
+                Utc::now().timestamp() > tokens.expires_at - 60,
+                tokens.refresh_token.clone(),
+                tokens.access_token.clone(),
+            )
+        };
+
+        if needs_refresh {
+            if let Some(rt) = refresh_tok {
+                let refreshed = self.api.refresh_token(&server, &rt).await?;
+                let new_access = refreshed.access_token.clone();
+                if let Some(tokens) = rec.tokens.as_mut() {
+                    tokens.access_token = refreshed.access_token;
+                    if let Some(new_rt) = refreshed.refresh_token {
+                        tokens.refresh_token = Some(new_rt);
+                    }
+                    tokens.expires_at = Utc::now().timestamp() + refreshed.expires_in;
+                }
+                upsert_account(rec)?;
+                return Ok((server, new_access));
+            }
+        }
+        Ok((server, current_access))
+    }
+
+    async fn force_refresh_access_token(&mut self) -> Result<(ServerConfig, String), VaultError> {
+        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+        let server = rec.account.server.clone();
+        let rt = rec
+            .tokens
+            .as_ref()
+            .and_then(|t| t.refresh_token.clone())
+            .ok_or(VaultError::Api(ApiError::Unauthorized))?;
+        let refreshed = self.api.refresh_token(&server, &rt).await?;
+        let new_access = refreshed.access_token.clone();
+        if let Some(tokens) = rec.tokens.as_mut() {
+            tokens.access_token = refreshed.access_token;
+            if let Some(new_rt) = refreshed.refresh_token {
+                tokens.refresh_token = Some(new_rt);
+            }
+            tokens.expires_at = Utc::now().timestamp() + refreshed.expires_in;
+        }
+        upsert_account(rec)?;
+        Ok((server, new_access))
+    }
+
+    pub async fn realtime_credentials(&mut self) -> Option<(ServerConfig, String)> {
+        if self.status() != VaultStatus::Unlocked {
+            return None;
+        }
+        if self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(true)
+        {
+            return None;
+        }
+        self.valid_access_token().await.ok()
+    }
+
+    /// Perform an ultra-light ~13-byte `GET /api/accounts/revision-date` check and trigger a full
+    /// `/api/sync` ONLY when the server's account revision timestamp has changed (or is unknown).
+    /// Returns `Ok(true)` if a full sync actually ran and updated vault state.
+    pub async fn check_revision_and_sync_shared(
+        vault: &tokio::sync::Mutex<Self>,
+    ) -> Result<bool, VaultError> {
+        let (api, server, token, epoch, prev_rev, last_sync_sec) = {
+            let mut svc = vault.lock().await;
+            if svc.status() != VaultStatus::Unlocked
+                || svc.sync_in_flight
+                || svc.account().is_none_or(|a| a.is_demo)
+            {
+                return Ok(false);
+            }
+            let api = svc.api.clone();
+            let epoch = svc.session_epoch;
+            let prev_rev = svc.last_revision_date;
+            let last_sync_sec = svc.sync_status().last_sync;
+            let (server, token) = match svc.valid_access_token().await {
+                Ok(v) => v,
+                Err(VaultError::Api(ApiError::Unauthorized)) => {
+                    svc.expire_session();
+                    return Err(ApiError::Unauthorized.into());
+                }
+                Err(e) => return Err(e),
+            };
+            (api, server, token, epoch, prev_rev, last_sync_sec)
+        };
+
+        let remote_rev = match api.get_account_revision_date(&server, &token).await {
+            Ok(v) => v,
+            Err(ApiError::Unauthorized) => {
+                let mut svc = vault.lock().await;
+                if svc.session_epoch == epoch {
+                    svc.expire_session();
+                }
+                return Err(ApiError::Unauthorized.into());
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        // If revision is unchanged, skip heavy /api/sync completely!
+        if let (Some(prev), Some(rem)) = (prev_rev, remote_rev) {
+            if prev == rem {
+                return Ok(false);
+            }
+        }
+
+        // First revision check right after a fresh sync: baseline it without redundant pull if server
+        // revision is already older than our last_sync timestamp by >2s.
+        if prev_rev.is_none() {
+            if let (Some(rem_ms), Some(ls_sec)) = (remote_rev, last_sync_sec) {
+                if rem_ms / 1000 + 2 < ls_sec {
+                    let mut svc = vault.lock().await;
+                    if svc.session_epoch == epoch {
+                        svc.last_revision_date = Some(rem_ms);
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+
+        Self::sync_shared(vault, true).await?;
+        if let Some(rem_ms) = remote_rev {
+            let mut svc = vault.lock().await;
+            if svc.status() == VaultStatus::Unlocked {
+                svc.last_revision_date = Some(rem_ms);
+            }
+        }
+        Ok(true)
+    }
+
+    fn reconcile_cipher_id(&mut self, old_id: &str, saved_raw: RawCipher) {
+        let new_id = saved_raw.id.clone();
+        if let Some(rec) = self.active_record.as_mut() {
+            if let Some(pos) = rec
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .position(|c| c.id == old_id || c.id == new_id)
+            {
+                rec.encrypted_sync.ciphers[pos] = saved_raw.clone();
+            } else {
+                rec.encrypted_sync.ciphers.push(saved_raw.clone());
+            }
+            let _ = upsert_account(rec);
+        }
+        if let Some(ring) = &self.key_ring {
+            if let Ok(Some(decrypted)) = decrypt_cipher(&saved_raw, ring) {
+                if let Some(pos) = self
+                    .items
+                    .iter()
+                    .position(|i| i.id == old_id || i.id == new_id)
+                {
+                    self.items[pos] = decrypted;
+                } else if decrypted.deleted_date.is_none() {
+                    self.items.push(decrypted);
+                }
+                self.sort_items();
+            }
+        }
+    }
+
+    // --- Bitwarden Send (Text, File, Edit, Delete, Refresh) ---
+
+    pub async fn refresh_sends(&mut self) -> Result<(), VaultError> {
+        if self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        #[cfg(feature = "v2-preview")]
+        if self.is_read_only() {
+            if self.v2_session.is_none() {
+                return Err(VaultError::Locked);
+            }
+            let (server, token) = self.valid_access_token().await?;
+            let raw_sends = self.api.list_sends(&server, &token).await?;
+            let web_base = self.web_vault_base();
+            let decrypted: Vec<VaultSend> = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                raw_sends
+                    .iter()
+                    .filter_map(|rs| session.decrypt_send(rs, &web_base).ok())
+                    .collect()
+            };
+            if let Some(rec) = self.active_record.as_mut() {
+                rec.encrypted_sync.sends = raw_sends;
+                upsert_account(rec)?;
+            }
+            self.sends = decrypted;
+            return Ok(());
+        }
+        self.require_v1()?;
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let (server, token) = self.valid_access_token().await?;
+        let raw_sends = self.api.list_sends(&server, &token).await?;
+        let web_base = self.web_vault_base();
+
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.encrypted_sync.sends = raw_sends;
+            upsert_account(rec)?;
+            let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+            self.sends = bundle.sends;
+        }
+        Ok(())
+    }
+
+    pub async fn create_text_send(
+        &mut self,
+        params: &NewTextSendParams,
+    ) -> Result<VaultSend, VaultError> {
+        let web_base = self.web_vault_base();
+        #[cfg(feature = "v2-preview")]
+        if self.is_read_only() {
+            let payload = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                crate::send::encrypt_new_text_send_with(params, |seed| {
+                    session
+                        .wrap_send_seed(seed)
+                        .map_err(|e| crate::crypto::CryptoError::InvalidFormat(e.to_string()))
+                })?
+            };
+            let (server, token) = self.valid_access_token().await?;
+            let raw = self.api.create_send(&server, &token, &payload).await?;
+            let decrypted = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                session.decrypt_send(&raw, &web_base)?
+            };
+            if let Some(rec) = self.active_record.as_mut() {
+                rec.encrypted_sync.sends.insert(0, raw);
+                upsert_account(rec)?;
+            }
+            self.sends.insert(0, decrypted.clone());
+            return Ok(decrypted);
+        }
+        self.require_v1()?;
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let payload = encrypt_new_text_send(params, &user_key)?;
+
+        let is_demo = self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(false);
+        let raw = if is_demo {
+            let id = uuid::Uuid::new_v4().to_string();
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "accessId": id.replace('-', "")[..16].to_string(),
+                "type": 0,
+                "name": payload["name"],
+                "notes": payload["notes"],
+                "key": payload["key"],
+                "text": payload["text"],
+                "accessCount": 0,
+                "maxAccessCount": payload["maxAccessCount"],
+                "deletionDate": payload["deletionDate"],
+                "password": payload["password"],
+                "disabled": false,
+                "hideEmail": payload["hideEmail"]
+            }))
+            .map_err(ApiError::from)?
+        } else {
+            let (server, token) = self.valid_access_token().await?;
+            self.api.create_send(&server, &token, &payload).await?
+        };
+
+        let decrypted = decrypt_send(&raw, &user_key, &web_base)?;
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.encrypted_sync.sends.insert(0, raw);
+            upsert_account(rec)?;
+        }
+        self.sends.insert(0, decrypted.clone());
+        Ok(decrypted)
+    }
+
+    pub async fn create_file_send(
+        &mut self,
+        params: &NewFileSendParams,
+        file_bytes: &[u8],
+    ) -> Result<VaultSend, VaultError> {
+        let web_base = self.web_vault_base();
+        #[cfg(feature = "v2-preview")]
+        if self.is_read_only() {
+            let (metadata, enc_blob) = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                crate::send::encrypt_new_file_send_with(params, file_bytes, |seed| {
+                    session
+                        .wrap_send_seed(seed)
+                        .map_err(|e| crate::crypto::CryptoError::InvalidFormat(e.to_string()))
+                })?
+            };
+            let enc_file_name = metadata
+                .pointer("/file/fileName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("file.bin")
+                .to_string();
+            let (server, token) = self.valid_access_token().await?;
+            let raw = self
+                .api
+                .create_file_send(&server, &token, &metadata, enc_blob, &enc_file_name)
+                .await?;
+            let decrypted = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                session.decrypt_send(&raw, &web_base)?
+            };
+            if let Some(rec) = self.active_record.as_mut() {
+                rec.encrypted_sync.sends.insert(0, raw);
+                upsert_account(rec)?;
+            }
+            self.sends.insert(0, decrypted.clone());
+            return Ok(decrypted);
+        }
+        self.require_v1()?;
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let (metadata, enc_blob) = encrypt_new_file_send(params, file_bytes, &user_key)?;
+        let enc_file_name = metadata
+            .pointer("/file/fileName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("file.bin")
+            .to_string();
+
+        let is_demo = self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(false);
+        let raw = if is_demo {
+            let id = uuid::Uuid::new_v4().to_string();
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "accessId": id.replace('-', "")[..16].to_string(),
+                "type": 1,
+                "name": metadata["name"],
+                "notes": metadata["notes"],
+                "key": metadata["key"],
+                "file": { "fileName": enc_file_name, "sizeName": format!("{} KB", (file_bytes.len() / 1024).max(1)) },
+                "accessCount": 0,
+                "maxAccessCount": metadata["maxAccessCount"],
+                "deletionDate": metadata["deletionDate"],
+                "password": metadata["password"],
+                "disabled": false,
+                "hideEmail": metadata["hideEmail"]
+            }))
+            .map_err(ApiError::from)?
+        } else {
+            let (server, token) = self.valid_access_token().await?;
+            self.api
+                .create_file_send(&server, &token, &metadata, enc_blob, &enc_file_name)
+                .await?
+        };
+
+        let decrypted = decrypt_send(&raw, &user_key, &web_base)?;
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.encrypted_sync.sends.insert(0, raw);
+            upsert_account(rec)?;
+        }
+        self.sends.insert(0, decrypted.clone());
+        Ok(decrypted)
+    }
+
+    pub async fn update_send(
+        &mut self,
+        params: &UpdateSendParams,
+    ) -> Result<VaultSend, VaultError> {
+        let existing = self
+            .active_record
+            .as_ref()
+            .and_then(|r| r.encrypted_sync.sends.iter().find(|s| s.id == params.id))
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+        let web_base = self.web_vault_base();
+        #[cfg(feature = "v2-preview")]
+        if self.is_read_only() {
+            let payload = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                let mut seed = session.unwrap_send_seed(&existing.key)?;
+                let p = crate::send::encrypt_update_send_with_seed(&existing, params, &seed);
+                seed.zeroize();
+                p?
+            };
+            let (server, token) = self.valid_access_token().await?;
+            let raw = self
+                .api
+                .update_send(&server, &token, &params.id, &payload)
+                .await?;
+            let decrypted = {
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                session.decrypt_send(&raw, &web_base)?
+            };
+            if let Some(rec) = self.active_record.as_mut() {
+                if let Some(pos) = rec
+                    .encrypted_sync
+                    .sends
+                    .iter()
+                    .position(|s| s.id == raw.id)
+                {
+                    rec.encrypted_sync.sends[pos] = raw;
+                }
+                upsert_account(rec)?;
+            }
+            if let Some(pos) = self.sends.iter().position(|s| s.id == decrypted.id) {
+                self.sends[pos] = decrypted.clone();
+            }
+            return Ok(decrypted);
+        }
+        self.require_v1()?;
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let payload = encrypt_update_send(&existing, params, &user_key)?;
+        let is_demo = self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(false);
+
+        let raw = if is_demo {
+            let mut merged = serde_json::to_value(&existing).map_err(ApiError::from)?;
+            if let (Some(m), Some(p)) = (merged.as_object_mut(), payload.as_object()) {
+                for (k, v) in p {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+            serde_json::from_value(merged).map_err(ApiError::from)?
+        } else {
+            let (server, token) = self.valid_access_token().await?;
+            self.api
+                .update_send(&server, &token, &params.id, &payload)
+                .await?
+        };
+
+        let decrypted = decrypt_send(&raw, &user_key, &web_base)?;
+        if let Some(rec) = self.active_record.as_mut() {
+            if let Some(pos) = rec
+                .encrypted_sync
+                .sends
+                .iter()
+                .position(|s| s.id == raw.id)
+            {
+                rec.encrypted_sync.sends[pos] = raw;
+            }
+            upsert_account(rec)?;
+        }
+        if let Some(pos) = self.sends.iter().position(|s| s.id == decrypted.id) {
+            self.sends[pos] = decrypted.clone();
+        }
+        Ok(decrypted)
+    }
+
+    pub async fn delete_send(&mut self, id: &str) -> Result<(), VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if self.is_read_only() {
+            if self.v2_session.is_none() {
+                return Err(VaultError::Locked);
+            }
+            let (server, token) = self.valid_access_token().await?;
+            match self.api.delete_send(&server, &token, id).await {
+                Ok(()) | Err(ApiError::NotFound) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if let Some(rec) = self.active_record.as_mut() {
+                rec.encrypted_sync.sends.retain(|s| s.id != id);
+                upsert_account(rec)?;
+            }
+            self.sends.retain(|s| s.id != id);
+            return Ok(());
+        }
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let is_demo = self
+            .active_record
+            .as_ref()
+            .map(|r| r.account.is_demo)
+            .unwrap_or(false);
+        if !is_demo {
+            let (server, token) = self.valid_access_token().await?;
+            match self.api.delete_send(&server, &token, id).await {
+                Ok(()) | Err(ApiError::NotFound) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.encrypted_sync.sends.retain(|s| s.id != id);
+            upsert_account(rec)?;
+        }
+        self.sends.retain(|s| s.id != id);
+        Ok(())
+    }
+
+    // --- Encrypted Cipher Attachments (Upload, Download, Delete) ---
+
+    pub async fn upload_attachment(
+        &mut self,
+        cipher_id: &str,
+        file_name: &str,
+        file_bytes: &[u8],
+    ) -> Result<VaultItem, VaultError> {
+        self.require_v1()?;
+        let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?.clone();
+        let existing_raw = self
+            .active_record
+            .as_ref()
+            .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == cipher_id))
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+
+        let cipher_key = existing_raw
+            .key
+            .as_deref()
+            .and_then(|ek| decrypt_bytes(ek, &ring.user_key).ok())
+            .and_then(|b| SymmetricKey::from_bytes(&b).ok())
+            .unwrap_or_else(|| {
+                existing_raw
+                    .organization_id
+                    .as_deref()
+                    .and_then(|oid| ring.org_keys.get(oid).cloned())
+                    .unwrap_or_else(|| ring.user_key.clone())
+            });
+
+        let att_key = SymmetricKey::generate();
+        let mut att_key_raw = [0u8; 64];
+        att_key_raw[..32].copy_from_slice(&att_key.enc_key);
+        att_key_raw[32..].copy_from_slice(&att_key.mac_key);
+        let enc_att_key = encrypt_bytes(&att_key_raw, &cipher_key)?;
+        att_key_raw.zeroize();
+
+        let enc_file_name = encrypt_string(file_name, &cipher_key)?;
+        let enc_blob = encrypt_binary_buffer(file_bytes, &att_key)?;
+
+        let (server, token) = self.valid_access_token().await?;
+        let updated_raw = self
+            .api
+            .upload_attachment(
+                &server,
+                &token,
+                cipher_id,
+                &enc_file_name,
+                &enc_att_key,
+                enc_blob,
+            )
+            .await?;
+        self.reconcile_cipher_id(cipher_id, updated_raw.clone());
+        decrypt_cipher(&updated_raw, &ring)?
+            .ok_or_else(|| VaultError::Custom("解密更新后的条目失败".into()))
+    }
+
+    pub async fn download_attachment(
+        &mut self,
+        cipher_id: &str,
+        attachment_id: &str,
+    ) -> Result<(String, Vec<u8>), VaultError> {
+        self.require_v1()?;
+        let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?.clone();
+        let existing_raw = self
+            .active_record
+            .as_ref()
+            .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == cipher_id))
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+
+        let cipher_key = existing_raw
+            .key
+            .as_deref()
+            .and_then(|ek| decrypt_bytes(ek, &ring.user_key).ok())
+            .and_then(|b| SymmetricKey::from_bytes(&b).ok())
+            .unwrap_or_else(|| {
+                existing_raw
+                    .organization_id
+                    .as_deref()
+                    .and_then(|oid| ring.org_keys.get(oid).cloned())
+                    .unwrap_or_else(|| ring.user_key.clone())
+            });
+
+        let (server, token) = self.valid_access_token().await?;
+        let info = self
+            .api
+            .get_attachment_download_info(&server, &token, cipher_id, attachment_id)
+            .await?;
+
+        let url = info
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| VaultError::Custom("服务器未返回附件下载地址".into()))?;
+        let enc_file_name = info.get("fileName").and_then(|v| v.as_str());
+        let file_name = crate::crypto::decrypt_string(enc_file_name, &cipher_key)
+            .unwrap_or_else(|_| "attachment.bin".into());
+
+        let att_key_enc = info
+            .get("key")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                existing_raw
+                    .attachments
+                    .as_ref()
+                    .and_then(|atts| atts.iter().find(|a| a.id == attachment_id))
+                    .and_then(|a| a.key.as_deref())
+            });
+
+        let decrypt_key = if let Some(ke) = att_key_enc {
+            let mut kb = decrypt_bytes(ke, &cipher_key)?;
+            let k = SymmetricKey::from_bytes(&kb)?;
+            kb.zeroize();
+            k
+        } else {
+            cipher_key
+        };
+
+        let enc_blob = self.api.download_binary_url(url).await?;
+        let plain = decrypt_binary_buffer(&enc_blob, &decrypt_key)?;
+        Ok((file_name, plain))
+    }
+
+    pub async fn delete_attachment(
+        &mut self,
+        cipher_id: &str,
+        attachment_id: &str,
+    ) -> Result<(), VaultError> {
+        self.require_v1()?;
+        let (server, token) = self.valid_access_token().await?;
+        self.api
+            .delete_attachment(&server, &token, cipher_id, attachment_id)
+            .await?;
+        if let Some(rec) = self.active_record.as_mut() {
+            if let Some(c) = rec
+                .encrypted_sync
+                .ciphers
+                .iter_mut()
+                .find(|c| c.id == cipher_id)
+            {
+                if let Some(atts) = c.attachments.as_mut() {
+                    atts.retain(|a| a.id != attachment_id);
+                }
+            }
+            upsert_account(rec)?;
+        }
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == cipher_id) {
+            item.attachments.retain(|a| a.id != attachment_id);
+        }
+        Ok(())
+    }
+
+    pub async fn send_email_2fa(
+        &self,
+        server: &ServerConfig,
+        email: &str,
+        master_password: &str,
+    ) -> Result<(), VaultError> {
+        let normalized_email = email.trim().to_lowercase();
+        let kdf = self.api.prelogin(server, &normalized_email).await?;
+        let mk = make_master_key(master_password, &normalized_email, &kdf)?;
+        let hash = hash_master_password(master_password, &mk, 1);
+        self.api
+            .send_email_2fa_login(server, &normalized_email, &hash)
+            .await?;
+        Ok(())
+    }
+
+    pub fn watchtower_report(&self) -> WatchtowerReport {
+        analyze_vault(&self.items)
+    }
+
+    fn sort_items(&mut self) {
+        self.items.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+    }
+
+    // =========================================================================
+    // LOCAL-FIRST 0ms OPTIMISTIC MUTATIONS (Instant UI, Background Sync Queue!)
+    // =========================================================================
+
+    pub async fn save_item(&mut self, item: VaultItem) -> Result<VaultItem, VaultError> {
+        self.save_item_optimistic(item)
+    }
+
+    pub fn save_item_optimistic(&mut self, mut item: VaultItem) -> Result<VaultItem, VaultError> {
+        self.require_v1()?;
+        // An editor may still have the temporary IDs from before the upload.
+        if let Some(id) = self.id_changes.get(&item.id) {
+            item.id = id.clone();
+        }
+        if let Some(id) = item.folder_id.as_ref().and_then(|f| self.id_changes.get(f)) {
+            item.folder_id = Some(id.clone());
+        }
+        let is_new = item.id.trim().is_empty();
+        let existing_raw = if is_new {
+            None
+        } else {
+            self.active_record
+                .as_ref()
+                .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == item.id))
+                .cloned()
+        };
+
+        let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?;
+        if let Some(raw) = existing_raw.as_ref() {
+            item.archived_date = raw.archived_date.clone();
+        }
+        let payload = encrypt_cipher_request(&item, ring, existing_raw.as_ref())?;
+
+        let now_iso = Utc::now().to_rfc3339();
+        let local_id = if is_new {
+            format!("local-{}", uuid::Uuid::new_v4())
+        } else {
+            item.id.clone()
+        };
+
+        let mut local_obj = payload.clone();
+        local_obj["id"] = serde_json::Value::String(local_id.clone());
+        local_obj["revisionDate"] = serde_json::Value::String(now_iso.clone());
+        if is_new {
+            local_obj["creationDate"] = serde_json::Value::String(now_iso);
+        } else if let Some(cd) = existing_raw.as_ref().and_then(|r| r.creation_date.clone()) {
+            local_obj["creationDate"] = serde_json::Value::String(cd);
+        }
+        if let Some(atts) = existing_raw.as_ref().and_then(|r| r.attachments.clone()) {
+            local_obj["attachments"] = serde_json::to_value(atts).unwrap_or(serde_json::Value::Null);
+        }
+        if let Some(ad) = existing_raw.as_ref().and_then(|r| r.archived_date.clone()) {
+            local_obj["archivedDate"] = serde_json::Value::String(ad);
+        }
+
+        if let Some(raw) = &existing_raw {
+            local_obj["collectionIds"] = serde_json::json!(raw.collection_ids);
+            local_obj["edit"] = serde_json::json!(raw.edit);
+            local_obj["viewPassword"] = serde_json::json!(raw.view_password);
+        } else if item.organization_id.is_some() {
+            local_obj["collectionIds"] = serde_json::json!(item.collection_ids);
+            local_obj["edit"] = serde_json::json!(true);
+            local_obj["viewPassword"] = serde_json::json!(true);
+        }
+        let local_raw: RawCipher = serde_json::from_value(local_obj).map_err(ApiError::from)?;
+        let is_new_org = is_new && item.organization_id.is_some();
+        let org_collection_ids = item.collection_ids.clone();
+        let decrypted = decrypt_cipher(&local_raw, ring)?.unwrap_or_else(|| VaultItem {
+            id: local_id.clone(),
+            ..item
+        });
+
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let (kind, outbox_payload) = if is_new_org {
+                (
+                    "create_org_cipher",
+                    serde_json::json!({
+                        "cipher": payload,
+                        "collectionIds": org_collection_ids,
+                    })
+                    .to_string(),
+                )
+            } else if is_new {
+                ("create_cipher", payload.to_string())
+            } else {
+                ("update_cipher", payload.to_string())
+            };
+            crate::outbox::save_cipher(rec, local_raw, kind, &outbox_payload)?;
+        }
+
+        if let Some(pos) = self.items.iter().position(|i| i.id == decrypted.id) {
+            self.items[pos] = decrypted.clone();
+        } else {
+            self.items.push(decrypted.clone());
+        }
+        self.sort_items();
+
+        Ok(decrypted)
+    }
+
+    pub async fn duplicate_item(&mut self, id: &str) -> Result<VaultItem, VaultError> {
+        self.require_v1()?;
+        let mut copy = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+        copy.id = String::new();
+        copy.name = format!("{} (副本)", copy.name);
+        copy.favorite = false;
+        copy.deleted_date = None;
+        self.save_item_optimistic(copy)
+    }
+
+    pub async fn toggle_favorite(&mut self, id: &str) -> Result<VaultItem, VaultError> {
+        self.require_v1()?;
+        let mut item = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+        item.favorite = !item.favorite;
+        self.save_item_optimistic(item)
+    }
+
+    pub fn set_archived(&mut self, id: &str, archived: bool) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.status() != VaultStatus::Unlocked {
+            return Err(VaultError::Locked);
+        }
+        let id = self.id_changes.get(id).map(String::as_str).unwrap_or(id);
+        let item = self
+            .items
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or(ApiError::NotFound)?;
+        if item.archived_date.is_some() == archived {
+            return Ok(());
+        }
+        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+        let mut sync = rec.encrypted_sync.clone();
+        let date = archived.then(|| Utc::now().to_rfc3339());
+        sync.ciphers
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(ApiError::NotFound)?
+            .archived_date = date.clone();
+        crate::outbox::commit(
+            rec,
+            sync,
+            if archived {
+                "archive_cipher"
+            } else {
+                "unarchive_cipher"
+            },
+            Some(id),
+            "{}",
+        )?;
+        item.archived_date = date;
+        Ok(())
+    }
+
+    pub async fn delete_item(&mut self, id: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let now_str = Utc::now().to_rfc3339();
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            if let Some(raw) = sync.ciphers.iter_mut().find(|c| c.id == id) {
+                raw.deleted_date = Some(now_str.clone());
+            }
+            crate::outbox::commit(rec, sync, "soft_delete_cipher", Some(id), "{}")?;
+        }
+        if let Some(pos) = self.items.iter().position(|i| i.id == id) {
+            let mut moved = self.items.remove(pos);
+            moved.deleted_date = Some(now_str);
+            self.trashed_items.insert(0, moved);
+        }
+        Ok(())
+    }
+
+    pub async fn restore_item(&mut self, id: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            if let Some(raw) = sync.ciphers.iter_mut().find(|c| c.id == id) {
+                raw.deleted_date = None;
+            }
+            crate::outbox::commit(rec, sync, "restore_cipher", Some(id), "{}")?;
+        }
+        if let Some(pos) = self.trashed_items.iter().position(|i| i.id == id) {
+            let mut restored = self.trashed_items.remove(pos);
+            restored.deleted_date = None;
+            self.items.push(restored);
+            self.sort_items();
+        }
+        Ok(())
+    }
+
+    pub async fn permanent_delete_item(&mut self, id: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            sync.ciphers.retain(|c| c.id != id);
+            crate::outbox::commit(rec, sync, "permanent_delete_cipher", Some(id), "{}")?;
+        }
+        self.trashed_items.retain(|i| i.id != id);
+        self.items.retain(|i| i.id != id);
+        Ok(())
+    }
+
+    pub fn batch_move_folder(
+        &mut self,
+        ids: &[String],
+        folder_id: Option<String>,
+    ) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            for c in &mut sync.ciphers {
+                if ids.iter().any(|id| id == &c.id) {
+                    c.folder_id = folder_id.clone();
+                }
+            }
+            let payload = serde_json::json!({ "ids": ids, "folderId": folder_id });
+            crate::outbox::commit(rec, sync, "move_ciphers_folder", None, &payload.to_string())?;
+        }
+        for item in &mut self.items {
+            if ids.iter().any(|id| id == &item.id) {
+                item.folder_id = folder_id.clone();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn batch_soft_delete(&mut self, ids: &[String]) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let now_str = Utc::now().to_rfc3339();
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            for c in &mut sync.ciphers {
+                if ids.iter().any(|id| id == &c.id) {
+                    c.deleted_date = Some(now_str.clone());
+                }
+            }
+            let payload = serde_json::json!({ "ids": ids });
+            crate::outbox::commit(
+                rec,
+                sync,
+                "soft_delete_ciphers_batch",
+                None,
+                &payload.to_string(),
+            )?;
+        }
+        let mut remaining = Vec::with_capacity(self.items.len());
+        for mut item in self.items.drain(..) {
+            if ids.iter().any(|id| id == &item.id) {
+                item.deleted_date = Some(now_str.clone());
+                self.trashed_items.insert(0, item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.items = remaining;
+        Ok(())
+    }
+
+    pub fn empty_trash(&mut self) -> Result<usize, VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let ids: Vec<String> = self.trashed_items.iter().map(|i| i.id.clone()).collect();
+        let count = ids.len();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            sync.ciphers.retain(|c| !ids.iter().any(|id| id == &c.id));
+            let payload = serde_json::json!({ "ids": ids });
+            crate::outbox::commit(
+                rec,
+                sync,
+                "permanent_delete_ciphers_batch",
+                None,
+                &payload.to_string(),
+            )?;
+        }
+        for item in &mut self.trashed_items {
+            item.zeroize_secrets();
+        }
+        self.trashed_items.clear();
+        Ok(count)
+    }
+
+    /// Share a personal item to an Organization and assign Collections (re-encrypts under Org Key!).
+    pub fn is_org_item(&self, id: &str) -> bool {
+        self.items
+            .iter()
+            .chain(self.trashed_items.iter())
+            .any(|i| i.id == id && i.organization_id.is_some())
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn save_org_item_v2(&mut self, item: VaultItem) -> Result<VaultItem, VaultError> {
+        let org_id = item
+            .organization_id
+            .as_deref()
+            .ok_or_else(|| VaultError::Custom("缺少目标组织 ID".into()))?;
+        let ring = {
+            let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+            let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+            let org_keys = session.unwrap_org_keys(&rec.encrypted_sync);
+            if !org_keys.contains_key(org_id) {
+                return Err(VaultError::Custom("未找到目标组织的加密密钥".into()));
+            }
+            crate::mapper::KeyRing {
+                user_key: SymmetricKey::generate(),
+                org_keys,
+            }
+        };
+        let existing_raw = if item.id.is_empty() {
+            None
+        } else {
+            self.active_record
+                .as_ref()
+                .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == item.id))
+                .cloned()
+        };
+        let payload = encrypt_cipher_request(&item, &ring, existing_raw.as_ref())?;
+        let (server, token) = self.valid_access_token().await?;
+        let saved_raw = if item.id.is_empty() {
+            self.api
+                .create_org_cipher(&server, &token, &payload, &item.collection_ids)
+                .await?
+        } else {
+            self.api
+                .update_cipher(&server, &token, &item.id, &payload)
+                .await?
+        };
+        let saved_id = saved_raw.id.clone();
+        self.sync().await?;
+        self.items
+            .iter()
+            .find(|i| i.id == saved_id)
+            .cloned()
+            .ok_or_else(|| VaultError::Custom("同步后未找到组织项目".into()))
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn share_item_to_org_v2(
+        &mut self,
+        item_id: &str,
+        organization_id: &str,
+        collection_ids: Vec<String>,
+    ) -> Result<VaultItem, VaultError> {
+        let mut item = self
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+        let ring = {
+            let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+            let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+            let org_keys = session.unwrap_org_keys(&rec.encrypted_sync);
+            if !org_keys.contains_key(organization_id) {
+                return Err(VaultError::Custom("未找到目标组织的加密密钥".into()));
+            }
+            crate::mapper::KeyRing {
+                user_key: SymmetricKey::generate(),
+                org_keys,
+            }
+        };
+        item.organization_id = Some(organization_id.to_string());
+        item.collection_ids = collection_ids.clone();
+        let cipher_payload = encrypt_cipher_request(&item, &ring, None)?;
+        let (server, token) = self.valid_access_token().await?;
+        self.api
+            .share_cipher(&server, &token, item_id, &cipher_payload, &collection_ids)
+            .await?;
+        self.sync().await?;
+        self.items
+            .iter()
+            .find(|i| i.id == item_id)
+            .cloned()
+            .ok_or_else(|| VaultError::Custom("共享后未找到项目".into()))
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn update_item_collections_v2(
+        &mut self,
+        item_id: &str,
+        collection_ids: Vec<String>,
+    ) -> Result<(), VaultError> {
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let (server, token) = self.valid_access_token().await?;
+        self.api
+            .update_cipher_collections(&server, &token, item_id, &collection_ids)
+            .await?;
+        self.sync().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn org_item_action_v2(
+        &mut self,
+        id: &str,
+        action: &str,
+        flag: bool,
+    ) -> Result<(), VaultError> {
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let (server, token) = self.valid_access_token().await?;
+        match action {
+            "favorite" => {
+                let folder_id = self
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .and_then(|i| i.folder_id.clone());
+                self.api
+                    .update_cipher_partial(&server, &token, id, flag, folder_id.as_deref())
+                    .await?;
+            }
+            "archive" => {
+                self.api.set_cipher_archive(&server, &token, id, flag).await?;
+            }
+            "trash" => {
+                if flag {
+                    self.api.soft_delete_cipher(&server, &token, id).await?;
+                } else {
+                    self.api.restore_cipher(&server, &token, id).await?;
+                }
+            }
+            "permanent_delete" => {
+                self.api.permanent_delete_cipher(&server, &token, id).await?;
+            }
+            _ => return Err(VaultError::Custom("未知操作".into())),
+        }
+        self.sync().await?;
+        Ok(())
+    }
+
+    pub fn share_item_to_org(
+        &mut self,
+        item_id: &str,
+        organization_id: &str,
+        collection_ids: Vec<String>,
+    ) -> Result<VaultItem, VaultError> {
+        self.require_v1()?;
+        let mut item = self
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .cloned()
+            .ok_or(VaultError::Api(ApiError::NotFound))?;
+        let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?;
+        if !ring.org_keys.contains_key(organization_id) {
+            return Err(VaultError::Custom("未找到目标组织的加密密钥".into()));
+        }
+        item.organization_id = Some(organization_id.to_string());
+        item.collection_ids = collection_ids.clone();
+
+        // Encrypt fresh under org_key (pass None for existing_raw so cipher is re-encrypted with org key)
+        let cipher_payload = encrypt_cipher_request(&item, ring, None)?;
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            if let Some(c) = sync.ciphers.iter_mut().find(|c| c.id == item_id) {
+                let mut encrypted: RawCipher = serde_json::from_value({
+                    let mut raw = cipher_payload.clone();
+                    raw["id"] = serde_json::json!(item_id);
+                    raw
+                })
+                .map_err(ApiError::from)?;
+                encrypted.attachments = c.attachments.clone();
+                encrypted.creation_date = c.creation_date.clone();
+                encrypted.revision_date = c.revision_date.clone();
+                encrypted.archived_date = c.archived_date.clone();
+                *c = encrypted;
+                c.collection_ids = Some(collection_ids.clone());
+            }
+            let payload = serde_json::json!({
+                "cipher": cipher_payload,
+                "collectionIds": collection_ids,
+            });
+            crate::outbox::commit(
+                rec,
+                sync,
+                "share_cipher",
+                Some(item_id),
+                &payload.to_string(),
+            )?;
+        }
+        if let Some(pos) = self.items.iter().position(|i| i.id == item_id) {
+            self.items[pos] = item.clone();
+        }
+        Ok(item)
+    }
+
+    pub fn update_item_collections(
+        &mut self,
+        item_id: &str,
+        collection_ids: Vec<String>,
+    ) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            if let Some(c) = sync.ciphers.iter_mut().find(|c| c.id == item_id) {
+                c.collection_ids = Some(collection_ids.clone());
+            }
+            let payload = serde_json::json!({ "collectionIds": collection_ids });
+            crate::outbox::commit(
+                rec,
+                sync,
+                "update_collections",
+                Some(item_id),
+                &payload.to_string(),
+            )?;
+        }
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
+            item.collection_ids = collection_ids.clone();
+        }
+        Ok(())
+    }
+
+    pub async fn create_folder(&mut self, name: &str) -> Result<VaultFolder, VaultError> {
+        self.require_v1()?;
+        let trimmed = name.trim();
+        let enc_name = {
+            let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?;
+            encrypt_string(trimmed, &ring.user_key)?
+        };
+        let local_id = format!("local-folder-{}", uuid::Uuid::new_v4());
+        let raw_folder = RawFolder {
+            id: local_id.clone(),
+            name: enc_name.clone(),
+            revision_date: Some(Utc::now().to_rfc3339()),
+        };
+        let folder = VaultFolder {
+            id: local_id.clone(),
+            name: trimmed.to_string(),
+        };
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            sync.folders.push(raw_folder);
+            let payload = serde_json::json!({ "name": enc_name });
+            crate::outbox::commit(
+                rec,
+                sync,
+                "create_folder",
+                Some(&local_id),
+                &payload.to_string(),
+            )?;
+        }
+        self.folders.push(folder.clone());
+        self.folders
+            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(folder)
+    }
+
+    pub async fn rename_folder(
+        &mut self,
+        id: &str,
+        new_name: &str,
+    ) -> Result<VaultFolder, VaultError> {
+        self.require_v1()?;
+        let trimmed = new_name.trim();
+        let enc_name = {
+            let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?;
+            encrypt_string(trimmed, &ring.user_key)?
+        };
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            if let Some(rf) = sync.folders.iter_mut().find(|f| f.id == id) {
+                rf.name = enc_name.clone();
+            }
+            let payload = serde_json::json!({ "name": enc_name });
+            crate::outbox::commit(rec, sync, "rename_folder", Some(id), &payload.to_string())?;
+        }
+        let mut updated = VaultFolder {
+            id: id.to_string(),
+            name: trimmed.to_string(),
+        };
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id) {
+            f.name = trimmed.to_string();
+            updated = f.clone();
+        }
+        self.folders
+            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(updated)
+    }
+
+    pub async fn delete_folder(&mut self, id: &str) -> Result<(), VaultError> {
+        self.require_v1()?;
+        if self.key_ring.is_none() {
+            return Err(VaultError::Locked);
+        }
+        {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let mut sync = rec.encrypted_sync.clone();
+            sync.folders.retain(|f| f.id != id);
+            for c in &mut sync.ciphers {
+                if c.folder_id.as_deref() == Some(id) {
+                    c.folder_id = None;
+                }
+            }
+            crate::outbox::commit(rec, sync, "delete_folder", Some(id), "{}")?;
+        }
+        self.folders.retain(|f| f.id != id);
+        for item in &mut self.items {
+            if item.folder_id.as_deref() == Some(id) {
+                item.folder_id = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn search_items(&self, query: &str) -> Vec<VaultItem> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return self.items.clone();
+        }
+        self.items
+            .iter()
+            .filter(|i| {
+                i.name.to_lowercase().contains(&q)
+                    || i.subtitle().to_lowercase().contains(&q)
+                    || i.notes.to_lowercase().contains(&q)
+                    || i.login
+                        .as_ref()
+                        .map(|l| l.uris.iter().any(|u| u.to_lowercase().contains(&q)))
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Match Login items for a web domain/origin or Android package name (`androidapp://<pkg>`).
+    pub fn match_items_for_origin(
+        &self,
+        web_domain: Option<&str>,
+        android_package: Option<&str>,
+    ) -> Vec<VaultItem> {
+        let norm_host = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim().to_lowercase();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Ok(u) = url::Url::parse(&trimmed) {
+                return u.host_str().map(|h| h.to_lowercase());
+            }
+            if let Ok(u) = url::Url::parse(&format!("https://{trimmed}")) {
+                return u.host_str().map(|h| h.to_lowercase());
+            }
+            None
+        };
+
+        let base_domain = |host: &str| -> String {
+            let parts: Vec<&str> = host.split('.').collect();
+            if parts.len() >= 2 {
+                format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+            } else {
+                host.to_string()
+            }
+        };
+
+        let target_host = web_domain.and_then(norm_host);
+        let target_base = target_host.as_deref().map(base_domain);
+        let target_pkg = android_package.map(|p| p.trim().to_lowercase());
+        let pkg_uri = target_pkg.as_deref().map(|p| format!("androidapp://{p}"));
+        let pkg_keyword = target_pkg.as_deref().and_then(|p| {
+            let parts: Vec<&str> = p.split('.').filter(|s| !s.is_empty()).collect();
+            parts.get(1).copied().or_else(|| parts.last().copied()).map(str::to_string)
+        });
+
+        self.items
+            .iter()
+            .filter(|item| {
+                let Some(login) = &item.login else {
+                    return false;
+                };
+                for u in &login.uris {
+                    let ul = u.trim().to_lowercase();
+                    if let Some(pu) = &pkg_uri {
+                        if &ul == pu {
+                            return true;
+                        }
+                    }
+                    if let (Some(th), Some(tb)) = (&target_host, &target_base) {
+                        if let Some(uh) = norm_host(&ul) {
+                            if &uh == th || base_domain(&uh) == *tb {
+                                return true;
+                            }
+                        }
+                    }
+                    if let Some(kw) = &pkg_keyword {
+                        if kw.len() >= 4 && ul.contains(kw) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(kw) = &pkg_keyword {
+                    if kw.len() >= 4 && item.name.to_lowercase().contains(kw) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .cloned()
+            .collect()
+    }
+}

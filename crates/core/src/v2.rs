@@ -1,0 +1,594 @@
+//! V2 personal vault adapter. The SDK owns the keys, signature verification and COSE operations.
+//! No V2 keys are converted into the V1 KeyRing or exported over IPC.
+use crate::{crypto::MasterKey, types::*, vault::VaultError};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use bitwarden_core::key_management::{KeySlotIds, SignedSecurityState, SymmetricKeySlotId as Slot};
+use bitwarden_crypto::{
+    CoseSerializable, Decryptable, EncString, KeyStore, OctetStreamBytes, PrimitiveEncryptable,
+    SignedPublicKey, SymmetricKeyAlgorithm, generate_versioned_sealable,
+    safe::{DataEnvelope, DataEnvelopeNamespace, SealableData, SealableVersionedData},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+
+fn invalid() -> VaultError {
+    VaultError::Custom("V2 密钥、签名或项目格式验证失败，已停止同步并保留原缓存。".into())
+}
+
+// Keep parser failures and upstream debug data out of the IPC error channel.
+trait Checked<T> {
+    fn checked(self) -> Result<T, VaultError>;
+}
+impl<T, E> Checked<T> for Result<T, E> {
+    fn checked(self) -> Result<T, VaultError> {
+        self.map_err(|_| invalid())
+    }
+}
+
+pub(crate) fn parse_snapshot(mut value: Value) -> Option<SyncResponse> {
+    let account_keys: V2AccountKeys =
+        serde_json::from_value(value["profile"]["accountKeys"].take()).ok()?;
+    let profile: RawProfile = serde_json::from_value(value["profile"].take()).ok()?;
+    let mut ids = HashSet::new();
+    let mut ciphers = Vec::new();
+    let mut org_ciphers = Vec::new();
+    for entry in value["ciphers"].as_array_mut()? {
+        if entry["viewPassword"] == false {
+            continue;
+        }
+        if !entry["organizationId"].is_null() {
+            if let Ok(raw_org) = serde_json::from_value::<RawCipher>(entry.take()) {
+                if !raw_org.id.is_empty() && ids.insert(raw_org.id.clone()) {
+                    org_ciphers.push(raw_org);
+                }
+            }
+            continue;
+        }
+        let cipher: V2Cipher = serde_json::from_value(entry.take()).ok()?;
+        if cipher.id.is_empty() || !ids.insert(cipher.id.clone()) || cipher.reprompt > 1 {
+            return None;
+        }
+        ciphers.push(cipher);
+    }
+    let sends: Vec<RawSend> = serde_json::from_value(value["sends"].take()).unwrap_or_default();
+    let collections: Vec<RawCollection> =
+        serde_json::from_value(value["collections"].take()).unwrap_or_default();
+    Some(SyncResponse {
+        profile,
+        v2: Some(Box::new(V2Snapshot {
+            account_keys,
+            ciphers,
+            user_key_id: None,
+        })),
+        folders: serde_json::from_value(value["folders"].take()).ok()?,
+        ciphers: org_ciphers,
+        sends,
+        collections,
+    })
+}
+
+pub(crate) fn bind_login(
+    sync: &mut SyncResponse,
+    token: &crate::api::TokenSuccess,
+    email: &str,
+    kdf: &KdfConfig,
+) -> Result<(), VaultError> {
+    let data = sync.v2.as_mut().ok_or_else(invalid)?;
+    let opts = token.decryption_options.as_ref().ok_or_else(invalid)?;
+    let unlock = &opts["masterPasswordUnlock"];
+    let params = &unlock["kdf"];
+    if sync.profile.email.trim().to_lowercase() != email
+        || sync.profile.id.is_empty()
+        || unlock["salt"]
+            .as_str()
+            .map(|s| s.trim().to_lowercase())
+            .as_deref()
+            != Some(email)
+        || params["kdfType"] != kdf.kdf
+        || params["iterations"] != kdf.kdf_iterations
+        || (kdf.kdf == 1
+            && (params["memory"] != kdf.kdf_memory.unwrap_or(64)
+                || params["parallelism"] != kdf.kdf_parallelism.unwrap_or(4)))
+        || kdf.kdf > 1
+        || token
+            .key
+            .as_ref()
+            .is_some_and(|key| key != &sync.profile.key)
+        || unlock["masterKeyWrappedUserKey"] != sync.profile.key
+    {
+        return Err(invalid());
+    }
+    for id in [&opts["userKeyId"], &unlock["containedKeyId"]] {
+        if !id.is_null() {
+            let id = id.as_str().ok_or_else(invalid)?;
+            if data.user_key_id.as_deref().is_some_and(|prev| prev != id) {
+                return Err(invalid());
+            }
+            data.user_key_id = Some(id.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn cose(s: &str) -> Result<EncString, VaultError> {
+    if !s.starts_with("7.") {
+        return Err(invalid());
+    }
+    EncString::parse_strict(s).checked()
+}
+
+pub(crate) struct Session(KeyStore<KeySlotIds>);
+
+impl Session {
+    pub(crate) fn from_cache(
+        rec: &crate::db::StoredAccountRecord,
+        master: &MasterKey,
+    ) -> Result<Self, VaultError> {
+        let profile = &rec.encrypted_sync.profile;
+        if rec.protected_user_key.is_empty()
+            || profile.key != rec.protected_user_key
+            || profile.id != rec.account.user_id
+            || profile.email.trim().to_lowercase() != rec.account.email
+            || crate::db::account_id_for(&rec.account.email, &rec.account.server) != rec.id
+        {
+            return Err(invalid());
+        }
+        Self::open(&rec.encrypted_sync, master)
+    }
+
+    pub(crate) fn open(sync: &SyncResponse, master: &MasterKey) -> Result<Self, VaultError> {
+        let mk = bitwarden_crypto::MasterKey::try_from(master.0.to_vec()).checked()?;
+        let wrapped = EncString::parse_strict(&sync.profile.key).checked()?;
+        if !sync.profile.key.starts_with("2.") {
+            return Err(invalid());
+        }
+        let user = mk
+            .decrypt_user_key(wrapped)
+            .map_err(|_| VaultError::WrongMasterPassword)?;
+        let store = KeyStore::<KeySlotIds>::default();
+        {
+            let mut ctx = store.context_mut();
+            let local = ctx.add_local_symmetric_key(user);
+            ctx.persist_symmetric_key(local, Slot::User).checked()?;
+        }
+        let session = Self(store);
+        session.verify(sync)?;
+        Ok(session)
+    }
+
+    pub(crate) fn verify(&self, sync: &SyncResponse) -> Result<(), VaultError> {
+        let data = sync.v2.as_ref().ok_or_else(invalid)?;
+        let keys = &data.account_keys;
+        let pair = &keys.public_key_encryption_key_pair;
+        let signature = &keys.signature_key_pair;
+        let mut ctx = self.0.context();
+        let id = ctx.get_symmetric_key_id(Slot::User).ok_or_else(invalid)?;
+        if ctx.get_symmetric_key_algorithm(Slot::User).checked()?
+            != SymmetricKeyAlgorithm::XAes256Gcm
+            || data
+                .user_key_id
+                .as_ref()
+                .is_some_and(|v| *v != id.to_string())
+            || sync
+                .profile
+                .private_key
+                .as_ref()
+                .is_some_and(|v| v != &pair.wrapped_private_key)
+            || keys.security_state.security_version != 2
+        {
+            return Err(invalid());
+        }
+        let private = ctx
+            .unwrap_private_key(Slot::User, &cose(&pair.wrapped_private_key)?)
+            .checked()?;
+        let signing = ctx
+            .unwrap_signing_key(Slot::User, &cose(&signature.wrapped_signing_key)?)
+            .checked()?;
+        let verifier = ctx.get_verifying_key(signing).checked()?;
+        let public = ctx.get_public_key(private).checked()?;
+        let signed: SignedPublicKey = pair.signed_public_key.parse().checked()?;
+        let state: SignedSecurityState = keys.security_state.security_state.parse().checked()?;
+        if signed.verify_and_unwrap(&verifier).checked()? != public
+            || state.verify_and_unwrap(&verifier).checked()?.version() != 2
+            || STANDARD.encode(public.to_der().checked()?.as_ref()) != pair.public_key
+            || STANDARD.encode(verifier.to_cose().as_ref()) != signature.verifying_key
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wrap_send_seed(&self, seed: &[u8]) -> Result<String, VaultError> {
+        let enc: EncString = OctetStreamBytes::from(seed.to_vec())
+            .encrypt(&mut self.0.context(), Slot::User)
+            .checked()?;
+        Ok(enc.to_string())
+    }
+
+    pub(crate) fn unwrap_send_seed(&self, enc: &str) -> Result<Vec<u8>, VaultError> {
+        cose(enc)?
+            .decrypt(&mut self.0.context(), Slot::User)
+            .checked()
+    }
+
+    pub(crate) fn unwrap_org_keys(
+        &self,
+        sync: &SyncResponse,
+    ) -> std::collections::HashMap<String, crate::crypto::SymmetricKey> {
+        use zeroize::Zeroize;
+        let mut org_keys = std::collections::HashMap::new();
+        let Some(data) = sync.v2.as_ref() else {
+            return org_keys;
+        };
+        let Some(orgs) = sync.profile.organizations.as_ref() else {
+            return org_keys;
+        };
+        if orgs.is_empty() {
+            return org_keys;
+        }
+        let wrapped_priv = &data
+            .account_keys
+            .public_key_encryption_key_pair
+            .wrapped_private_key;
+        let Ok(enc_priv) = cose(wrapped_priv) else {
+            return org_keys;
+        };
+        let Ok(mut pkcs8): Result<Vec<u8>, _> =
+            enc_priv.decrypt(&mut self.0.context(), Slot::User)
+        else {
+            return org_keys;
+        };
+        for org in orgs {
+            if !org.enabled {
+                continue;
+            }
+            if let Some(enc_org_key) = &org.key {
+                if let Ok(mut raw_org) = crate::crypto::rsa_decrypt(enc_org_key, &pkcs8) {
+                    if let Ok(sk) = crate::crypto::SymmetricKey::from_bytes(&raw_org) {
+                        org_keys.insert(org.id.clone(), sk);
+                    }
+                    raw_org.zeroize();
+                }
+            }
+        }
+        pkcs8.zeroize();
+        org_keys
+    }
+
+    pub(crate) fn decrypt_send(&self, raw: &RawSend, web_base: &str) -> Result<VaultSend, VaultError> {
+        use zeroize::Zeroize;
+        let mut seed = self.unwrap_send_seed(&raw.key)?;
+        let res = crate::send::decrypt_send_with_seed(raw, &seed, web_base).map_err(VaultError::from);
+        seed.zeroize();
+        res
+    }
+
+    // Each temporary key slot lives for one item only. Publish nothing on partial failure.
+    pub(crate) fn read(&self, sync: &SyncResponse, web_base: &str) -> Result<View, VaultError> {
+        let data = sync.v2.as_ref().ok_or_else(invalid)?;
+        let mut view = View::default();
+        for folder in &sync.folders {
+            let name: String = cose(&folder.name)?
+                .decrypt(&mut self.0.context(), Slot::User)
+                .checked()?;
+            view.folders.push(VaultFolder {
+                id: folder.id.clone(),
+                name,
+            });
+        }
+        for raw in &data.ciphers {
+            let mut ctx = self.0.context();
+            let slot = ctx
+                .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
+                .checked()?;
+            let content = open_content(raw, slot, &mut ctx)?;
+            let Some(item) = content.to_item(raw)? else {
+                continue;
+            };
+            if item.deleted_date.is_some() {
+                view.trash.push(item);
+            } else {
+                view.items.push(item);
+            }
+        }
+        for raw_send in &sync.sends {
+            if let Ok(send) = self.decrypt_send(raw_send, web_base) {
+                view.sends.push(send);
+            }
+        }
+        let org_keys = self.unwrap_org_keys(sync);
+        if let Some(orgs) = &sync.profile.organizations {
+            for org in orgs {
+                if org.enabled && org_keys.contains_key(&org.id) {
+                    view.organizations.push(VaultOrganization {
+                        id: org.id.clone(),
+                        name: org.name.clone(),
+                    });
+                }
+            }
+        }
+        for col in &sync.collections {
+            if let Some(org_key) = org_keys.get(&col.organization_id) {
+                let name = crate::crypto::decrypt_string(Some(&col.name), org_key)
+                    .unwrap_or_else(|_| col.name.clone());
+                view.collections.push(VaultCollection {
+                    id: col.id.clone(),
+                    organization_id: col.organization_id.clone(),
+                    name,
+                });
+            }
+        }
+        if !sync.ciphers.is_empty() && !org_keys.is_empty() {
+            let ring = crate::mapper::KeyRing {
+                user_key: crate::crypto::SymmetricKey::generate(),
+                org_keys,
+            };
+            for raw_org in &sync.ciphers {
+                if let Ok(Some(item)) = crate::mapper::decrypt_cipher(raw_org, &ring) {
+                    if item.deleted_date.is_some() {
+                        view.trash.push(item);
+                    } else {
+                        view.items.push(item);
+                    }
+                }
+            }
+        }
+        Ok(view)
+    }
+}
+
+fn open_content(raw:&V2Cipher,slot:Slot,ctx:&mut bitwarden_crypto::KeyStoreContext<KeySlotIds>)->Result<Content,VaultError>{
+            let sealed: Sealed = serde_json::from_str(&raw.data).checked()?;
+            if sealed.format_version != 1 {
+                return Err(invalid());
+            }
+            // Web 2026.11 uses an AES-CBC-HMAC item key even under a V2 user key.
+            // Only the inner CEK wrapper may be type 2. SDK verifies the key/algorithm pair.
+            let cek = EncString::parse_strict(&sealed.wrapped_cek).checked()?;
+            if !matches!(
+                &cek,
+                EncString::Aes256Cbc_HmacSha256_B64 { .. } | EncString::Cose_Encrypt0_B64 { .. }
+            ) {
+                return Err(invalid());
+            }
+            let Blob::Content(content) = sealed
+                .envelope
+                .unseal_with_wrapping_key(&slot, &cek, ctx)
+                .checked()?;
+    Ok(content)
+}
+
+#[derive(Default)]
+pub(crate) struct View {
+    pub items: Vec<VaultItem>,
+    pub trash: Vec<VaultItem>,
+    pub folders: Vec<VaultFolder>,
+    pub sends: Vec<VaultSend>,
+    pub organizations: Vec<VaultOrganization>,
+    pub collections: Vec<VaultCollection>,
+}
+
+#[derive(Deserialize)]
+struct Sealed {
+    format_version: u8,
+    wrapped_cek: String,
+    envelope: DataEnvelope,
+}
+
+// Preserve additional members of the authenticated blob on edits, including history.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Content {
+    name: String,
+    notes: Option<String>,
+    type_data: Value,
+    #[serde(default)]
+    fields: Vec<Value>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String,Value>,
+}
+impl SealableData for Content {}
+generate_versioned_sealable!(Blob, DataEnvelopeNamespace::VaultItem, [Content => "1"]);
+
+fn details<T: Default+Serialize+serde::de::DeserializeOwned>(value:&Value)->Result<T,VaultError>{
+    let mut blank=serde_json::to_value(T::default()).checked()?;
+    for (name,v) in blank.as_object_mut().ok_or_else(invalid)? {
+        if !value[name].is_null(){*v=value[name].clone();}
+    }
+    serde_json::from_value(blank).checked()
+}
+
+#[cfg(feature="v2-create")]
+mod changes;
+#[cfg(feature="v2-create")]
+pub use changes::ProjectChange;
+#[cfg(feature="v2-create")]
+pub(crate) use changes::Plan;
+
+impl Content {
+    fn to_item(self, raw: &V2Cipher) -> Result<Option<VaultItem>, VaultError> {
+        let ty = self.type_data["type"].as_str().ok_or_else(invalid)?;
+        let cipher_type = match (ty, raw.cipher_type) {
+            ("login", 1) => CipherType::Login,
+            ("secureNote", 2) => CipherType::SecureNote,
+            ("card", 3) => CipherType::Card,
+            ("identity", 4) => CipherType::Identity,
+            ("sshKey", 5) => CipherType::SshKey,
+            (_, 1..=5) | ("login" | "secureNote" | "card" | "identity" | "sshKey", _) => return Err(invalid()),
+            _ => return Ok(None),
+        };
+        let login = if ty == "login" {
+            let data = &self.type_data;
+            let uri_items: Vec<_> = data["uris"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|u| {
+                    Some(DecryptedUri {
+                        uri: u["uri"].as_str()?.to_owned(),
+                        match_type: u["match"].as_u64().and_then(|v| v.try_into().ok()),
+                    })
+                })
+                .collect();
+            Some(DecryptedLogin {
+                username: data["username"].as_str().unwrap_or_default().into(),
+                password: data["password"].as_str().unwrap_or_default().into(),
+                totp: data["totp"].as_str().unwrap_or_default().into(),
+                uris: uri_items.iter().map(|u| u.uri.clone()).collect(),
+                uri_items,
+                password_revision_date: data["passwordRevisionDate"].as_str().map(String::from),
+                has_passkey: data["fido2Credentials"]
+                    .as_array()
+                    .is_some_and(|xs| !xs.is_empty()),
+            })
+        } else {
+            None
+        };
+        let fields = self
+            .fields
+            .iter()
+            .map(|f| {
+                let field_type = u8::try_from(f["type"].as_u64().ok_or_else(invalid)?).checked()?;
+                Ok(DecryptedField {
+                    name: f["name"].as_str().unwrap_or_default().into(),
+                    value: f["value"].as_str().unwrap_or_default().into(),
+                    field_type,
+                    hidden: field_type == 1,
+                    linked_id: f["linkedId"].as_u64().and_then(|v| v.try_into().ok()),
+                })
+            })
+            .collect::<Result<Vec<_>, VaultError>>()?;
+        Ok(Some(VaultItem {
+            id: raw.id.clone(),
+            name: self.name,
+            notes: self.notes.unwrap_or_default(),
+            cipher_type,
+            favorite: raw.favorite,
+            reprompt: raw.reprompt == 1,
+            folder_id: raw.folder_id.clone(),
+            creation_date: raw.creation_date.clone(),
+            revision_date: raw.revision_date.clone(),
+            deleted_date: raw.deleted_date.clone(),
+            archived_date: raw.archived_date.clone(),
+            login,
+            fields,
+            identity: (ty=="identity").then(||details(&self.type_data)).transpose()?,
+            card: (ty=="card").then(||details(&self.type_data)).transpose()?,
+            ssh_key: (ty=="sshKey").then(|| -> Result<_,VaultError> {
+                Ok(DecryptedSshKey {
+                    private_key:self.type_data["privateKey"].as_str().ok_or_else(invalid)?.into(),
+                    public_key:self.type_data["publicKey"].as_str().ok_or_else(invalid)?.into(),
+                    key_fingerprint:self.type_data["fingerprint"].as_str().ok_or_else(invalid)?.into(),
+                })
+            }).transpose()?,
+            organization_id: None,
+            collection_ids: vec![],
+            attachments: vec![],
+            password_history: self.extra.get("passwordHistory").filter(|v|!v.is_null())
+                .map(|v|serde_json::from_value(v.clone()).checked()).transpose()?.unwrap_or_default(),
+        }))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::api::BitwardenClient;
+    use bitwarden_core::key_management::{
+        MasterPasswordUnlockData, account_cryptographic_state::WrappedAccountCryptographicState,
+    };
+    use bitwarden_crypto::Kdf;
+    use serde_json::json;
+
+    pub(crate) const EMAIL: &str = "sdk-fixture@example.invalid";
+    pub(crate) const PASSWORD: &str = "only-for-synthetic-offline-fixture";
+
+    // Generate all keys, signatures, wrapped item keys and encrypted envelopes with the
+    // official SDK. No server, user data, precomputed private keys or fixture files.
+    pub(crate) fn fixture() -> (Value, Value) {
+        let store = KeyStore::<KeySlotIds>::default();
+        let mut ctx = store.context_mut();
+        let (user, state) = WrappedAccountCryptographicState::make(&mut ctx).unwrap();
+        let keys = state.to_wrapped_request_model(&user, &mut ctx).unwrap();
+        let kdf = Kdf::PBKDF2 {
+            iterations: 5000.try_into().unwrap(),
+        };
+        let unlock = MasterPasswordUnlockData::derive(PASSWORD, &kdf, EMAIL, user, &ctx).unwrap();
+        let protected = unlock.master_key_wrapped_user_key.to_string();
+        let cipher = ctx.generate_symmetric_key();
+        let key = ctx.wrap_symmetric_key(user, cipher).unwrap();
+        let content = Content {
+            name: "synthetic-item".into(),
+            notes: None,
+            type_data: json!({"type":"login","username":"synthetic-name","password":"synthetic-secret",
+                "uris":[{"uri":"https://example.invalid","match":3}]}),
+            fields: vec![],
+            extra: Default::default(),
+        };
+        let (envelope, cek) =
+            DataEnvelope::seal_with_wrapping_key(Blob::Content(content), &cipher, &mut ctx)
+                .unwrap();
+        let data = json!({"format_version":1,"wrapped_cek":cek,"envelope":envelope}).to_string();
+        let snapshot = json!({
+            "profile":{"id":"test-v2","email":EMAIL,"key":protected,
+                "privateKey":keys.public_key_encryption_key_pair.wrapped_private_key,"accountKeys":keys},
+            "folders":[], "ciphers":[{"id":"test-item","type":1,"key":key,"data":data,
+                "favorite":false,"reprompt":0,"name":null}]
+        });
+        let token = json!({"Key":protected,"access_token":"fake","expires_in":3600,
+            "UserDecryptionOptions":{"userKeyId":unlock.contained_key_id,
+                "masterPasswordUnlock":{"salt":EMAIL,"kdf":{"kdfType":0,"iterations":5000},
+                    "masterKeyWrappedUserKey":protected,"containedKeyId":unlock.contained_key_id}}});
+        (token, snapshot)
+    }
+
+    #[test]
+    fn official_sdk_signed_account_and_envelope_round_trip() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        assert!(BitwardenClient::decode_snapshot(wire.clone(), false).is_err());
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+        let encoded = serde_json::to_string(&sync).unwrap();
+        assert!(!encoded.contains("synthetic-"));
+        let sync: SyncResponse = serde_json::from_str(&encoded).unwrap();
+        let session = Session::open(&sync, &master).unwrap();
+        let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(
+            view.items[0].login.as_ref().unwrap().password,
+            "synthetic-secret"
+        );
+        assert!(Session::open(&sync, &MasterKey([0; 32])).is_err());
+        for mutate in [
+            (|v: &mut V2Snapshot| v.user_key_id = Some("wrong-id".into())) as fn(&mut V2Snapshot),
+            |v| v.account_keys.security_state.security_version = 1,
+            |v| v.account_keys.security_state.security_state.truncate(12),
+            |v| v.account_keys.signature_key_pair.verifying_key.truncate(12),
+            |v| {
+                v.account_keys
+                    .public_key_encryption_key_pair
+                    .signed_public_key
+                    .truncate(12)
+            },
+            |v| {
+                v.account_keys
+                    .public_key_encryption_key_pair
+                    .public_key
+                    .truncate(12)
+            },
+        ] {
+            let mut bad = sync.clone();
+            mutate(bad.v2.as_mut().unwrap());
+            assert!(session.verify(&bad).is_err());
+        }
+        let mut corrupt = sync;
+        corrupt.v2.as_mut().unwrap().ciphers[0].data.truncate(50);
+        assert!(session.read(&corrupt, "https://vault.bitwarden.com").is_err());
+    }
+}

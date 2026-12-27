@@ -1,0 +1,142 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+export interface EngineEventPayload {
+  event: string;
+  data: unknown;
+}
+
+const api = {
+  invoke: <T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
+    ipcRenderer.invoke('engine:call', method, params),
+
+  onEngineEvent: (listener: (payload: EngineEventPayload) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: EngineEventPayload) =>
+      listener(payload);
+    ipcRenderer.on('engine:event', handler);
+    return () => ipcRenderer.removeListener('engine:event', handler);
+  },
+
+  onSystemThemeChange: (listener: (isDark: boolean) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, isDark: boolean) => listener(isDark);
+    ipcRenderer.on('system:theme-changed', handler);
+    return () => ipcRenderer.removeListener('system:theme-changed', handler);
+  },
+
+  onLanguageChange: (
+    listener: (payload: { pref: 'auto' | 'zh-CN' | 'en'; locale: 'zh-CN' | 'en' }) => void,
+  ): (() => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { pref: 'auto' | 'zh-CN' | 'en'; locale: 'zh-CN' | 'en' },
+    ) => listener(payload);
+    ipcRenderer.on('system:language-changed', handler);
+    return () => ipcRenderer.removeListener('system:language-changed', handler);
+  },
+
+  onOpenQuickAccess: (listener: () => void): (() => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('ui:focus-quick-access', handler);
+    return () => ipcRenderer.removeListener('ui:focus-quick-access', handler);
+  },
+
+  getSystemTheme: (): Promise<boolean> => ipcRenderer.invoke('system:get-theme'),
+  setWindowTheme: (mode: 'system' | 'dark' | 'light'): Promise<boolean> =>
+    ipcRenderer.invoke('system:set-theme', mode),
+
+  getAppPrefs: (): Promise<{
+    autoLaunch: boolean;
+    autoLockMins: number;
+    clipboardClearSecs: number;
+    closeToTray: boolean;
+    lockOnSleep: boolean;
+    hardwareAcceleration: boolean;
+    globalHotkey: string;
+    language: 'auto' | 'zh-CN' | 'en';
+    resolvedLocale: 'zh-CN' | 'en';
+    autoCheckUpdates: boolean;
+    skippedUpdateVersion: string;
+  }> => ipcRenderer.invoke('system:get-prefs'),
+
+  setAppPrefs: (prefs: {
+    autoLaunch?: boolean;
+    autoLockMins?: number;
+    clipboardClearSecs?: number;
+    closeToTray?: boolean;
+    lockOnSleep?: boolean;
+    hardwareAcceleration?: boolean;
+    globalHotkey?: string;
+    language?: 'auto' | 'zh-CN' | 'en';
+    autoCheckUpdates?: boolean;
+    skippedUpdateVersion?: string;
+  }): Promise<{ ok: boolean; error?: string; resolvedLocale?: 'zh-CN' | 'en' }> =>
+    ipcRenderer.invoke('system:set-prefs', prefs),
+
+  relaunchApp: (): Promise<void> => ipcRenderer.invoke('system:relaunch'),
+
+  getCliStatus: (): Promise<{
+    available: boolean;
+    binaryPath: string;
+    installedInPath: boolean;
+    installTarget: string;
+    platform: string;
+  }> => ipcRenderer.invoke('cli:status'),
+  installCli: (): Promise<{
+    ok: boolean;
+    status: {
+      available: boolean;
+      binaryPath: string;
+      installedInPath: boolean;
+      installTarget: string;
+      platform: string;
+    };
+    error?: string;
+  }> => ipcRenderer.invoke('cli:install'),
+  uninstallCli: (): Promise<{
+    ok: boolean;
+    status: {
+      available: boolean;
+      binaryPath: string;
+      installedInPath: boolean;
+      installTarget: string;
+      platform: string;
+    };
+    error?: string;
+  }> => ipcRenderer.invoke('cli:uninstall'),
+
+  getVersionInfo: (): Promise<{
+    appVersion: string;
+    coreVersion: string;
+    protocolSupport: string;
+    platform: string;
+    arch: string;
+  }> => ipcRenderer.invoke('system:version-info'),
+  getUpdateState: (): Promise<unknown> => ipcRenderer.invoke('update:get-state'),
+  checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke('update:check'),
+  downloadAndInstallUpdate: (): Promise<{ ok: boolean; state: unknown; error?: string }> =>
+    ipcRenderer.invoke('update:download-install'),
+  skipUpdateVersion: (version: string): Promise<unknown> => ipcRenderer.invoke('update:skip', version),
+  onUpdateState: (listener: (state: unknown) => void): (() => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, state: unknown) => listener(state);
+    ipcRenderer.on('update:state', handler);
+    return () => ipcRenderer.removeListener('update:state', handler);
+  },
+
+  pickFile: (options?: { title?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:pick-file', options),
+
+  pickSaveFile: (options?: { title?: string; defaultPath?: string }): Promise<string | null> =>
+    ipcRenderer.invoke('dialog:pick-save', options),
+
+  openExternal: (url: string): Promise<void> => ipcRenderer.invoke('system:open-external', url),
+
+  hideQuickAccess: (): Promise<void> => ipcRenderer.invoke('quick-access:hide'),
+  showMainWindow: (selectItemId?: string): Promise<void> =>
+    ipcRenderer.invoke('main-window:show', selectItemId),
+  onSelectItem: (listener: (itemId: string) => void): (() => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, itemId: string) => listener(itemId);
+    ipcRenderer.on('ui:select-item', handler);
+    return () => ipcRenderer.removeListener('ui:select-item', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('asterwarden', api);
