@@ -1,20 +1,20 @@
 {
-  "version": "1.1.0",
-  "coreVersion": "1.1.0",
-  "pubDate": "2026-12-27T00:00:00Z",
+  "version": "1.1.1",
+  "coreVersion": "1.1.1",
+  "pubDate": "2026-12-27T17:53:49.885Z",
   "protocolSupport": [
     "Bitwarden V1",
     "Bitwarden V2"
   ],
-  "releaseUrl": "https://github.com/AsterWardenCom/asterwarden/releases",
+  "releaseUrl": "https://github.com/AsterWardenCom/asterwarden/releases/tag/v1.1.1",
   "notes": {
-    "zh-CN": "• 完整支持 Bitwarden Cloud 与自托管 Vaultwarden 的 V1 / V2 账户协议\n• 桌面端安装包内置 aw CLI，支持自动写入 PATH 与设置页一键管理\n• 支持 10 种内置扩展模板、自定义模板、BIP-39 加密钱包生成与内置 OpenSSH Agent",
-    "en": "• Full support for Bitwarden Cloud and self-hosted Vaultwarden V1 & V2 accounts\n• Desktop installers bundle the aw CLI with automatic PATH registration and Settings management\n• Includes 10 built-in extended templates, custom templates, BIP-39 wallet generation, and OpenSSH Agent"
+    "zh-CN": "Added:\n• Selectable Approval Prompt Chime (Desktop): Added 4 gentle, zero-dependency Web Audio sound presets (Soft Chime, Water Drop, Subtle Tap, Silent) with live Settings preview for SSH Agent signing and Login-with-Device approval dialogs.\n• Automated Release Version Guard & Update Feed Sync: Added monorepo version verification across all Release workflows, automatic CHANGELOG.md release-note extraction in generate-update-manifest.mjs, and automatic site/updates/latest.json sync + GitHub Pages redeployment on stable releases.\n\nFixed:\n• SSH Agent Approval Race After Unlock: Separated lock_epoch from background sync refreshes in VaultService so an in-flight post-unlock background sync no longer invalidates an open SSH signing approval prompt.\n• Linux .deb & macOS CI Releases: Added Debian maintainer metadata for .deb packaging and migrated retired macos-14 runner workflows to macos-15 (with macos-26 selection).",
+    "en": "Added:\n• Selectable Approval Prompt Chime (Desktop): Added 4 gentle, zero-dependency Web Audio sound presets (Soft Chime, Water Drop, Subtle Tap, Silent) with live Settings preview for SSH Agent signing and Login-with-Device approval dialogs.\n• Automated Release Version Guard & Update Feed Sync: Added monorepo version verification across all Release workflows, automatic CHANGELOG.md release-note extraction in generate-update-manifest.mjs, and automatic site/updates/latest.json sync + GitHub Pages redeployment on stable releases.\n\nFixed:\n• SSH Agent Approval Race After Unlock: Separated lock_epoch from background sync refreshes in VaultService so an in-flight post-unlock background sync no longer invalidates an open SSH signing approval prompt.\n• Linux .deb & macOS CI Releases: Added Debian maintainer metadata for .deb packaging and migrated retired macos-14 runner workflows to macos-15 (with macos-26 selection)."
   },
   "assets": {
     "win-x64": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.1.1/Aster%20Warden%20Setup%201.1.1.exe",
+      "sha256": "279047be7b1cfb845eb8ab99544766bfd61c30d71fd8058f4395a12f52423419"
     },
     "mac-arm64": {
       "url": "",
@@ -25,8 +25,8 @@
       "sha256": ""
     },
     "linux-x64": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.1.1/asterwarden-desktop-1.1.1-linux-x86_64.AppImage",
+      "sha256": "2a00a77fb0ca9eb631d05f943a761ac08b8d97874f746e9b66a7ac7b41fd4747"
     }
   }
 }
