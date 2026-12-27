@@ -67,6 +67,7 @@ const baseUrl = (args['base-url'] || '').replace(/\/+$/, '');
 const releaseUrl = (args['release-url'] || 'https://github.com/AsterWardenCom/asterwarden/releases').trim();
 const outManifest = path.resolve(args['out-manifest'] || 'apps/website/public/updates/latest.json');
 const outSums = args['out-sums'] ? path.resolve(args['out-sums']) : null;
+const mergePath = args.merge ? path.resolve(args.merge) : null;
 const changelogPath = args.changelog ? path.resolve(args.changelog) : path.resolve('CHANGELOG.md');
 const autoNotes = extractChangelogSection(changelogPath, rawVersion.split('-')[0]);
 
@@ -85,8 +86,26 @@ const assets = {
   'linux-x64': { url: '', sha256: '' },
 };
 
+// Incremental merge: when updating the SAME version (e.g. standalone macOS build attached later),
+// preserve existing platform URLs/hashes and only overwrite platforms built in this run.
+if (mergePath && fs.existsSync(mergePath)) {
+  try {
+    const prev = JSON.parse(fs.readFileSync(mergePath, 'utf8'));
+    if (prev && prev.version === rawVersion && prev.assets && typeof prev.assets === 'object') {
+      for (const key of Object.keys(assets)) {
+        const entry = prev.assets[key];
+        if (entry && typeof entry.url === 'string' && typeof entry.sha256 === 'string') {
+          assets[key] = { url: entry.url, sha256: entry.sha256 };
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable previous manifest and generate fresh
+  }
+}
+
 for (const file of files.sort()) {
-  if (file === 'SHA256SUMS.txt' || file.endsWith('.blockmap')) continue;
+  if (file === 'SHA256SUMS.txt' || file === 'latest.json' || file.endsWith('.blockmap')) continue;
   const full = path.join(artifactsDir, file);
   const hash = sha256File(full);
   sumLines.push(`${hash}  ${file}`);
@@ -100,9 +119,6 @@ for (const file of files.sort()) {
     assets['mac-arm64'] = { url: assetUrl, sha256: hash };
   } else if (lower.endsWith('.dmg')) {
     assets['mac-x64'] = { url: assetUrl, sha256: hash };
-    if (!assets['mac-arm64'].sha256) {
-      assets['mac-arm64'] = { url: assetUrl, sha256: hash };
-    }
   } else if (lower.endsWith('.appimage')) {
     assets['linux-x64'] = { url: assetUrl, sha256: hash };
   }

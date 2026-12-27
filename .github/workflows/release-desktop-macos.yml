@@ -24,9 +24,15 @@ on:
           - macos-15-intel
           - macos-26
           - macos-latest
+      update_site_manifest:
+        description: 'Merge macOS asset into latest.json & redeploy GitHub Pages (stable releases only)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: release-macos-${{ inputs.version }}
@@ -70,6 +76,20 @@ jobs:
           (cd apps/desktop && npx --yes electron-builder --mac dmg --${MAC_ARCH} --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
 
+      - name: Update merged latest.json for macOS release
+        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        env:
+          TAG: ${{ inputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          node scripts/generate-update-manifest.mjs \
+            --version "${TAG}" \
+            --artifacts-dir release-artifacts \
+            --base-url "${REPO_URL}/releases/download/${TAG}" \
+            --release-url "${REPO_URL}/releases/tag/${TAG}" \
+            --merge apps/website/public/updates/latest.json \
+            --out-manifest release-artifacts/latest.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: asterwarden-macos-${{ env.MAC_ARCH }}-${{ inputs.version }}
@@ -85,3 +105,27 @@ jobs:
           prerelease: ${{ inputs.prerelease == true }}
           generate_release_notes: true
           files: release-artifacts/*
+
+      - name: Sync latest.json to website (stable releases only)
+        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          cp release-artifacts/latest.json apps/website/public/updates/latest.json
+          cp release-artifacts/latest.json site/updates/latest.json
+          git config user.name "AsterWardenCom"
+          git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
+          if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
+            git add apps/website/public/updates/latest.json site/updates/latest.json
+            git commit -m "chore(release): update latest.json (mac-${MAC_ARCH}) for ${TAG}"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+  deploy-pages:
+    name: Redeploy GitHub Pages (latest.json)
+    needs: [build-macos]
+    if: always() && needs.build-macos.result == 'success' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+    uses: ./.github/workflows/pages.yml
+    with:
+      custom_domain: 'www.asterwarden.com'

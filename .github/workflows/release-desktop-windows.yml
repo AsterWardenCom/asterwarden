@@ -15,9 +15,15 @@ on:
         description: 'Mark as pre-release (only when creating a new Release)'
         type: boolean
         default: false
+      update_site_manifest:
+        description: 'Merge win-x64 into latest.json & redeploy GitHub Pages (stable releases only)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: release-windows-${{ inputs.version }}
@@ -68,6 +74,23 @@ jobs:
           Set-Location ../..
           Get-ChildItem apps/desktop/release/*.exe | Copy-Item -Destination release-artifacts/
 
+      - name: Update merged latest.json for Windows release
+        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/generate-update-manifest.mjs `
+            --version "$env:TAG" `
+            --artifacts-dir release-artifacts `
+            --base-url "$env:REPO_URL/releases/download/$env:TAG" `
+            --release-url "$env:REPO_URL/releases/tag/$env:TAG" `
+            --merge apps/website/public/updates/latest.json `
+            --out-manifest release-artifacts/latest.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v4
         with:
           name: asterwarden-windows-${{ inputs.version }}
@@ -83,3 +106,30 @@ jobs:
           prerelease: ${{ inputs.prerelease == true }}
           generate_release_notes: true
           files: release-artifacts/*
+
+      - name: Sync latest.json to website (stable releases only)
+        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item release-artifacts/latest.json apps/website/public/updates/latest.json -Force
+          Copy-Item release-artifacts/latest.json site/updates/latest.json -Force
+          git config user.name "AsterWardenCom"
+          git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
+          git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json
+          if ($LASTEXITCODE -ne 0) {
+            git add apps/website/public/updates/latest.json site/updates/latest.json
+            git commit -m "chore(release): update latest.json (win-x64) for $env:TAG"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          }
+
+  deploy-pages:
+    name: Redeploy GitHub Pages (latest.json)
+    needs: [build-windows]
+    if: always() && needs.build-windows.result == 'success' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+    uses: ./.github/workflows/pages.yml
+    with:
+      custom_domain: 'www.asterwarden.com'

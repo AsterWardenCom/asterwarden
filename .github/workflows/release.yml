@@ -382,6 +382,7 @@ jobs:
             --artifacts-dir dist-release \
             --base-url "${REPO_URL}/releases/download/${TAG}" \
             --release-url "${REPO_URL}/releases/tag/${TAG}" \
+            --merge apps/website/public/updates/latest.json \
             --out-manifest dist-release/latest.json \
             --out-sums dist-release/SHA256SUMS.txt
           cat dist-release/SHA256SUMS.txt
@@ -414,7 +415,7 @@ jobs:
   deploy-pages:
     name: Redeploy GitHub Pages (latest.json)
     needs: [publish-release]
-    if: inputs.prerelease != true && inputs.update_site_manifest != false
+    if: always() && needs.publish-release.result == 'success' && inputs.prerelease != true && inputs.update_site_manifest != false
     uses: ./.github/workflows/pages.yml
     with:
       custom_domain: 'www.asterwarden.com'
