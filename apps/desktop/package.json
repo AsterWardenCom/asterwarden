@@ -63,12 +63,16 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "Aster Warden",
+      "artifactName": "asterwarden-desktop-${version}-win-${arch}-setup.${ext}",
       "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "asterwarden-desktop-${version}-win-${arch}-portable.${ext}"
     },
     "mac": {
       "category": "public.app-category.utilities",
       "icon": "assets/icon-256.png",
-      "artifactName": "Aster Warden-${version}-mac-${arch}.${ext}",
+      "artifactName": "asterwarden-desktop-${version}-mac-${arch}.${ext}",
       "target": [
         "dmg"
       ],

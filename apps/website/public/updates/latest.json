@@ -13,7 +13,7 @@
   },
   "assets": {
     "win-x64": {
-      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.1.1/Aster%20Warden%20Setup%201.1.1.exe",
+      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.1.1/Aster.Warden.Setup.1.1.1.exe",
       "sha256": "279047be7b1cfb845eb8ab99544766bfd61c30d71fd8058f4395a12f52423419"
     },
     "mac-arm64": {

@@ -111,7 +111,11 @@ for (const file of files.sort()) {
   sumLines.push(`${hash}  ${file}`);
 
   const lower = file.toLowerCase();
-  const assetUrl = baseUrl ? `${baseUrl}/${encodeURIComponent(file)}` : '';
+  // GitHub Releases replaces spaces with dots in uploaded asset names.
+  const urlFile = /github\.com\/.+\/releases\/download\//i.test(baseUrl)
+    ? file.replace(/\s+/g, '.')
+    : file;
+  const assetUrl = baseUrl ? `${baseUrl}/${encodeURIComponent(urlFile)}` : '';
 
   if (lower.endsWith('.exe') && lower.includes('setup')) {
     assets['win-x64'] = { url: assetUrl, sha256: hash };
