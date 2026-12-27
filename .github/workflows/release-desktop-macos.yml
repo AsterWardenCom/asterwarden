@@ -26,7 +26,7 @@ concurrency:
 jobs:
   build-macos:
     name: Build macOS Desktop & CLI
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 

@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "private": true,
   "license": "AGPL-3.0-only",
-  "author": "Aster Warden Contributors",
+  "author": "Aster Warden Contributors <support@asterwarden.com>",
   "homepage": "https://www.asterwarden.com",
   "description": "Aster Warden — Open-Source Bitwarden & Vaultwarden Compatible Password Manager",
   "main": "dist-electron/main.cjs",
@@ -84,6 +84,7 @@
     },
     "linux": {
       "category": "Utility",
+      "maintainer": "Aster Warden Contributors <support@asterwarden.com>",
       "executableName": "aster-warden",
       "artifactName": "asterwarden-desktop-${version}-linux-${arch}.${ext}",
       "icon": "assets/icon-256.png",

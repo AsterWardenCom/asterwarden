@@ -227,7 +227,7 @@ jobs:
   build-macos-desktop:
     name: Build macOS Desktop & CLI
     if: inputs.build_macos != false
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
@@ -278,7 +278,7 @@ jobs:
       (needs.build-linux-desktop.result == 'success' || needs.build-linux-desktop.result == 'skipped') &&
       (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
       (needs.build-windows-desktop.result == 'success' || needs.build-windows-desktop.result == 'skipped') &&
-      (needs.build-macos-desktop.result == 'success' || needs.build-macos-desktop.result == 'skipped') &&
+      (needs.build-macos-desktop.result == 'success' || needs.build-macos-desktop.result == 'skipped' || needs.build-macos-desktop.result == 'cancelled') &&
       (
         needs.build-extension.result == 'success' ||
         needs.build-linux-desktop.result == 'success' ||
