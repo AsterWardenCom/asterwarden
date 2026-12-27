@@ -68,6 +68,7 @@
     "mac": {
       "category": "public.app-category.utilities",
       "icon": "assets/icon-256.png",
+      "artifactName": "Aster Warden-${version}-mac-${arch}.${ext}",
       "target": [
         "dmg"
       ],

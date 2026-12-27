@@ -16,11 +16,12 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: 'GitHub-hosted macOS runner image'
+        description: 'GitHub-hosted macOS runner image (arm64 vs Intel x64)'
         type: choice
         default: 'macos-15'
         options:
           - macos-15
+          - macos-15-intel
           - macos-26
           - macos-latest
 
@@ -52,9 +53,12 @@ jobs:
       - name: Build Rust macOS Engine & CLI (release)
         run: |
           TAG="${{ inputs.version }}"
+          RAW_ARCH="$(uname -m)"
+          ARCH=$([ "$RAW_ARCH" = "arm64" ] && echo "arm64" || echo "x64")
+          echo "MAC_ARCH=${ARCH}" >> "$GITHUB_ENV"
           cargo build --release -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
-          tar -czf "release-artifacts/asterwarden-cli-macos-${TAG}.tar.gz" \
+          tar -czf "release-artifacts/asterwarden-cli-macos-${ARCH}-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine
 
       - name: Build & Package macOS Desktop (.dmg)
@@ -63,12 +67,12 @@ jobs:
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm --prefix apps/desktop run build
-          (cd apps/desktop && npx --yes electron-builder --mac dmg --publish never)
+          (cd apps/desktop && npx --yes electron-builder --mac dmg --${MAC_ARCH} --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: asterwarden-macos-${{ inputs.version }}
+          name: asterwarden-macos-${{ env.MAC_ARCH }}-${{ inputs.version }}
           path: release-artifacts/*
           if-no-files-found: error
 

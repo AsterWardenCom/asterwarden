@@ -27,8 +27,12 @@ on:
         description: 'Build Windows Desktop & CLI'
         type: boolean
         default: true
-      build_macos:
-        description: 'Build macOS Desktop & CLI'
+      build_macos_arm64:
+        description: 'Build macOS Apple Silicon (arm64) Desktop & CLI'
+        type: boolean
+        default: true
+      build_macos_intel:
+        description: 'Build macOS Intel (x64) Desktop & CLI'
         type: boolean
         default: true
       update_site_manifest:
@@ -245,10 +249,11 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
-  build-macos-desktop:
-    name: Build macOS Desktop & CLI
+  build-macos-arm64:
+    name: Build macOS Apple Silicon (arm64)
     needs: [verify-version]
-    if: inputs.build_macos != false
+    if: inputs.build_macos_arm64 != false
+    continue-on-error: true
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -263,50 +268,95 @@ jobs:
           cache: 'npm'
           cache-dependency-path: 'apps/desktop/package-lock.json'
 
-      - name: Build Rust macOS Engine & CLI (release)
+      - name: Build Rust macOS arm64 Engine & CLI (release)
         run: |
           TAG="${{ inputs.version }}"
           cargo build --release -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
-          tar -czf "release-artifacts/asterwarden-cli-macos-${TAG}.tar.gz" \
+          tar -czf "release-artifacts/asterwarden-cli-macos-arm64-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine
 
-      - name: Build & Package macOS Desktop (.dmg)
+      - name: Build & Package macOS arm64 Desktop (.dmg)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm --prefix apps/desktop run build
-          (cd apps/desktop && npx --yes electron-builder --mac dmg --publish never)
+          (cd apps/desktop && npx --yes electron-builder --mac dmg --arm64 --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: artifacts-macos
+          name: artifacts-macos-arm64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-macos-intel:
+    name: Build macOS Intel (x64)
+    needs: [verify-version]
+    if: inputs.build_macos_intel != false
+    continue-on-error: true
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'apps/desktop/package-lock.json'
+
+      - name: Build Rust macOS x64 Engine & CLI (release)
+        run: |
+          TAG="${{ inputs.version }}"
+          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/asterwarden-cli-macos-x64-${TAG}.tar.gz" \
+            -C target/release aw asterwarden-engine
+
+      - name: Build & Package macOS x64 Desktop (.dmg)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm --prefix apps/desktop run build
+          (cd apps/desktop && npx --yes electron-builder --mac dmg --x64 --publish never)
+          cp apps/desktop/release/*.dmg release-artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-macos-intel
           path: release-artifacts/*
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
     needs:
+      - verify-version
       - build-extension
       - build-linux-desktop
       - build-android
       - build-windows-desktop
-      - build-macos-desktop
+      - build-macos-arm64
+      - build-macos-intel
     if: >-
       always() &&
+      needs.verify-version.result == 'success' &&
       (needs.build-extension.result == 'success' || needs.build-extension.result == 'skipped') &&
       (needs.build-linux-desktop.result == 'success' || needs.build-linux-desktop.result == 'skipped') &&
       (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
       (needs.build-windows-desktop.result == 'success' || needs.build-windows-desktop.result == 'skipped') &&
-      (needs.build-macos-desktop.result == 'success' || needs.build-macos-desktop.result == 'skipped' || needs.build-macos-desktop.result == 'cancelled') &&
       (
         needs.build-extension.result == 'success' ||
         needs.build-linux-desktop.result == 'success' ||
         needs.build-android.result == 'success' ||
         needs.build-windows-desktop.result == 'success' ||
-        needs.build-macos-desktop.result == 'success'
+        needs.build-macos-arm64.result == 'success' ||
+        needs.build-macos-intel.result == 'success'
       )
     runs-on: ubuntu-latest
     steps:
