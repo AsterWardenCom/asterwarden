@@ -150,6 +150,7 @@ pub struct VaultService {
     pub sends: Vec<VaultSend>,
     id_changes: std::collections::HashMap<String, String>,
     session_epoch: u64,
+    lock_epoch: u64,
     pub sync_in_flight: bool,
     pub realtime_connected: bool,
     pub last_sync_error: Option<String>,
@@ -173,6 +174,7 @@ impl VaultService {
             sends: Vec::new(),
             id_changes: Default::default(),
             session_epoch: 0,
+            lock_epoch: 0,
             sync_in_flight: false,
             realtime_connected: false,
             last_sync_error: None,
@@ -232,6 +234,12 @@ impl VaultService {
 
     pub fn generation(&self) -> u64 {
         self.session_epoch
+    }
+
+    /// Monotonic counter incremented only when the vault actually locks or switches
+    /// unlocked session (not on in-place background sync refreshes of the same unlocked account).
+    pub fn lock_generation(&self) -> u64 {
+        self.lock_epoch
     }
 
     pub fn account(&self) -> Option<&AccountMetadata> {
@@ -351,8 +359,33 @@ impl VaultService {
         Ok(())
     }
 
+    fn clear_unlocked_memory(&mut self) {
+        self.id_changes.clear();
+        self.key_ring = None;
+        #[cfg(feature = "v2-preview")]
+        { self.v2_session = None; }
+        for item in &mut self.items {
+            item.zeroize_secrets();
+        }
+        for item in &mut self.trashed_items {
+            item.zeroize_secrets();
+        }
+        self.items.clear();
+        self.trashed_items.clear();
+        self.folders.clear();
+        self.organizations.clear();
+        self.collections.clear();
+        self.sends.clear();
+        self.last_revision_date = None;
+    }
+
     fn apply_bundle(&mut self, b: DecryptedVaultBundle) {
-        self.lock();
+        let was_unlocked = self.has_unlocked_keys();
+        self.clear_unlocked_memory();
+        self.session_epoch += 1;
+        if !was_unlocked {
+            self.lock_epoch += 1;
+        }
         self.key_ring = Some(b.ring);
         self.items = b.items;
         self.trashed_items = b.trashed_items;
@@ -1270,24 +1303,9 @@ impl VaultService {
     }
 
     pub fn lock(&mut self) {
-        self.id_changes.clear();
         self.session_epoch += 1;
-        self.key_ring = None;
-        #[cfg(feature = "v2-preview")]
-        { self.v2_session = None; }
-        for item in &mut self.items {
-            item.zeroize_secrets();
-        }
-        for item in &mut self.trashed_items {
-            item.zeroize_secrets();
-        }
-        self.items.clear();
-        self.trashed_items.clear();
-        self.folders.clear();
-        self.organizations.clear();
-        self.collections.clear();
-        self.sends.clear();
-        self.last_revision_date = None;
+        self.lock_epoch += 1;
+        self.clear_unlocked_memory();
     }
 
     // Invalidate offline unlock without deleting encrypted edits awaiting upload.

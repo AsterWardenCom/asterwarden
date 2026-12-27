@@ -293,7 +293,8 @@ async fn handle_sign_request(
             if let Ok(blob) = priv_key.public_key().to_bytes() {
                 if blob.as_slice() == requested_blob {
                     matched = Some((
-                        svc.generation(),
+                        svc.lock_generation(),
+                        svc.active_account_id().map(str::to_string),
                         item.name.clone(),
                         priv_key.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
                         priv_key.algorithm().to_string(),
@@ -306,7 +307,7 @@ async fn handle_sign_request(
         matched
     };
 
-    let (generation, key_name, fingerprint, algorithm, priv_key) = found?;
+    let (lock_gen, account_id, key_name, fingerprint, algorithm, priv_key) = found?;
 
     // Prompt Desktop UI for explicit user approval before signing!
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -331,8 +332,33 @@ async fn handle_sign_request(
         .unwrap_or(false);
     approvals.lock().await.remove(&request_id);
 
-    if !approved || vault.lock().await.generation() != generation {
+    if !approved {
         return None;
+    }
+
+    // Re-verify the vault stayed unlocked on the same account (without locking) and the key still exists.
+    // Background syncs of the same unlocked session do not bump `lock_generation()`.
+    {
+        let svc = vault.lock().await;
+        if svc.status() != VaultStatus::Unlocked
+            || svc.lock_generation() != lock_gen
+            || svc.active_account_id() != account_id.as_deref()
+        {
+            return None;
+        }
+        let key_still_active = svc.items.iter().any(|item| {
+            if item.cipher_type != CipherType::SshKey || item.archived_date.is_some() {
+                return false;
+            }
+            let Some(ssh) = &item.ssh_key else { return false };
+            PrivateKey::from_openssh(ssh.private_key.trim())
+                .ok()
+                .and_then(|pk| pk.public_key().to_bytes().ok())
+                .is_some_and(|blob| blob.as_slice() == requested_blob)
+        });
+        if !key_still_active {
+            return None;
+        }
     }
 
     // Perform cryptographic SSH signature in memory
