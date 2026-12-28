@@ -306,4 +306,42 @@ mod tests {
         let seed = item.fields.iter().find(|f| f.name == "Seed Phrase").unwrap();
         assert_eq!(seed.field_type, 1);
     }
+
+    #[test]
+    fn resolves_code_signing_template_and_expiry_date() {
+        let item = VaultItem {
+            id: "cs-1".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::SecureNote,
+            name: "Android Release Keystore".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: true,
+            login: None,
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![
+                mk_field("aw:template", "code_signing".into(), false),
+                mk_field("Platform", "Android Keystore".into(), false),
+                mk_field("App / Team ID", "com.asterwarden.app".into(), false),
+                mk_field("Key Alias / ID", "aster-release".into(), false),
+                mk_field("Store / Cert Password", "store-secret".into(), true),
+                mk_field("Key Password", "key-secret".into(), true),
+                mk_field("Expires At", "2029-12-31".into(), false),
+            ],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+        assert_eq!(resolve_template_id(&item), Some("code_signing"));
+        assert_eq!(extract_expiry_date(&item), Some((2029, 12, 31)));
+        assert_eq!(get_field(&item, &["Key Alias / ID"]), Some("aster-release"));
+    }
 }

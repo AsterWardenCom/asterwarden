@@ -20,6 +20,7 @@ export type TemplateIconId =
   | 'key'
   | 'server'
   | 'file-code'
+  | 'file-key'
   | 'shield-check'
   | 'wifi'
   | 'badge-check'
@@ -92,7 +93,6 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     nameEn: 'Crypto Wallet',
     icon: 'wallet',
     accent: '#f59e0b',
-    defaultReprompt: true,
     fields: [
       {
         name: 'Network',
@@ -212,6 +212,88 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     ],
   },
   {
+    id: 'code_signing',
+    nameZh: '代码签名证书',
+    nameEn: 'Code Signing',
+    icon: 'file-key',
+    accent: '#f97316',
+    fields: [
+      {
+        name: 'Platform',
+        labelZh: '平台 / 类型',
+        labelEn: 'Platform / Type',
+        fieldType: 0,
+        options: [
+          'Android Keystore',
+          'Apple (iOS / macOS)',
+          'Windows Authenticode',
+          'GPG / PGP',
+          'TLS / mTLS',
+        ],
+        placeholderZh: 'Android Keystore / Apple (iOS / macOS)',
+        placeholderEn: 'Android Keystore / Apple (iOS / macOS)',
+      },
+      {
+        name: 'App / Team ID',
+        labelZh: '包名 / Bundle / Team ID',
+        labelEn: 'Package / Bundle / Team ID',
+        fieldType: 0,
+        placeholderZh: 'com.example.app / Apple Team ID',
+        placeholderEn: 'com.example.app / Apple Team ID',
+      },
+      {
+        name: 'Key Alias / ID',
+        labelZh: '密钥别名 / Key ID / Issuer ID',
+        labelEn: 'Key Alias / Key ID / Issuer ID',
+        fieldType: 0,
+        placeholderZh: 'release-key 或 App Store Connect Key ID',
+        placeholderEn: 'release-key or App Store Connect Key ID',
+      },
+      {
+        name: 'Store / Cert Password',
+        labelZh: '证书 / Keystore 密码',
+        labelEn: 'Store / Certificate Password',
+        fieldType: 1,
+        placeholderZh: '.jks / .p12 / .pfx 保护密码',
+        placeholderEn: '.jks / .p12 / .pfx password',
+      },
+      {
+        name: 'Key Password',
+        labelZh: '密钥密码 / Passphrase',
+        labelEn: 'Key Password / Passphrase',
+        fieldType: 1,
+        placeholderZh: '私钥口令（如与证书密码不同）',
+        placeholderEn: 'Private key password (if separate)',
+      },
+      {
+        name: 'SHA-256 Fingerprint',
+        labelZh: 'SHA-256 指纹',
+        labelEn: 'SHA-256 Fingerprint',
+        fieldType: 0,
+        placeholderZh: 'AA:BB:CC:...（用于应用商店核验）',
+        placeholderEn: 'AA:BB:CC:... (for store verification)',
+      },
+      {
+        name: 'Private Key / PEM',
+        labelZh: '私钥 / .p8 / Base64（可选）',
+        labelEn: 'Private Key / .p8 / Base64 (Optional)',
+        fieldType: 1,
+        multiline: true,
+        placeholderZh: '-----BEGIN PRIVATE KEY----- 或 CI Base64（也可直接存为附件）',
+        placeholderEn: '-----BEGIN PRIVATE KEY----- or Base64 (or attach .jks/.p12)',
+      },
+      {
+        name: 'Expires At',
+        labelZh: '证书到期日',
+        labelEn: 'Expires At',
+        fieldType: 0,
+        kind: 'date',
+        placeholderZh: 'YYYY-MM-DD',
+        placeholderEn: 'YYYY-MM-DD',
+      },
+    ],
+  },
+  {
     id: 'env_vars',
     nameZh: '环境变量 (.env)',
     nameEn: 'Environment (.env)',
@@ -229,7 +311,6 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     nameEn: '2FA Recovery Codes',
     icon: 'shield-check',
     accent: '#10b981',
-    defaultReprompt: true,
     fields: [
       { name: 'Service', labelZh: '所属服务', labelEn: 'Service', fieldType: 0, placeholderZh: 'GitHub / Cloudflare / Google', placeholderEn: 'GitHub / Cloudflare / Google' },
       { name: 'Account', labelZh: '关联账号', labelEn: 'Account', fieldType: 0, placeholderZh: 'you@example.com', placeholderEn: 'you@example.com' },
@@ -272,7 +353,6 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     nameEn: 'Bank Account',
     icon: 'landmark',
     accent: '#14b8a6',
-    defaultReprompt: true,
     fields: [
       { name: 'Bank Name', labelZh: '银行名称', labelEn: 'Bank Name', fieldType: 0, placeholderZh: '招商银行 / Chase', placeholderEn: 'Chase / HSBC' },
       { name: 'Account Holder', labelZh: '户名', labelEn: 'Account Holder', fieldType: 0, placeholderZh: '姓名', placeholderEn: 'Full name' },
@@ -288,7 +368,6 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     nameEn: 'ID Document',
     icon: 'id-card',
     accent: '#ec4899',
-    defaultReprompt: true,
     fields: [
       { name: 'Document Type', labelZh: '证件类型', labelEn: 'Document Type', fieldType: 0, options: ['Passport', 'National ID', 'Driver License', 'Residence Permit', 'Other'], placeholderZh: 'Passport / 身份证', placeholderEn: 'Passport / Driver License' },
       { name: 'Full Name', labelZh: '姓名', labelEn: 'Full Name', fieldType: 0, placeholderZh: '证件姓名', placeholderEn: 'Full legal name' },
@@ -651,6 +730,15 @@ export function getTemplateSubtitle(
       );
     case 'wifi':
       return getTemplateFieldValue(fields, 'SSID') || getTemplateName(spec, resolved);
+    case 'code_signing':
+      return (
+        [
+          getTemplateFieldValue(fields, 'Platform'),
+          getTemplateFieldValue(fields, 'App / Team ID', 'Key Alias / ID'),
+        ]
+          .filter(Boolean)
+          .join(' · ') || getTemplateName(spec, resolved)
+      );
     case 'env_vars':
       return (
         [

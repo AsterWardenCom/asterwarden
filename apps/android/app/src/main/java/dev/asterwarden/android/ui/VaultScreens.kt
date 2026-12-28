@@ -3187,7 +3187,7 @@ fun ItemEditorScreen(
     }
     var showOwnerMenu by remember { mutableStateOf(false) }
     var favorite by remember(editKey) { mutableStateOf(initial?.favorite ?: false) }
-    val reprompt = initial?.reprompt ?: false
+    var reprompt by remember(editKey) { mutableStateOf(initial?.reprompt ?: false) }
     var notes by remember(editKey) { mutableStateOf(initial?.notes ?: "") }
     var showFolderPicker by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
@@ -3916,6 +3916,43 @@ fun ItemEditorScreen(
                                 )
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { reprompt = !reprompt }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = if (reprompt) AsterBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                i18n.l("主密码二次确认", "Master Password Reprompt"),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                i18n.l("查看或复制敏感信息时要求再次输入主密码", "Require master password again to view or copy secrets"),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 14.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = reprompt,
+                            onCheckedChange = { reprompt = it },
+                        )
                     }
                 }
             }

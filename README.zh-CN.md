@@ -55,7 +55,7 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 | **原生 CLI** (`crates/cli` → `aw`) | 纯 Rust 单二进制 | 19 条子命令（`status` / `login` / `sync` / `list` / `get` / `run` / `wallet` / `totp` / `gen` / `send` / `export` 等），支持 V1/V2 双向读写；自动通过 256-bit 鉴权本地 IPC 复用桌面端解锁态，或无桌面独立运行；`aw run --env-file .env -- <cmd>` 将 `aw://<item>/<field>` 仅在子进程内存中注入（零落盘） |
 
 ### 扩展模板、加密钱包与数据迁移
-- **10 种内置扩展模板 + 自定义模板**：加密钱包、API 密钥、数据库连接（自动拼装连接字符串）、服务器主机（快捷 SSH 命令）、环境变量（`.env`）、2FA 恢复码、Wi-Fi 路由器、软件许可证、银行账户、重要证件，并支持跨端同步自定义模板。
+- **11 种内置扩展模板 + 自定义模板**：加密钱包、API 密钥、数据库连接（自动拼装连接字符串）、服务器主机（快捷 SSH 命令）、代码签名证书（Android Keystore / Apple iOS & macOS / Windows Authenticode / GPG / TLS）、环境变量（`.env`）、2FA 恢复码、Wi-Fi 路由器、软件许可证、银行账户、重要证件，并支持跨端同步自定义模板。
 - **离线 BIP-39 加密货币钱包生成**：本地离线生成 12/24 词助记词并派生 **EVM**（Ethereum/L2）、**Solana** 与 **Bitcoin**（Native SegWit Bech32）地址，默认隐藏私钥与助记词。
 - **全能生成器**：高熵随机密码、EFF 易记短语、PIN 码、用户名，以及参数可视化的 **Argon2id PHC** 服务端哈希生成器。
 - **8 国语言本地化**：桌面端、浏览器扩展、Android 与官网全面支持 English、Español、Français、Deutsch、简体中文、繁體中文、한국어、日本語，默认跟随系统并自动回退英文。

@@ -7,6 +7,7 @@ import {
   Dices,
   Eye,
   EyeOff,
+  Lock,
   Plus,
   Save,
   Star,
@@ -203,7 +204,7 @@ export function ItemEditorView({
   });
   const orgCollections = collections.filter((c) => c.organizationId === organizationId);
   const [favorite, setFavorite] = useState(initialItem?.favorite || false);
-  const reprompt = (initialItem?.reprompt ?? 0) > 0;
+  const [reprompt, setReprompt] = useState((initialItem?.reprompt ?? 0) > 0);
   const [notes, setNotes] = useState(initialItem?.notes || '');
 
   // Login fields (with per-URI match detection!)
@@ -596,6 +597,26 @@ export function ItemEditorView({
             ]}
           />
         </div>
+
+        <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+          <div className="flex items-start gap-2 min-w-0">
+            <Lock className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${reprompt ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`} />
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                {L('主密码二次确认', 'Master Password Reprompt')}
+              </div>
+              <div className="text-[10.5px] text-slate-400 leading-snug">
+                {L('查看或复制敏感信息时要求再次输入主密码', 'Require master password again to view or copy secrets')}
+              </div>
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={reprompt}
+            onChange={(e) => setReprompt(e.target.checked)}
+            className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+          />
+        </label>
 
         {/* 3. THIRD BLOCK: Type-specific inputs (Crypto Wallet Generator + Template Fields) */}
         {activeTemplate?.id === 'crypto_wallet' && (

@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileCode,
+  FileKey2,
   FileText,
   IdCard,
   KeyRound,
@@ -69,6 +70,8 @@ export const TemplateIcon: React.FC<{
       return <Server className={className} style={style} />;
     case 'file-code':
       return <FileCode className={className} style={style} />;
+    case 'file-key':
+      return <FileKey2 className={className} style={style} />;
     case 'shield-check':
       return <ShieldCheck className={className} style={style} />;
     case 'wifi':
@@ -643,6 +646,7 @@ const ICON_CHOICES: TemplateIconId[] = [
   'key',
   'server',
   'file-code',
+  'file-key',
   'shield-check',
   'wifi',
   'badge-check',

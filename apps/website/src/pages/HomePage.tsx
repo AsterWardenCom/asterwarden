@@ -251,7 +251,7 @@ export const HomePage: React.FC = () => {
                         />
                       </div>
                       <figcaption className="mt-3 text-center text-xs font-medium text-slate-300">
-                        {L('10 种内置扩展模板 · 含加密钱包与 .env', '10 Smart Templates · Wallets, API, DB & .env')}
+                        {L('11 种内置扩展模板 · 含加密钱包、签名证书与 .env', '11 Smart Templates · Wallets, Code Signing, DB & .env')}
                       </figcaption>
                     </figure>
 
@@ -383,8 +383,8 @@ export const HomePage: React.FC = () => {
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-400 sm:text-base">
               {L(
-                '点击下方任意模板，直接对比 Aster Warden 的结构化展示视图与底层标准 Bitwarden Cipher DTO。支持 10 种内置模板（含本地 BIP-39 加密钱包生成）以及跨端同步的自定义模板。',
-                'Click any template below to inspect both its Aster Warden structured view and the underlying standard Bitwarden Cipher DTO. Includes 10 built-in templates plus synced Custom Templates.'
+                '点击下方任意模板，直接对比 Aster Warden 的结构化展示视图与底层标准 Bitwarden Cipher DTO。支持 11 种内置模板（含本地 BIP-39 加密钱包生成与代码签名证书）以及跨端同步的自定义模板。',
+                'Click any template below to inspect both its Aster Warden structured view and the underlying standard Bitwarden Cipher DTO. Includes 11 built-in templates (with BIP-39 Wallets & Code Signing) plus synced Custom Templates.'
               )}
             </p>
           </div>

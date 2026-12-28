@@ -2,6 +2,15 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.5] - 2026-12-29
+
+### Added
+- **Built-in Code Signing Template (`code_signing`)**: Added an 11th Bitwarden-compatible smart template across Desktop, Browser Extension, Android, Rust Core, and Website to store Android Keystore, Apple (iOS/macOS), Windows Authenticode, GPG/PGP, and TLS/mTLS signing credentials (Platform, App/Team ID, Key Alias/ID, Store & Key Passwords, SHA-256 Fingerprint, PEM/Base64 key, and Expiry Date with automatic Watchtower expiry tracking) in all 8 languages.
+- **Universal Master Password Reprompt Toggle**: Added a Master Password Reprompt toggle (default unchecked for new items) to the item editor across Desktop, Browser Extension, and Android for all native item types and templates, with full 8-language localization.
+
+### Changed
+- **Android Application ID (`com.asterwarden.app`)**: Standardized Android's `applicationId` to `com.asterwarden.app` to align with `asterwarden.com` and signed release APK distribution.
+
 ## [1.3.4] - 2026-12-29
 
 ### Fixed

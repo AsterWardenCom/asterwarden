@@ -8954,5 +8954,117 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Candidato sin verificar",
     "fr": "Candidat non vérifié",
     "de": "Ungeprüfter Kandidat"
+  },
+  "Code Signing": {
+    "zh-TW": "程式碼簽章憑證",
+    "ja": "コード署名証明書",
+    "ko": "코드 서명 인증서",
+    "es": "Firma de código",
+    "fr": "Signature de code",
+    "de": "Code-Signierung"
+  },
+  "Platform / Type": {
+    "zh-TW": "平台 / 類型",
+    "ja": "プラットフォーム / 種類",
+    "ko": "플랫폼 / 유형",
+    "es": "Plataforma / Tipo",
+    "fr": "Plateforme / Type",
+    "de": "Plattform / Typ"
+  },
+  "Package / Bundle / Team ID": {
+    "zh-TW": "套件名稱 / Bundle / Team ID",
+    "ja": "パッケージ / Bundle / Team ID",
+    "ko": "패키지 / Bundle / Team ID",
+    "es": "Paquete / Bundle / Team ID",
+    "fr": "Paquet / Bundle / Team ID",
+    "de": "Paket / Bundle / Team ID"
+  },
+  "Key Alias / Key ID / Issuer ID": {
+    "zh-TW": "金鑰別名 / Key ID / Issuer ID",
+    "ja": "キー別名 / Key ID / Issuer ID",
+    "ko": "키 별칭 / Key ID / Issuer ID",
+    "es": "Alias de clave / Key ID / Issuer ID",
+    "fr": "Alias de clé / Key ID / Issuer ID",
+    "de": "Schlüssel-Alias / Key ID / Issuer ID"
+  },
+  "Store / Certificate Password": {
+    "zh-TW": "憑證 / Keystore 密碼",
+    "ja": "証明書 / Keystore パスワード",
+    "ko": "인증서 / Keystore 비밀번호",
+    "es": "Contraseña del almacén / certificado",
+    "fr": "Mot de passe du certificat / Keystore",
+    "de": "Zertifikats- / Keystore-Passwort"
+  },
+  "Key Password / Passphrase": {
+    "zh-TW": "金鑰密碼 / 密碼片語",
+    "ja": "キーパスワード / パスフレーズ",
+    "ko": "키 비밀번호 / 암호 구문",
+    "es": "Contraseña de clave / frase de paso",
+    "fr": "Mot de passe de clé / phrase secrète",
+    "de": "Schlüsselpasswort / Passphrase"
+  },
+  "SHA-256 Fingerprint": {
+    "zh-TW": "SHA-256 指紋",
+    "ja": "SHA-256 フィンガープリント",
+    "ko": "SHA-256 지문",
+    "es": "Huella digital SHA-256",
+    "fr": "Empreinte SHA-256",
+    "de": "SHA-256-Fingerabdruck"
+  },
+  "Private Key / .p8 / Base64 (Optional)": {
+    "zh-TW": "私鑰 / .p8 / Base64（選填）",
+    "ja": "秘密鍵 / .p8 / Base64（任意）",
+    "ko": "개인 키 / .p8 / Base64 (선택)",
+    "es": "Clave privada / .p8 / Base64 (Opcional)",
+    "fr": "Clé privée / .p8 / Base64 (Facultatif)",
+    "de": "Privater Schlüssel / .p8 / Base64 (Optional)"
+  },
+  "release-key or App Store Connect Key ID": {
+    "zh-TW": "release-key 或 App Store Connect Key ID",
+    "ja": "release-key または App Store Connect Key ID",
+    "ko": "release-key 또는 App Store Connect Key ID",
+    "es": "release-key o Key ID de App Store Connect",
+    "fr": "release-key ou Key ID App Store Connect",
+    "de": "release-key oder App Store Connect Key ID"
+  },
+  ".jks / .p12 / .pfx password": {
+    "zh-TW": ".jks / .p12 / .pfx 保護密碼",
+    "ja": ".jks / .p12 / .pfx のパスワード",
+    "ko": ".jks / .p12 / .pfx 비밀번호",
+    "es": "Contraseña de .jks / .p12 / .pfx",
+    "fr": "Mot de passe .jks / .p12 / .pfx",
+    "de": ".jks / .p12 / .pfx-Passwort"
+  },
+  "Private key password (if separate)": {
+    "zh-TW": "私鑰密碼（若與憑證密碼不同）",
+    "ja": "秘密鍵パスワード（別設定の場合）",
+    "ko": "개인 키 비밀번호 (별도인 경우)",
+    "es": "Contraseña de clave privada (si es distinta)",
+    "fr": "Mot de passe de la clé privée (si différent)",
+    "de": "Passwort des privaten Schlüssels (falls abweichend)"
+  },
+  "AA:BB:CC:... (for store verification)": {
+    "zh-TW": "AA:BB:CC:...（供應用程式商店核驗）",
+    "ja": "AA:BB:CC:...（ストア検証用）",
+    "ko": "AA:BB:CC:... (스토어 검증용)",
+    "es": "AA:BB:CC:... (para verificación de tienda)",
+    "fr": "AA:BB:CC:... (pour vérification en boutique)",
+    "de": "AA:BB:CC:... (zur Store-Verifizierung)"
+  },
+  "-----BEGIN PRIVATE KEY----- or Base64 (or attach .jks/.p12)": {
+    "zh-TW": "-----BEGIN PRIVATE KEY----- 或 Base64（亦可直接附加 .jks/.p12）",
+    "ja": "-----BEGIN PRIVATE KEY----- または Base64（.jks/.p12 の添付も可）",
+    "ko": "-----BEGIN PRIVATE KEY----- 또는 Base64 (.jks/.p12 첨부 가능)",
+    "es": "-----BEGIN PRIVATE KEY----- o Base64 (o adjunta .jks/.p12)",
+    "fr": "-----BEGIN PRIVATE KEY----- ou Base64 (ou joindre .jks/.p12)",
+    "de": "-----BEGIN PRIVATE KEY----- oder Base64 (oder .jks/.p12 anhängen)"
+  },
+  "Require master password again to view or copy secrets": {
+    "zh-TW": "檢視或複製敏感資訊時要求再次輸入主密碼",
+    "ja": "機密情報の表示・コピー時にマスターパスワードの再入力を求める",
+    "ko": "민감한 정보를 보거나 복사할 때 마스터 비밀번호를 다시 입력하도록 요구",
+    "es": "Solicitar de nuevo la contraseña maestra para ver o copiar secretos",
+    "fr": "Demander à nouveau le mot de passe principal pour voir ou copier les secrets",
+    "de": "Master-Passwort erneut abfragen, bevor Geheimnisse angezeigt oder kopiert werden"
   }
 };

@@ -130,7 +130,7 @@ ssh -T git@github.com`}
               <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-slate-300">
                 <li>{L('进入「设置 → 自动填充」一键设为系统默认密码管理器，在 App 与浏览器中直接填充账号和 Passkey。', 'Enable Aster under Settings → Autofill to fill passwords and Passkeys across all apps and browsers.')}</li>
                 <li>{L('登录自动适配 V1 / V2 账户加密协议，前台 SignalR 推送 + 轻量版本号检测及时同步组织与条目。', 'Auto-detects V1/V2 encryption with foreground SignalR push + revision sync for instant updates.')}</li>
-                <li>{L('完整支持 10 大模板、自定义模板、Argon2id 生成器、文本/文件 Send 及 CXP / .1pux 导出。', 'Full support for 10 Smart Templates, Custom Templates, Argon2id generator, Send, and CXP/.1pux export.')}</li>
+                <li>{L('完整支持 11 大模板（含代码签名证书）、自定义模板、Argon2id 生成器、文本/文件 Send 及 CXP / .1pux 导出。', 'Full support for 11 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.')}</li>
               </ul>
             </div>
           </div>

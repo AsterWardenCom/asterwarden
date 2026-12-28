@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   KeyRound,
+  Lock,
   Plus,
   RefreshCw,
   Save,
@@ -146,7 +147,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   });
   const orgCollections = collections.filter((c) => c.organizationId === organizationId);
   const [favorite, setFavorite] = useState(initialItem?.favorite ?? false);
-  const reprompt = initialItem?.reprompt ?? false;
+  const [reprompt, setReprompt] = useState(initialItem?.reprompt ?? false);
   const linkedFields = cipherType === 'Login'
     ? [L('用户名', 'Username'), L('密码', 'Password')]
     : cipherType === 'Card'
@@ -685,6 +686,26 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 </button>
               </div>
             </div>
+
+            <label className="flex items-center justify-between gap-3 pt-3 border-t border-slate-200/70 dark:border-slate-800 cursor-pointer">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Lock className={`w-4 h-4 mt-0.5 shrink-0 ${reprompt ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`} />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {L('主密码二次确认', 'Master Password Reprompt')}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {L('查看或复制敏感信息时要求再次输入主密码', 'Require master password again to view or copy secrets')}
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={reprompt}
+                onChange={(e) => setReprompt(e.target.checked)}
+                className="w-4 h-4 rounded accent-blue-600 shrink-0 cursor-pointer"
+              />
+            </label>
           </div>
 
           {/* 3. THIRD BLOCK: Type-specific inputs (Crypto Wallet Generator + Template Fields) */}

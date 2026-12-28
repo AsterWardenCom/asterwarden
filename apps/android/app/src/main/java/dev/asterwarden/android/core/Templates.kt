@@ -44,6 +44,7 @@ fun templateIconVector(iconId: String): ImageVector = when (iconId) {
     "key" -> Icons.Default.VpnKey
     "server" -> Icons.Default.Dns
     "file-code" -> Icons.Default.Code
+    "file-key" -> Icons.Default.Key
     "shield-check" -> Icons.Default.VerifiedUser
     "wifi" -> Icons.Default.Wifi
     "badge-check" -> Icons.Default.WorkspacePremium
@@ -98,7 +99,6 @@ object VaultTemplates {
             nameEn = "Crypto Wallet",
             icon = "wallet",
             accentHex = 0xFFF59E0B,
-            defaultReprompt = true,
             fields = listOf(
                 TemplateFieldBlueprint("Network", "区块链网络", "Network", 0),
                 TemplateFieldBlueprint("Address", "钱包地址 / 公钥", "Wallet Address", 0),
@@ -158,6 +158,23 @@ object VaultTemplates {
             ),
         ),
         VaultTemplateBlueprint(
+            id = "code_signing",
+            nameZh = "代码签名证书",
+            nameEn = "Code Signing",
+            icon = "file-key",
+            accentHex = 0xFFF97316,
+            fields = listOf(
+                TemplateFieldBlueprint("Platform", "平台 / 类型", "Platform / Type", 0),
+                TemplateFieldBlueprint("App / Team ID", "包名 / Bundle / Team ID", "Package / Bundle / Team ID", 0),
+                TemplateFieldBlueprint("Key Alias / ID", "密钥别名 / Key ID / Issuer ID", "Key Alias / Key ID / Issuer ID", 0),
+                TemplateFieldBlueprint("Store / Cert Password", "证书 / Keystore 密码", "Store / Certificate Password", 1),
+                TemplateFieldBlueprint("Key Password", "密钥密码 / Passphrase", "Key Password / Passphrase", 1),
+                TemplateFieldBlueprint("SHA-256 Fingerprint", "SHA-256 指纹", "SHA-256 Fingerprint", 0),
+                TemplateFieldBlueprint("Private Key / PEM", "私钥 / .p8 / Base64（可选）", "Private Key / .p8 / Base64 (Optional)", 1, multiline = true),
+                TemplateFieldBlueprint("Expires At", "证书到期日", "Expires At", 0),
+            ),
+        ),
+        VaultTemplateBlueprint(
             id = "env_vars",
             nameZh = "环境变量 (.env)",
             nameEn = "Environment (.env)",
@@ -175,7 +192,6 @@ object VaultTemplates {
             nameEn = "2FA Recovery Codes",
             icon = "shield-check",
             accentHex = 0xFF10B981,
-            defaultReprompt = true,
             fields = listOf(
                 TemplateFieldBlueprint("Service", "所属服务", "Service", 0),
                 TemplateFieldBlueprint("Account", "关联账号", "Account", 0),
@@ -217,7 +233,6 @@ object VaultTemplates {
             nameEn = "Bank Account",
             icon = "landmark",
             accentHex = 0xFF14B8A6,
-            defaultReprompt = true,
             fields = listOf(
                 TemplateFieldBlueprint("Bank Name", "银行名称", "Bank Name", 0),
                 TemplateFieldBlueprint("Account Holder", "户名", "Account Holder", 0),
@@ -232,7 +247,6 @@ object VaultTemplates {
             nameEn = "ID Document",
             icon = "id-card",
             accentHex = 0xFFEC4899,
-            defaultReprompt = true,
             fields = listOf(
                 TemplateFieldBlueprint("Document Type", "证件类型", "Document Type", 0),
                 TemplateFieldBlueprint("Full Name", "姓名", "Full Name", 0),

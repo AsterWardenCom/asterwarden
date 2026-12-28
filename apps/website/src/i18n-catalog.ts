@@ -1594,5 +1594,93 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "es": "⛔ Bloqueado · Acceso denegado",
     "fr": "⛔ Verrouillé · Accès refusé",
     "de": "⛔ Gesperrt · Zugriff verweigert"
+  },
+  "Code Signing": {
+    "zh-TW": "程式碼簽章憑證",
+    "ja": "コード署名証明書",
+    "ko": "코드 서명 인증서",
+    "es": "Firma de código",
+    "fr": "Signature de code",
+    "de": "Code-Signierung"
+  },
+  "App Release Signing Certificate": {
+    "zh-TW": "Android / iOS 發布簽章憑證",
+    "ja": "Android / iOS リリース署名証明書",
+    "ko": "Android / iOS 배포 서명 인증서",
+    "es": "Certificado de firma de lanzamiento",
+    "fr": "Certificat de signature de publication",
+    "de": "App-Release-Signaturzertifikat"
+  },
+  "Store Android Keystore, Apple .p12/.p8, Windows .pfx & expiry tracking; inject into CI via aw run": {
+    "zh-TW": "統一收納 Android Keystore、Apple .p12/.p8、Windows .pfx 與到期提醒，支援 aw run 注入 CI",
+    "ja": "Android Keystore、Apple .p12/.p8、Windows .pfx と有効期限を管理し、aw run で CI へ注入",
+    "ko": "Android Keystore, Apple .p12/.p8, Windows .pfx 및 만료 추적과 aw run CI 주입 지원",
+    "es": "Almacena Android Keystore, Apple .p12/.p8, Windows .pfx y vencimientos; inyecta en CI con aw run",
+    "fr": "Stockez Android Keystore, Apple .p12/.p8, Windows .pfx et échéances ; injectez en CI via aw run",
+    "de": "Verwalte Android Keystore, Apple .p12/.p8, Windows .pfx & Ablaufdaten; CI-Injektion per aw run"
+  },
+  "Platform / Type": {
+    "zh-TW": "平台 / 類型",
+    "ja": "プラットフォーム / 種類",
+    "ko": "플랫폼 / 유형",
+    "es": "Plataforma / Tipo",
+    "fr": "Plateforme / Type",
+    "de": "Plattform / Typ"
+  },
+  "Package / Bundle / Team ID": {
+    "zh-TW": "套件名稱 / Bundle / Team ID",
+    "ja": "パッケージ / Bundle / Team ID",
+    "ko": "패키지 / Bundle / Team ID",
+    "es": "Paquete / Bundle / Team ID",
+    "fr": "Paquet / Bundle / Team ID",
+    "de": "Paket / Bundle / Team ID"
+  },
+  "Key Alias / Key ID": {
+    "zh-TW": "金鑰別名 / Key ID",
+    "ja": "キー別名 / Key ID",
+    "ko": "키 별칭 / Key ID",
+    "es": "Alias de clave / Key ID",
+    "fr": "Alias de clé / Key ID",
+    "de": "Schlüssel-Alias / Key ID"
+  },
+  "Store / Certificate Password": {
+    "zh-TW": "憑證 / Keystore 密碼",
+    "ja": "証明書 / Keystore パスワード",
+    "ko": "인증서 / Keystore 비밀번호",
+    "es": "Contraseña del almacén / certificado",
+    "fr": "Mot de passe du certificat / Keystore",
+    "de": "Zertifikats- / Keystore-Passwort"
+  },
+  "SHA-256 Fingerprint": {
+    "zh-TW": "SHA-256 指紋",
+    "ja": "SHA-256 フィンガープリント",
+    "ko": "SHA-256 지문",
+    "es": "Huella digital SHA-256",
+    "fr": "Empreinte SHA-256",
+    "de": "SHA-256-Fingerabdruck"
+  },
+  "11 Smart Templates · Wallets, Code Signing, DB & .env": {
+    "zh-TW": "11 種內建擴充範本 · 含加密錢包、簽章憑證與 .env",
+    "ja": "11種類のスマートテンプレート · ウォレット・コード署名・DB・.env",
+    "ko": "11가지 스마트 템플릿 · 지갑, 코드 서명, DB 및 .env",
+    "es": "11 plantillas inteligentes · Billeteras, firma de código, BD y .env",
+    "fr": "11 modèles intelligents · Portefeuilles, signature de code, BDD et .env",
+    "de": "11 smarte Vorlagen · Wallets, Code-Signierung, DB & .env"
+  },
+  "Click any template below to inspect both its Aster Warden structured view and the underlying standard Bitwarden Cipher DTO. Includes 11 built-in templates (with BIP-39 Wallets & Code Signing) plus synced Custom Templates.": {
+    "zh-TW": "點擊下方任意範本，即可對比 Aster Warden 結構化檢視與底層標準 Bitwarden Cipher DTO。內建 11 種範本（含 BIP-39 加密錢包與程式碼簽章憑證）與跨端同步自訂範本。",
+    "ja": "下のテンプレートをクリックすると、Aster Warden の構造化ビューと標準 Bitwarden Cipher DTO を比較できます。11種類の内蔵テンプレート（BIP-39 ウォレット・コード署名対応）と同期カスタムテンプレートを搭載。",
+    "ko": "아래 템플릿을 클릭해 Aster Warden 구조화 보기와 표준 Bitwarden Cipher DTO를 비교하세요. 11가지 내장 템플릿(BIP-39 지갑 및 코드 서명 포함)과 동기화되는 사용자 지정 템플릿을 제공합니다.",
+    "es": "Haz clic en cualquier plantilla para comparar la vista estructurada de Aster Warden con el DTO estándar de Bitwarden. Incluye 11 plantillas integradas (con billeteras BIP-39 y firma de código) más plantillas personalizadas.",
+    "fr": "Cliquez sur un modèle pour comparer la vue structurée d'Aster Warden au DTO Bitwarden standard. Inclut 11 modèles intégrés (portefeuilles BIP-39 & signature de code) et des modèles personnalisés synchronisés.",
+    "de": "Klicke auf eine Vorlage, um die strukturierte Ansicht mit dem Standard-Bitwarden-DTO zu vergleichen. Enthält 11 integrierte Vorlagen (inkl. BIP-39-Wallets & Code-Signierung) plus synchronisierte eigene Vorlagen."
+  },
+  "Full support for 11 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.": {
+    "zh-TW": "完整支援 11 大範本（含程式碼簽章憑證）、自訂範本、Argon2id 產生器、文字/檔案 Send 與 CXP / .1pux 匯出。",
+    "ja": "11種類のスマートテンプレート（コード署名含む）、カスタムテンプレート、Argon2id 生成器、Send、CXP/.1pux エクスポートに完全対応。",
+    "ko": "11가지 스마트 템플릿(코드 서명 포함), 사용자 지정 템플릿, Argon2id 생성기, Send 및 CXP/.1pux 내보내기를 완벽 지원합니다.",
+    "es": "Soporte completo para 11 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
+    "fr": "Prise en charge complète de 11 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
+    "de": "Volle Unterstützung für 11 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
   }
 };
