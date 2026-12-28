@@ -28,9 +28,9 @@ on:
         type: boolean
         default: true
       build_macos_arm64:
-        description: 'Build macOS Apple Silicon (arm64) Desktop & CLI'
+        description: 'Build macOS Apple Silicon (arm64) on GitHub Actions (disabled by default; handled automatically by Codemagic on v* tag)'
         type: boolean
-        default: true
+        default: false
       update_site_manifest:
         description: 'Sync latest.json to website & redeploy GitHub Pages (stable releases only)'
         type: boolean

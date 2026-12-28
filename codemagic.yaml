@@ -1,0 +1,206 @@
+workflows:
+  macos-arm64-release:
+    name: "Release: macOS Apple Silicon (arm64) Desktop & CLI"
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      node: 22
+      groups:
+        # Configure a Secure variable `GH_TOKEN` (GitHub Fine-grained PAT with Contents: Read and write)
+        # under the `github_release` group in Codemagic project settings.
+        - github_release
+      vars:
+        GITHUB_REPO: "AsterWardenCom/asterwarden"
+        CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: 'v*'
+          include: true
+      cancel_previous_builds: false
+
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $HOME/.npm
+
+    scripts:
+      - name: Resolve release tag & verify version consistency
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -n "${CM_TAG:-}" ]; then
+            TAG="${CM_TAG}"
+          else
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG="v${PKG_VER}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$CM_ENV"
+          echo "Resolved release tag: ${TAG}"
+          node scripts/product-version.mjs --expect "${TAG}"
+
+      - name: Install Rust toolchain (stable)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -f "$HOME/.cargo/env" ]; then
+            source "$HOME/.cargo/env"
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            source "$HOME/.cargo/env"
+          fi
+          rustc --version
+          cargo --version
+
+      - name: Build Rust macOS arm64 Engine & CLI (release)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
+          chmod +x target/release/asterwarden-engine target/release/aw
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/asterwarden-cli-macos-arm64-${RELEASE_TAG}.tar.gz" \
+            -C target/release aw asterwarden-engine
+          ls -lh release-artifacts
+
+      - name: Build & Package macOS arm64 Desktop (.dmg)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm --prefix apps/desktop run build
+          (cd apps/desktop && npx --yes electron-builder --mac dmg --arm64 --publish never)
+          cp apps/desktop/release/*.dmg release-artifacts/
+          ls -lh release-artifacts
+
+    artifacts:
+      - release-artifacts/*.dmg
+      - release-artifacts/*.tar.gz
+
+    publishing:
+      scripts:
+        - name: Upload macOS assets to GitHub Release & sync latest.json
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+            if [ -z "${GH_TOKEN}" ]; then
+              echo "GH_TOKEN is not configured in Codemagic group 'github_release'; skipping GitHub Release upload."
+              exit 0
+            fi
+
+            TAG="${RELEASE_TAG}"
+            REPO="${GITHUB_REPO}"
+            IS_PRERELEASE="false"
+            if [[ "${TAG}" == *-* ]]; then
+              IS_PRERELEASE="true"
+            fi
+
+            # Ensure the GitHub Release exists (if tag was pushed standalone before Release: All Platforms)
+            if ! gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+              node scripts/generate-update-manifest.mjs \
+                --version "${TAG}" \
+                --notes-only \
+                --out-release-notes release-body.md
+              PRERELEASE_FLAG=""
+              if [ "${IS_PRERELEASE}" = "true" ]; then
+                PRERELEASE_FLAG="--prerelease"
+              fi
+              gh release create "${TAG}" \
+                --repo "${REPO}" \
+                --title "Aster Warden ${TAG}" \
+                --notes-file release-body.md \
+                ${PRERELEASE_FLAG}
+            fi
+
+            # Upload macOS .dmg and CLI .tar.gz to the GitHub Release
+            gh release upload "${TAG}" \
+              release-artifacts/*.dmg \
+              release-artifacts/*.tar.gz \
+              --repo "${REPO}" \
+              --clobber
+
+            # Merge macOS SHA-256 lines into existing Release SHA256SUMS.txt
+            MAC_FILES=()
+            for f in release-artifacts/*.dmg release-artifacts/*.tar.gz; do
+              [ -e "$f" ] && MAC_FILES+=("$(basename "$f")")
+            done
+            rm -f existing-sums.txt merged-sums.txt
+            gh release download "${TAG}" --repo "${REPO}" -p "SHA256SUMS.txt" -O existing-sums.txt >/dev/null 2>&1 || true
+            if [ -s existing-sums.txt ]; then
+              cp existing-sums.txt merged-sums.txt
+              for name in "${MAC_FILES[@]}"; do
+                grep -Fv "  ${name}" merged-sums.txt > merged-sums.tmp || true
+                mv merged-sums.tmp merged-sums.txt
+              done
+            else
+              touch merged-sums.txt
+            fi
+            for name in "${MAC_FILES[@]}"; do
+              HASH="$(shasum -a 256 "release-artifacts/${name}" | awk '{print $1}')"
+              printf "%s  %s\n" "${HASH}" "${name}" >> merged-sums.txt
+            done
+            LC_ALL=C sort -k2 merged-sums.txt > SHA256SUMS.txt
+            gh release upload "${TAG}" SHA256SUMS.txt --repo "${REPO}" --clobber
+
+            # For prereleases, skip updating production latest.json on main
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              echo "Prerelease tag ${TAG}: skipping latest.json sync to main."
+              exit 0
+            fi
+
+            # Fetch latest origin/main, merge mac-arm64 into latest.json, upload & push (conflict-free retry loop)
+            AUTH_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+            git config user.name "AsterWardenCom"
+            git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
+
+            WORKTREE_DIR="$(mktemp -d /tmp/aw-main-XXXXXX)"
+            trap 'git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || true' EXIT
+
+            PUSHED="false"
+            for attempt in 1 2 3; do
+              git fetch "${AUTH_REMOTE}" main:refs/remotes/origin/main
+              git show origin/main:apps/website/public/updates/latest.json > base-latest.json
+
+              node scripts/generate-update-manifest.mjs \
+                --version "${TAG}" \
+                --artifacts-dir release-artifacts \
+                --base-url "https://github.com/${REPO}/releases/download/${TAG}" \
+                --release-url "https://github.com/${REPO}/releases/tag/${TAG}" \
+                --merge base-latest.json \
+                --out-manifest release-artifacts/latest.json
+
+              gh release upload "${TAG}" release-artifacts/latest.json --repo "${REPO}" --clobber
+
+              git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"
+              git worktree add --detach "${WORKTREE_DIR}" origin/main
+              cp release-artifacts/latest.json "${WORKTREE_DIR}/apps/website/public/updates/latest.json"
+              cp release-artifacts/latest.json "${WORKTREE_DIR}/site/updates/latest.json"
+
+              if (
+                cd "${WORKTREE_DIR}"
+                if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
+                  git add apps/website/public/updates/latest.json site/updates/latest.json \
+                    && git commit -m "chore(release): update latest.json (mac-arm64) for ${TAG}" \
+                    && git push "${AUTH_REMOTE}" HEAD:main
+                else
+                  echo "latest.json already up to date on main."
+                fi
+              ); then
+                PUSHED="true"
+                break
+              fi
+              echo "Push attempt ${attempt} conflicted; re-merging against latest origin/main..."
+              sleep 3
+            done
+
+            if [ "${PUSHED}" != "true" ]; then
+              echo "Failed to push merged latest.json to main after 3 attempts."
+              exit 1
+            fi
