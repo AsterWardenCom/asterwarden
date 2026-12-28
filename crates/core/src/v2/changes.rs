@@ -500,6 +500,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
         let plan1 = session
             .plan(ProjectChange::Save { item: Box::new(item.clone()) }, &sync)
@@ -672,6 +673,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         let exported_items = vec![

@@ -831,6 +831,7 @@ pub fn parse_bitwarden_json_import_full(raw: &str) -> Result<ParsedBitwardenImpo
             revision_date: None,
             deleted_date: None,
             archived_date,
+            local_version: None,
         });
     }
     Ok(ParsedBitwardenImport {
@@ -1036,6 +1037,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: Some("2026-02-01T12:00:00Z".into()),
+            local_version: None,
         };
 
         let identity_item = VaultItem {
@@ -1078,6 +1080,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         (vec![login_item, identity_item], folders)
@@ -1187,6 +1190,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
             fields: vec![],
             attachments: vec![],
             password_history: vec![],

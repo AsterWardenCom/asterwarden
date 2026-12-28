@@ -48,8 +48,8 @@ use crate::send::{
 use crate::store::{build_encrypted_demo_state, StoredTokens};
 use crate::types::{
     AccountMetadata, AccountSummary, AuthChallenge, AuthRequestState, IncomingAuthRequest,
-    KdfConfig, RawCipher, RawFolder, ServerConfig, ServerPreset, SyncStatus, VaultCollection,
-    VaultFolder, VaultItem, VaultOrganization, VaultSend,
+    KdfConfig, PersistedPasskeyCheck, RawCipher, RawFolder, ServerConfig, ServerPreset,
+    SyncStatus, VaultCollection, VaultFolder, VaultItem, VaultOrganization, VaultSend,
 };
 use crate::watchtower::{analyze_vault, WatchtowerReport};
 
@@ -67,6 +67,8 @@ pub enum VaultError {
     LoggedOut,
     #[error("主密码不正确，无法解密本地密钥")]
     WrongMasterPassword,
+    #[error("CONFLICT: {0}")]
+    Conflict(String),
     #[error("{0}")]
     Custom(String),
 }
@@ -149,6 +151,7 @@ pub struct VaultService {
     pub collections: Vec<VaultCollection>,
     pub sends: Vec<VaultSend>,
     id_changes: std::collections::HashMap<String, String>,
+    cipher_local_versions: std::collections::HashMap<String, u64>,
     session_epoch: u64,
     lock_epoch: u64,
     pub sync_in_flight: bool,
@@ -175,6 +178,7 @@ impl VaultService {
             collections: Vec::new(),
             sends: Vec::new(),
             id_changes: Default::default(),
+            cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
             sync_in_flight: false,
@@ -413,6 +417,7 @@ impl VaultService {
 
     fn clear_unlocked_memory(&mut self) {
         self.id_changes.clear();
+        self.cipher_local_versions.clear();
         self.key_ring = None;
         #[cfg(feature = "v2-preview")]
         { self.v2_session = None; }
@@ -440,9 +445,18 @@ impl VaultService {
         if !was_unlocked {
             self.lock_epoch += 1;
         }
+        let local_versions = self
+            .active_account_id()
+            .map(crate::db::load_cipher_local_versions)
+            .unwrap_or_default();
+        self.cipher_local_versions = local_versions;
         self.key_ring = Some(b.ring);
         self.items = b.items;
         self.trashed_items = b.trashed_items;
+        for item in self.items.iter_mut().chain(&mut self.trashed_items) {
+            let ver = self.cipher_local_versions.get(&item.id).copied().unwrap_or(0);
+            item.local_version = Some(ver);
+        }
         self.folders = b.folders;
         self.organizations = b.organizations;
         self.collections = b.collections;
@@ -1555,7 +1569,13 @@ impl VaultService {
             let _ = upsert_account(rec);
         }
         if let Some(ring) = &self.key_ring {
-            if let Ok(Some(decrypted)) = decrypt_cipher(&saved_raw, ring) {
+            if let Ok(Some(mut decrypted)) = decrypt_cipher(&saved_raw, ring) {
+                let ver = self
+                    .cipher_local_versions
+                    .get(&decrypted.id)
+                    .copied()
+                    .unwrap_or(0);
+                decrypted.local_version = Some(ver);
                 if let Some(pos) = self
                     .items
                     .iter()
@@ -2093,6 +2113,108 @@ impl VaultService {
         Ok(())
     }
 
+    /// C06: Disk-backed encrypted persistence verification for passkeys.
+    /// Re-reads the committed SQLite encrypted snapshot + `account_cipher_deltas` from disk
+    /// and decrypts fresh without consulting in-memory `self.items`.
+    pub fn verify_persisted_passkey(
+        &self,
+        item_id: Option<&str>,
+        credential_id: &str,
+    ) -> Result<PersistedPasskeyCheck, VaultError> {
+        if !self.has_unlocked_keys() {
+            return Err(VaultError::Locked);
+        }
+        let account_id = self.active_account_id().ok_or(VaultError::LoggedOut)?;
+        let pending_ops_count = count_pending_ops(account_id);
+        let synced = pending_ops_count == 0;
+        let cred = credential_id.trim();
+        if cred.is_empty() {
+            return Ok(PersistedPasskeyCheck {
+                persisted: false,
+                synced,
+                pending_ops_count,
+                item_id: None,
+            });
+        }
+        let rec = load_account_by_id(account_id).ok_or(VaultError::LoggedOut)?;
+        let target_item_id = item_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| self.id_changes.get(id).map(String::as_str).unwrap_or(id));
+
+        #[cfg(feature = "v2-preview")]
+        if rec.encrypted_sync.v2.is_some() {
+            let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+            let mut view = session.read(&rec.encrypted_sync, &self.web_vault_base())?;
+            let found_id = view
+                .items
+                .iter()
+                .find(|item| {
+                    target_item_id.is_none_or(|tid| item.id == tid)
+                        && item.login.as_ref().is_some_and(|l| {
+                            l.fido2_credentials
+                                .iter()
+                                .any(|fc| fc.credential_id.trim() == cred)
+                        })
+                })
+                .map(|item| item.id.clone());
+            for item in &mut view.items {
+                item.zeroize_secrets();
+            }
+            for item in &mut view.trash {
+                item.zeroize_secrets();
+            }
+            return Ok(PersistedPasskeyCheck {
+                persisted: found_id.is_some(),
+                synced,
+                pending_ops_count,
+                item_id: found_id,
+            });
+        }
+
+        let user_key = self
+            .key_ring
+            .as_ref()
+            .ok_or(VaultError::Locked)?
+            .user_key
+            .clone();
+        let disk_ring = crate::mapper::build_key_ring(user_key, &rec.encrypted_sync);
+        let mut found_id: Option<String> = None;
+        for raw in &rec.encrypted_sync.ciphers {
+            if raw.deleted_date.is_some() {
+                continue;
+            }
+            if let Some(tid) = target_item_id {
+                if raw.id != tid {
+                    continue;
+                }
+            }
+            if let Ok(Some(mut item)) = decrypt_cipher(raw, &disk_ring) {
+                let has_cred = item.login.as_ref().is_some_and(|l| {
+                    l.fido2_credentials
+                        .iter()
+                        .any(|fc| fc.credential_id.trim() == cred)
+                });
+                let id_clone = if has_cred {
+                    Some(item.id.clone())
+                } else {
+                    None
+                };
+                item.zeroize_secrets();
+                if let Some(matched) = id_clone {
+                    found_id = Some(matched);
+                    break;
+                }
+            }
+        }
+        Ok(PersistedPasskeyCheck {
+            persisted: found_id.is_some(),
+            synced,
+            pending_ops_count,
+            item_id: found_id,
+        })
+    }
+
     pub fn watchtower_report(&self) -> WatchtowerReport {
         analyze_vault(&self.items)
     }
@@ -2140,8 +2262,22 @@ impl VaultService {
                     .and_then(|r| r.revision_date.as_deref()),
             ) {
                 if expected != current {
-                    return Err(VaultError::Custom(
-                        "CONFLICT: Item changed elsewhere. Sync and reopen before saving.".into(),
+                    return Err(VaultError::Conflict(
+                        "Item changed elsewhere. Sync and reopen before saving.".into(),
+                    ));
+                }
+            }
+            // C02: Independent local edit generation guard catches stale local copies sharing
+            // the same server revisionDate (e.g. two copies from R0 edited before upload).
+            let current_local_version = self
+                .cipher_local_versions
+                .get(&item.id)
+                .copied()
+                .unwrap_or(0);
+            if let Some(incoming_ver) = item.local_version {
+                if incoming_ver != current_local_version {
+                    return Err(VaultError::Conflict(
+                        "Item was modified locally by another edit; reload before saving.".into(),
                     ));
                 }
             }
@@ -2212,12 +2348,12 @@ impl VaultService {
         let local_raw: RawCipher = serde_json::from_value(local_obj).map_err(ApiError::from)?;
         let is_new_org = is_new && item.organization_id.is_some();
         let org_collection_ids = item.collection_ids.clone();
-        let decrypted = decrypt_cipher(&local_raw, ring)?.unwrap_or_else(|| VaultItem {
+        let mut decrypted = decrypt_cipher(&local_raw, ring)?.unwrap_or_else(|| VaultItem {
             id: local_id.clone(),
             ..item
         });
 
-        {
+        let new_local_version = {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
             let (kind, outbox_payload) = if is_new_org {
                 (
@@ -2233,8 +2369,11 @@ impl VaultService {
             } else {
                 ("update_cipher", payload.to_string())
             };
-            crate::outbox::save_cipher(rec, local_raw, kind, &outbox_payload)?;
-        }
+            crate::outbox::save_cipher(rec, local_raw, kind, &outbox_payload)?
+        };
+        self.cipher_local_versions
+            .insert(decrypted.id.clone(), new_local_version);
+        decrypted.local_version = Some(new_local_version);
 
         if let Some(pos) = self.items.iter().position(|i| i.id == decrypted.id) {
             self.items[pos] = decrypted.clone();
@@ -2246,6 +2385,7 @@ impl VaultService {
         Ok(decrypted)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve_unconfirmed_pending_op(
         &mut self,
         account_id: &str,
@@ -2254,7 +2394,44 @@ impl VaultService {
         matched_remote_id: Option<&str>,
         matched_remote_revision: Option<&str>,
         expected_attempts: Option<i64>,
+        expected_decision_token: Option<&str>,
     ) -> Result<crate::outbox::ResolvedUnconfirmedOp, VaultError> {
+        // C01: In-memory duplicate formal-ID guard before mutating SQLite or RAM.
+        if discard && self.active_account_id() == Some(account_id) {
+            if let Some(real_id) = matched_remote_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Ok(Some(op)) = crate::outbox::get_pending_op(account_id, seq) {
+                    let temp_id = op.target_id.as_deref().unwrap_or("");
+                    let owned_in_memory = if op.op_type == "create_folder" {
+                        self.folders
+                            .iter()
+                            .any(|f| f.id == real_id && f.id != temp_id)
+                            || self.active_record.as_ref().is_some_and(|r| {
+                                r.encrypted_sync
+                                    .folders
+                                    .iter()
+                                    .any(|f| f.id == real_id && f.id != temp_id)
+                            })
+                    } else {
+                        self.items
+                            .iter()
+                            .chain(&self.trashed_items)
+                            .any(|i| i.id == real_id && i.id != temp_id)
+                            || self.active_record.as_ref().is_some_and(|r| {
+                                r.encrypted_sync
+                                    .ciphers
+                                    .iter()
+                                    .any(|c| c.id == real_id && c.id != temp_id)
+                            })
+                    };
+                    if real_id == temp_id || owned_in_memory {
+                        return Err(VaultError::Custom(
+                            "Target remote item already exists in your local vault; refusing to overwrite existing item"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+        }
         let resolved = crate::outbox::resolve_unconfirmed_op_with_remap(
             account_id,
             seq,
@@ -2262,6 +2439,7 @@ impl VaultService {
             matched_remote_id,
             matched_remote_revision,
             expected_attempts,
+            expected_decision_token,
         )?;
         let matched_rev = matched_remote_revision
             .map(str::trim)
@@ -2275,6 +2453,11 @@ impl VaultService {
                         if self.key_ring.is_some() {
                             self.id_changes
                                 .insert(temp_id.to_owned(), real_id.to_owned());
+                        }
+                        if !is_folder {
+                            if let Some(ver) = self.cipher_local_versions.remove(temp_id) {
+                                self.cipher_local_versions.insert(real_id.to_owned(), ver);
+                            }
                         }
                         for item in self.items.iter_mut().chain(&mut self.trashed_items) {
                             if !is_folder && item.id == temp_id {
@@ -2333,6 +2516,7 @@ impl VaultService {
                             }
                         }
                     } else {
+                        self.cipher_local_versions.remove(temp_id);
                         self.items.retain(|i| i.id != temp_id);
                         self.trashed_items.retain(|i| i.id != temp_id);
                         if let Some(rec) = self.active_record.as_mut() {
@@ -2357,6 +2541,8 @@ impl VaultService {
         copy.name = format!("{} (副本)", copy.name);
         copy.favorite = false;
         copy.deleted_date = None;
+        copy.revision_date = None;
+        copy.local_version = None;
         self.save_item_optimistic(copy)
     }
 
@@ -2377,39 +2563,44 @@ impl VaultService {
         if self.status() != VaultStatus::Unlocked {
             return Err(VaultError::Locked);
         }
-        let id = self.id_changes.get(id).map(String::as_str).unwrap_or(id);
-        let item = self
+        let id = self.id_changes.get(id).map(String::as_str).unwrap_or(id).to_owned();
+        let item_pos = self
             .items
-            .iter_mut()
-            .find(|i| i.id == id)
+            .iter()
+            .position(|i| i.id == id)
             .ok_or(ApiError::NotFound)?;
-        if item.archived_date.is_some() == archived {
+        if self.items[item_pos].archived_date.is_some() == archived {
             return Ok(());
         }
-        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
         let date = archived.then(|| Utc::now().to_rfc3339());
-        let pos = rec
-            .encrypted_sync
-            .ciphers
-            .iter()
-            .position(|c| c.id == id)
-            .ok_or(ApiError::NotFound)?;
-        let mut updated = rec.encrypted_sync.ciphers[pos].clone();
-        updated.archived_date = date.clone();
-        crate::outbox::commit_cipher_delta(
-            &rec.id,
-            id,
-            Some(&updated),
-            if archived {
-                "archive_cipher"
-            } else {
-                "unarchive_cipher"
-            },
-            Some(id),
-            "{}",
-        )?;
-        rec.encrypted_sync.ciphers[pos] = updated;
-        item.archived_date = date;
+        let new_ver = {
+            let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+            let pos = rec
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .position(|c| c.id == id)
+                .ok_or(ApiError::NotFound)?;
+            let mut updated = rec.encrypted_sync.ciphers[pos].clone();
+            updated.archived_date = date.clone();
+            let ver = crate::outbox::commit_cipher_delta(
+                &rec.id,
+                &id,
+                Some(&updated),
+                if archived {
+                    "archive_cipher"
+                } else {
+                    "unarchive_cipher"
+                },
+                Some(&id),
+                "{}",
+            )?;
+            rec.encrypted_sync.ciphers[pos] = updated;
+            ver
+        };
+        self.cipher_local_versions.insert(id, new_ver);
+        self.items[item_pos].archived_date = date;
+        self.items[item_pos].local_version = Some(new_ver);
         Ok(())
     }
 
@@ -2419,12 +2610,12 @@ impl VaultService {
             return Err(VaultError::Locked);
         }
         let now_str = Utc::now().to_rfc3339();
-        {
+        let new_ver = {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
             if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == id) {
                 let mut updated = rec.encrypted_sync.ciphers[pos].clone();
                 updated.deleted_date = Some(now_str.clone());
-                crate::outbox::commit_cipher_delta(
+                let ver = crate::outbox::commit_cipher_delta(
                     &rec.id,
                     id,
                     Some(&updated),
@@ -2433,14 +2624,22 @@ impl VaultService {
                     "{}",
                 )?;
                 rec.encrypted_sync.ciphers[pos] = updated;
+                Some(ver)
             } else {
                 let sync = rec.encrypted_sync.clone();
                 crate::outbox::commit(rec, sync, "soft_delete_cipher", Some(id), "{}")?;
+                None
             }
+        };
+        if let Some(ver) = new_ver {
+            self.cipher_local_versions.insert(id.to_owned(), ver);
         }
         if let Some(pos) = self.items.iter().position(|i| i.id == id) {
             let mut moved = self.items.remove(pos);
             moved.deleted_date = Some(now_str);
+            if let Some(ver) = new_ver {
+                moved.local_version = Some(ver);
+            }
             self.trashed_items.insert(0, moved);
         }
         Ok(())
@@ -2451,12 +2650,12 @@ impl VaultService {
         if self.key_ring.is_none() {
             return Err(VaultError::Locked);
         }
-        {
+        let new_ver = {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
             if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == id) {
                 let mut updated = rec.encrypted_sync.ciphers[pos].clone();
                 updated.deleted_date = None;
-                crate::outbox::commit_cipher_delta(
+                let ver = crate::outbox::commit_cipher_delta(
                     &rec.id,
                     id,
                     Some(&updated),
@@ -2465,14 +2664,22 @@ impl VaultService {
                     "{}",
                 )?;
                 rec.encrypted_sync.ciphers[pos] = updated;
+                Some(ver)
             } else {
                 let sync = rec.encrypted_sync.clone();
                 crate::outbox::commit(rec, sync, "restore_cipher", Some(id), "{}")?;
+                None
             }
+        };
+        if let Some(ver) = new_ver {
+            self.cipher_local_versions.insert(id.to_owned(), ver);
         }
         if let Some(pos) = self.trashed_items.iter().position(|i| i.id == id) {
             let mut restored = self.trashed_items.remove(pos);
             restored.deleted_date = None;
+            if let Some(ver) = new_ver {
+                restored.local_version = Some(ver);
+            }
             self.items.push(restored);
             self.sort_items();
         }
@@ -2496,6 +2703,7 @@ impl VaultService {
             )?;
             rec.encrypted_sync.ciphers.retain(|c| c.id != id);
         }
+        self.cipher_local_versions.remove(id);
         self.trashed_items.retain(|i| i.id != id);
         self.items.retain(|i| i.id != id);
         Ok(())
@@ -2837,7 +3045,7 @@ impl VaultService {
 
         // Encrypt fresh under org_key (pass None for existing_raw so cipher is re-encrypted with org key)
         let cipher_payload = encrypt_cipher_request(&item, ring, None)?;
-        {
+        let new_ver = {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
             let payload = serde_json::json!({
                 "cipher": cipher_payload,
@@ -2856,7 +3064,7 @@ impl VaultService {
                 encrypted.revision_date = existing.revision_date.clone();
                 encrypted.archived_date = existing.archived_date.clone();
                 encrypted.collection_ids = Some(collection_ids.clone());
-                crate::outbox::commit_cipher_delta(
+                let new_ver = crate::outbox::commit_cipher_delta(
                     &rec.id,
                     item_id,
                     Some(&encrypted),
@@ -2865,6 +3073,7 @@ impl VaultService {
                     &payload.to_string(),
                 )?;
                 rec.encrypted_sync.ciphers[pos] = encrypted;
+                Some(new_ver)
             } else {
                 let sync = rec.encrypted_sync.clone();
                 crate::outbox::commit(
@@ -2874,7 +3083,12 @@ impl VaultService {
                     Some(item_id),
                     &payload.to_string(),
                 )?;
+                None
             }
+        };
+        if let Some(ver) = new_ver {
+            self.cipher_local_versions.insert(item_id.to_owned(), ver);
+            item.local_version = Some(ver);
         }
         if let Some(pos) = self.items.iter().position(|i| i.id == item_id) {
             self.items[pos] = item.clone();
@@ -2891,13 +3105,13 @@ impl VaultService {
         if self.key_ring.is_none() {
             return Err(VaultError::Locked);
         }
-        {
+        let new_ver = {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
             let payload = serde_json::json!({ "collectionIds": collection_ids });
             if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == item_id) {
                 let mut updated = rec.encrypted_sync.ciphers[pos].clone();
                 updated.collection_ids = Some(collection_ids.clone());
-                crate::outbox::commit_cipher_delta(
+                let ver = crate::outbox::commit_cipher_delta(
                     &rec.id,
                     item_id,
                     Some(&updated),
@@ -2906,6 +3120,7 @@ impl VaultService {
                     &payload.to_string(),
                 )?;
                 rec.encrypted_sync.ciphers[pos] = updated;
+                Some(ver)
             } else {
                 let sync = rec.encrypted_sync.clone();
                 crate::outbox::commit(
@@ -2915,10 +3130,17 @@ impl VaultService {
                     Some(item_id),
                     &payload.to_string(),
                 )?;
+                None
             }
+        };
+        if let Some(ver) = new_ver {
+            self.cipher_local_versions.insert(item_id.to_owned(), ver);
         }
         if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
             item.collection_ids = collection_ids.clone();
+            if let Some(ver) = new_ver {
+                item.local_version = Some(ver);
+            }
         }
         Ok(())
     }
@@ -3678,6 +3900,7 @@ mod origin_match_tests {
             collections: Vec::new(),
             sends: Vec::new(),
             id_changes: Default::default(),
+            cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
             sync_in_flight: false,
@@ -3735,6 +3958,7 @@ mod origin_match_tests {
             revision_date: None,
             deleted_date: deleted.then(|| "2026-01-01T00:00:00Z".into()),
             archived_date: archived.then(|| "2026-01-01T00:00:00Z".into()),
+            local_version: None,
         }
     }
 

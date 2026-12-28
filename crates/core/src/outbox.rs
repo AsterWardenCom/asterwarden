@@ -5,6 +5,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::io::{Error, Result};
 
 pub const UNCONFIRMED_CREATE_PREFIX: &str = "UNCONFIRMED_CREATE:";
@@ -21,6 +22,8 @@ pub struct UnconfirmedPendingOp {
     pub dependent_edit_count: usize,
     pub created_at: i64,
     pub attempts: i64,
+    pub state_version: i64,
+    pub decision_token: String,
     pub last_error: String,
 }
 
@@ -30,6 +33,9 @@ pub struct RemoteCreateCandidate {
     pub id: String,
     pub name: String,
     pub subtitle: String,
+    pub website: Option<String>,
+    pub folder_name: Option<String>,
+    pub match_reason: String, // "verified_fields" | "similar_fields" | "same_name"
     pub revision_date: Option<String>,
     pub creation_date: Option<String>,
     pub exact_match: bool,
@@ -40,6 +46,8 @@ pub struct RemoteCreateCandidate {
 pub struct UnconfirmedCreateCheckResult {
     pub seq: i64,
     pub attempts: i64,
+    pub state_version: i64,
+    pub decision_token: String,
     pub op_type: String,
     pub target_id: String,
     pub local_name: String,
@@ -65,11 +73,78 @@ pub fn is_create_op(op_type: &str) -> bool {
 
 pub fn is_unconfirmed_create(op: &PendingOpRecord) -> bool {
     is_create_op(&op.op_type)
-        && op.attempts > 0
-        && op
-            .last_error
-            .as_deref()
-            .is_none_or(|e| e.starts_with(UNCONFIRMED_CREATE_PREFIX))
+        && (op.unconfirmed
+            || op
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(UNCONFIRMED_CREATE_PREFIX)))
+}
+
+pub fn compute_decision_token(
+    attempts: i64,
+    state_version: i64,
+    dependent_fingerprint: &str,
+) -> String {
+    format!("{attempts}:{state_version}:{dependent_fingerprint}")
+}
+
+pub fn dependent_fingerprint(
+    account_id: &str,
+    seq: i64,
+    target_id: &str,
+) -> Result<String> {
+    if account_id.is_empty() || target_id.is_empty() {
+        return Ok(empty_dependent_fingerprint());
+    }
+    let db = open_db().map_err(Error::other)?;
+    dependent_fingerprint_conn(&db, account_id, seq, target_id)
+}
+
+fn empty_dependent_fingerprint() -> String {
+    let digest = Sha256::digest(b"");
+    hex::encode(&digest[..8])
+}
+
+fn dependent_fingerprint_conn(
+    conn: &Connection,
+    account_id: &str,
+    seq: i64,
+    target_id: &str,
+) -> Result<String> {
+    if target_id.is_empty() {
+        return Ok(empty_dependent_fingerprint());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, state_version, op_type, payload_json
+             FROM pending_ops
+             WHERE account_id=?1 AND seq != ?2
+               AND (target_id = ?3 OR instr(payload_json, ?3) > 0)
+             ORDER BY seq ASC",
+        )
+        .map_err(Error::other)?;
+    let rows = stmt
+        .query_map(params![account_id, seq, target_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(Error::other)?;
+    let mut hasher = Sha256::new();
+    for row in rows {
+        let (dep_seq, dep_ver, dep_type, dep_payload) = row.map_err(Error::other)?;
+        hasher.update(dep_seq.to_le_bytes());
+        hasher.update(dep_ver.to_le_bytes());
+        hasher.update((dep_type.len() as u64).to_le_bytes());
+        hasher.update(dep_type.as_bytes());
+        hasher.update((dep_payload.len() as u64).to_le_bytes());
+        hasher.update(dep_payload.as_bytes());
+    }
+    let digest = hasher.finalize();
+    Ok(hex::encode(&digest[..8]))
 }
 
 pub fn has_unconfirmed_creates(account_id: &str) -> bool {
@@ -83,9 +158,8 @@ pub fn has_unconfirmed_creates(account_id: &str) -> bool {
         "SELECT EXISTS(
             SELECT 1 FROM pending_ops
             WHERE account_id=?1
+              AND unconfirmed = 1
               AND op_type IN ('create_cipher', 'create_org_cipher', 'create_folder')
-              AND attempts > 0
-              AND (last_error IS NULL OR last_error LIKE 'UNCONFIRMED_CREATE:%')
         )",
         params![account_id],
         |r| r.get::<_, bool>(0),
@@ -99,7 +173,7 @@ pub fn get_pending_op(account_id: &str, seq: i64) -> Result<Option<PendingOpReco
     }
     let db = open_db().map_err(Error::other)?;
     db.query_row(
-        "SELECT seq, account_id, op_type, target_id, payload_json, created_at, attempts, last_error
+        "SELECT seq, account_id, op_type, target_id, payload_json, created_at, attempts, unconfirmed, state_version, last_error
          FROM pending_ops WHERE account_id=?1 AND seq=?2",
         params![account_id, seq],
         |r| {
@@ -111,7 +185,9 @@ pub fn get_pending_op(account_id: &str, seq: i64) -> Result<Option<PendingOpReco
                 payload_json: r.get(4)?,
                 created_at: r.get(5)?,
                 attempts: r.get(6)?,
-                last_error: r.get(7)?,
+                unconfirmed: r.get::<_, i64>(7)? != 0,
+                state_version: r.get(8)?,
+                last_error: r.get(9)?,
             })
         },
     )
@@ -155,16 +231,14 @@ pub fn list_unconfirmed_creates(account_id: &str) -> Result<Vec<UnconfirmedPendi
     let db = open_db().map_err(Error::other)?;
     let mut stmt = db
         .prepare(
-            "SELECT seq, op_type, target_id, created_at, attempts, last_error
+            "SELECT seq, op_type, target_id, created_at, attempts, state_version, last_error
              FROM pending_ops
              WHERE account_id=?1
-               AND op_type IN ('create_cipher', 'create_org_cipher', 'create_folder')
-               AND attempts > 0
-               AND (last_error IS NULL OR last_error LIKE 'UNCONFIRMED_CREATE:%')
+               AND unconfirmed = 1
              ORDER BY seq ASC",
         )
         .map_err(Error::other)?;
-    let rows: Vec<(i64, String, Option<String>, i64, i64, Option<String>)> = stmt
+    let rows: Vec<(i64, String, Option<String>, i64, i64, i64, Option<String>)> = stmt
         .query_map(params![account_id], |r| {
             Ok((
                 r.get(0)?,
@@ -173,6 +247,7 @@ pub fn list_unconfirmed_creates(account_id: &str) -> Result<Vec<UnconfirmedPendi
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .map_err(Error::other)?
@@ -181,16 +256,18 @@ pub fn list_unconfirmed_creates(account_id: &str) -> Result<Vec<UnconfirmedPendi
     drop(stmt);
 
     let mut out = Vec::with_capacity(rows.len());
-    for (seq, op_type, target_id, created_at, attempts, last_error) in rows {
+    for (seq, op_type, target_id, created_at, attempts, state_version, last_error) in rows {
         if !is_create_op(&op_type) {
             continue;
         }
-        let dependent_edit_count = match target_id.as_deref() {
-            Some(tid) if !tid.is_empty() => {
-                count_dependent_ops_conn(&db, account_id, seq, tid)?
-            }
-            _ => 0,
+        let tid = target_id.as_deref().unwrap_or("");
+        let dependent_edit_count = if !tid.is_empty() {
+            count_dependent_ops_conn(&db, account_id, seq, tid)?
+        } else {
+            0
         };
+        let dep_fp = dependent_fingerprint_conn(&db, account_id, seq, tid)?;
+        let decision_token = compute_decision_token(attempts, state_version, &dep_fp);
         out.push(UnconfirmedPendingOp {
             seq,
             op_type,
@@ -199,6 +276,8 @@ pub fn list_unconfirmed_creates(account_id: &str) -> Result<Vec<UnconfirmedPendi
             dependent_edit_count,
             created_at,
             attempts,
+            state_version,
+            decision_token,
             last_error: last_error.unwrap_or_else(|| UNCONFIRMED_CREATE_DISPATCHED_MSG.to_owned()),
         });
     }
@@ -239,7 +318,48 @@ pub fn pending_server_revision(account_id: &str, target_id: &str) -> Result<Opti
 }
 
 pub fn resolve_unconfirmed_op(account_id: &str, seq: i64, discard: bool) -> Result<()> {
-    resolve_unconfirmed_op_with_remap(account_id, seq, discard, None, None, None).map(|_| ())
+    resolve_unconfirmed_op_with_remap(account_id, seq, discard, None, None, None, None).map(|_| ())
+}
+
+fn target_id_already_owned_locally_tx(
+    tx: &Connection,
+    account_id: &str,
+    op_type: &str,
+    real_id: &str,
+) -> Result<bool> {
+    if op_type == "create_folder" {
+        tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM accounts, json_each(accounts.sync_json, '$.folders')
+                WHERE accounts.id=?1 AND json_extract(value, '$.id')=?2
+            )",
+            params![account_id, real_id],
+            |r| r.get(0),
+        )
+        .map_err(Error::other)
+    } else {
+        tx.query_row(
+            "SELECT (
+                EXISTS(
+                    SELECT 1 FROM account_cipher_deltas
+                    WHERE account_id=?1 AND cipher_id=?2 AND cipher_json IS NOT NULL
+                )
+                OR (
+                    EXISTS(
+                        SELECT 1 FROM accounts, json_each(accounts.sync_json, '$.ciphers')
+                        WHERE accounts.id=?1 AND json_extract(value, '$.id')=?2
+                    )
+                    AND NOT EXISTS(
+                        SELECT 1 FROM account_cipher_deltas
+                        WHERE account_id=?1 AND cipher_id=?2 AND cipher_json IS NULL
+                    )
+                )
+            )",
+            params![account_id, real_id],
+            |r| r.get(0),
+        )
+        .map_err(Error::other)
+    }
 }
 
 pub fn resolve_unconfirmed_op_with_remap(
@@ -249,27 +369,29 @@ pub fn resolve_unconfirmed_op_with_remap(
     matched_remote_id: Option<&str>,
     matched_remote_revision: Option<&str>,
     expected_attempts: Option<i64>,
+    expected_decision_token: Option<&str>,
 ) -> Result<ResolvedUnconfirmedOp> {
     let mut db = open_db().map_err(Error::other)?;
     let tx = db.transaction().map_err(Error::other)?;
-    let row: Option<(String, Option<String>, i64, Option<String>)> = tx
+    let row: Option<(String, Option<String>, i64, i64, i64, Option<String>)> = tx
         .query_row(
-            "SELECT op_type, target_id, attempts, last_error FROM pending_ops WHERE account_id=?1 AND seq=?2",
+            "SELECT op_type, target_id, attempts, unconfirmed, state_version, last_error
+             FROM pending_ops WHERE account_id=?1 AND seq=?2",
             params![account_id, seq],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()
         .map_err(Error::other)?;
-    let Some((op_type, target_id, attempts, last_error)) = row else {
+    let Some((op_type, target_id, attempts, unconfirmed, state_version, last_error)) = row else {
         return Err(Error::other(
             "Stale decision: operation is no longer awaiting confirmation",
         ));
     };
     let still_unconfirmed = is_create_op(&op_type)
-        && attempts > 0
-        && last_error
-            .as_deref()
-            .is_none_or(|e| e.starts_with(UNCONFIRMED_CREATE_PREFIX));
+        && (unconfirmed != 0
+            || last_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(UNCONFIRMED_CREATE_PREFIX)));
     if !still_unconfirmed {
         return Err(Error::other(
             "Stale decision: operation is no longer awaiting confirmation",
@@ -282,10 +404,29 @@ pub fn resolve_unconfirmed_op_with_remap(
             ));
         }
     }
+    if let Some(exp_tok) = expected_decision_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let tid = target_id.as_deref().unwrap_or("");
+        let dep_fp = dependent_fingerprint_conn(&tx, account_id, seq, tid)?;
+        let live_tok = compute_decision_token(attempts, state_version, &dep_fp);
+        if exp_tok != live_tok {
+            return Err(Error::other(
+                "Stale decision: operation or queued edits changed; please refresh",
+            ));
+        }
+    }
 
     if !discard {
+        // C03: NEVER reset `attempts` to 0 on retry — keep `attempts` monotonic forever
+        // and advance `state_version` so any older decision token or attempts count is rejected.
         tx.execute(
-            "UPDATE pending_ops SET attempts=0, last_error=NULL WHERE account_id=?1 AND seq=?2",
+            "UPDATE pending_ops
+             SET unconfirmed=0,
+                 state_version=state_version+1,
+                 last_error=NULL
+             WHERE account_id=?1 AND seq=?2",
             params![account_id, seq],
         )
         .map_err(Error::other)?;
@@ -298,12 +439,6 @@ pub fn resolve_unconfirmed_op_with_remap(
         });
     }
 
-    tx.execute(
-        "DELETE FROM pending_ops WHERE account_id=?1 AND seq=?2",
-        params![account_id, seq],
-    )
-    .map_err(Error::other)?;
-
     let matched = matched_remote_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -312,6 +447,26 @@ pub fn resolve_unconfirmed_op_with_remap(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+
+    // C01: Refuse to link/remap a temporary create onto an ID already owned by another local item/folder.
+    if let (Some(temp_id), Some(real_id)) = (
+        target_id.as_deref().filter(|s| !s.is_empty()),
+        matched.as_deref(),
+    ) {
+        if real_id == temp_id
+            || target_id_already_owned_locally_tx(&tx, account_id, &op_type, real_id)?
+        {
+            return Err(Error::other(
+                "Target remote item already exists in your local vault; refusing to overwrite existing item",
+            ));
+        }
+    }
+
+    tx.execute(
+        "DELETE FROM pending_ops WHERE account_id=?1 AND seq=?2",
+        params![account_id, seq],
+    )
+    .map_err(Error::other)?;
 
     if let Some(temp_id) = target_id.as_deref().filter(|s| !s.is_empty()) {
         if let Some(real_id) = matched.as_deref() {
@@ -584,7 +739,7 @@ pub fn commit_cipher_delta(
     op_kind: &str,
     target: Option<&str>,
     payload: &str,
-) -> Result<()> {
+) -> Result<u64> {
     let cipher_json = cipher.map(serde_json::to_string).transpose()?;
     let now = Utc::now().timestamp();
     let mut db = open_db().map_err(Error::other)?;
@@ -600,20 +755,31 @@ pub fn commit_cipher_delta(
     let Some(is_demo) = is_demo else {
         return Err(Error::other("Account no longer exists"));
     };
+    let current_ver: i64 = tx
+        .query_row(
+            "SELECT local_version FROM account_cipher_deltas WHERE account_id=?1 AND cipher_id=?2",
+            params![account_id, cipher_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Error::other)?
+        .unwrap_or(0);
+    let next_ver = current_ver.saturating_add(1);
     tx.execute(
-        "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at, local_version)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(account_id, cipher_id) DO UPDATE SET
              cipher_json = excluded.cipher_json,
-             updated_at = excluded.updated_at",
-        params![account_id, cipher_id, cipher_json, now],
+             updated_at = excluded.updated_at,
+             local_version = excluded.local_version",
+        params![account_id, cipher_id, cipher_json, now, next_ver],
     )
     .map_err(Error::other)?;
     if is_demo == 0 {
         enqueue(&tx, account_id, op_kind, target, payload).map_err(Error::other)?;
     }
     tx.commit().map_err(Error::other)?;
-    Ok(())
+    Ok(next_ver as u64)
 }
 
 // Persist only the changed cipher delta on the hot save path without rewriting `accounts.sync_json`.
@@ -622,16 +788,16 @@ pub fn save_cipher(
     raw: crate::types::RawCipher,
     kind: &str,
     payload: &str,
-) -> Result<()> {
+) -> Result<u64> {
     let id = raw.id.clone();
-    commit_cipher_delta(&rec.id, &id, Some(&raw), kind, Some(&id), payload)?;
+    let new_ver = commit_cipher_delta(&rec.id, &id, Some(&raw), kind, Some(&id), payload)?;
     let rows = &mut rec.encrypted_sync.ciphers;
     if let Some(index) = rows.iter().position(|c| c.id == id) {
         rows[index] = raw;
     } else {
         rows.push(raw);
     }
-    Ok(())
+    Ok(new_ver)
 }
 
 pub fn commit(
@@ -685,6 +851,27 @@ fn merge_cipher_update_payload(prev_op: &str, prev_payload: &str, new_payload: &
     new_val.to_string()
 }
 
+fn bump_referenced_creates(
+    tx: &Connection,
+    account_id: &str,
+    exclude_seq: i64,
+    target: Option<&str>,
+    payload: &str,
+) -> rusqlite::Result<()> {
+    let target_str = target.unwrap_or("");
+    tx.execute(
+        "UPDATE pending_ops
+         SET state_version = state_version + 1
+         WHERE account_id = ?1
+           AND seq != ?2
+           AND op_type IN ('create_cipher', 'create_org_cipher', 'create_folder')
+           AND target_id IS NOT NULL AND target_id != ''
+           AND (target_id = ?3 OR instr(?4, target_id) > 0)",
+        params![account_id, exclude_seq, target_str, payload],
+    )?;
+    Ok(())
+}
+
 // Only compact adjacent writes. A move, share or a folder creation between two
 // edits can introduce dependencies that must keep their position in the FIFO.
 fn enqueue(
@@ -715,21 +902,24 @@ fn enqueue(
                     ("create_cipher" | "update_cipher", "update_cipher") => {
                         let merged = merge_cipher_update_payload(prev.as_str(), &prev_payload, payload);
                         tx.execute(
-                            "UPDATE pending_ops SET payload_json=?1 WHERE seq=?2",
+                            "UPDATE pending_ops SET payload_json=?1, state_version=state_version+1 WHERE seq=?2",
                             params![merged, seq],
                         )?;
+                        bump_referenced_creates(tx, id, seq, target, &merged)?;
                         return Ok(());
                     }
                     ("create_folder" | "rename_folder", "rename_folder") => {
                         tx.execute(
-                            "UPDATE pending_ops SET payload_json=?1 WHERE seq=?2",
+                            "UPDATE pending_ops SET payload_json=?1, state_version=state_version+1 WHERE seq=?2",
                             params![payload, seq],
                         )?;
+                        bump_referenced_creates(tx, id, seq, target, payload)?;
                         return Ok(());
                     }
                     ("create_cipher", "permanent_delete_cipher")
                     | ("soft_delete_cipher", "restore_cipher") => {
                         tx.execute("DELETE FROM pending_ops WHERE seq=?1", [seq])?;
+                        bump_referenced_creates(tx, id, -1, target, payload)?;
                         return Ok(());
                     }
                     _ => {}
@@ -737,14 +927,20 @@ fn enqueue(
             }
         }
     }
-    tx.execute("INSERT INTO pending_ops(account_id,op_type,target_id,payload_json,created_at) VALUES(?1,?2,?3,?4,?5)",params![id,kind,target,payload,Utc::now().timestamp()])?;
+    tx.execute(
+        "INSERT INTO pending_ops(account_id,op_type,target_id,payload_json,created_at,unconfirmed,state_version)
+         VALUES(?1,?2,?3,?4,?5,0,1)",
+        params![id, kind, target, payload, Utc::now().timestamp()],
+    )?;
+    let inserted_seq = tx.last_insert_rowid();
+    bump_referenced_creates(tx, id, inserted_seq, target, payload)?;
     Ok(())
 }
 
 pub fn next(id: &str) -> Result<Option<PendingOpRecord>> {
     let db = open_db().map_err(Error::other)?;
     db.query_row(
-        "SELECT seq,op_type,target_id,payload_json,created_at,attempts,last_error
+        "SELECT seq,op_type,target_id,payload_json,created_at,attempts,unconfirmed,state_version,last_error
         FROM pending_ops WHERE account_id=?1 ORDER BY seq LIMIT 1",
         [id],
         |r| {
@@ -756,7 +952,9 @@ pub fn next(id: &str) -> Result<Option<PendingOpRecord>> {
                 payload_json: r.get(3)?,
                 created_at: r.get(4)?,
                 attempts: r.get(5)?,
-                last_error: r.get(6)?,
+                unconfirmed: r.get::<_, i64>(6)? != 0,
+                state_version: r.get(7)?,
+                last_error: r.get(8)?,
             })
         },
     )
@@ -772,14 +970,28 @@ pub fn claim(op: &PendingOpRecord) -> Result<()> {
     let db = open_db().map_err(Error::other)?;
     let changed = if is_create_op(&op.op_type) {
         db.execute(
-            "UPDATE pending_ops SET attempts=attempts+1, last_error=?4 WHERE seq=?1 AND attempts=?2 AND payload_json=?3",
-            params![op.seq, op.attempts, op.payload_json, UNCONFIRMED_CREATE_DISPATCHED_MSG],
+            "UPDATE pending_ops
+             SET attempts=attempts+1,
+                 state_version=state_version+1,
+                 unconfirmed=1,
+                 last_error=?5
+             WHERE seq=?1 AND attempts=?2 AND state_version=?3 AND payload_json=?4",
+            params![
+                op.seq,
+                op.attempts,
+                op.state_version,
+                op.payload_json,
+                UNCONFIRMED_CREATE_DISPATCHED_MSG
+            ],
         )
         .map_err(Error::other)?
     } else {
         db.execute(
-            "UPDATE pending_ops SET attempts=attempts+1 WHERE seq=?1 AND attempts=?2 AND payload_json=?3",
-            params![op.seq, op.attempts, op.payload_json],
+            "UPDATE pending_ops
+             SET attempts=attempts+1,
+                 state_version=state_version+1
+             WHERE seq=?1 AND attempts=?2 AND state_version=?3 AND payload_json=?4",
+            params![op.seq, op.attempts, op.state_version, op.payload_json],
         )
         .map_err(Error::other)?
     };
@@ -832,15 +1044,15 @@ fn remap(tx: &Connection, account: &str, old: &str, new: &str) -> Result<()> {
 }
 
 fn remap_cipher_deltas(tx: &Connection, account: &str, old: &str, new: &str) -> Result<()> {
-    let existing: Option<Option<String>> = tx
+    let existing: Option<(Option<String>, i64)> = tx
         .query_row(
-            "SELECT cipher_json FROM account_cipher_deltas WHERE account_id=?1 AND cipher_id=?2",
+            "SELECT cipher_json, local_version FROM account_cipher_deltas WHERE account_id=?1 AND cipher_id=?2",
             params![account, old],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(Error::other)?;
-    if let Some(cipher_json) = existing {
+    if let Some((cipher_json, local_version)) = existing {
         let updated_json = match cipher_json {
             Some(raw) => {
                 let mut body: Value = serde_json::from_str(&raw)?;
@@ -855,12 +1067,13 @@ fn remap_cipher_deltas(tx: &Connection, account: &str, old: &str, new: &str) -> 
         )
         .map_err(Error::other)?;
         tx.execute(
-            "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at, local_version)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(account_id, cipher_id) DO UPDATE SET
                  cipher_json = excluded.cipher_json,
-                 updated_at = excluded.updated_at",
-            params![account, new, updated_json, Utc::now().timestamp()],
+                 updated_at = excluded.updated_at,
+                 local_version = MAX(account_cipher_deltas.local_version, excluded.local_version)",
+            params![account, new, updated_json, Utc::now().timestamp(), local_version],
         )
         .map_err(Error::other)?;
     }
@@ -992,11 +1205,12 @@ pub fn acknowledge_cipher_remap(
         if let Some(cipher) = remapped_cipher {
             let cipher_json = serde_json::to_string(cipher)?;
             tx.execute(
-                "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at, local_version)
+                 VALUES (?1, ?2, ?3, ?4, 0)
                  ON CONFLICT(account_id, cipher_id) DO UPDATE SET
                      cipher_json = excluded.cipher_json,
-                     updated_at = excluded.updated_at",
+                     updated_at = excluded.updated_at,
+                     local_version = MAX(account_cipher_deltas.local_version, excluded.local_version)",
                 params![op.account_id, new, cipher_json, now],
             )
             .map_err(Error::other)?;

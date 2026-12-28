@@ -2,6 +2,21 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.3] - 2026-12-28
+
+### Fixed
+- **Strict Candidate Verification & Local-ID Overwrite Protection**: Excluded already-tracked local vault IDs from unconfirmed create server candidates, required full in-memory field & creation-window verification (including URIs, password/notes, and non-empty distinguishing fields) before marking a match as exact, refused linking a temp create to an already-owned local item ID, and displayed website, username, folder, and creation time on Desktop and Android candidate cards.
+- **Local Concurrent Edit Protection (`localVersion`)**: Added an independent monotonic `localVersion` persisted across SQLite `account_cipher_deltas`, restarts, temp-ID remaps, and queue coalescing so a stale editor copy sharing the same server `revisionDate` can never overwrite a newer local password or secret edit.
+- **Monotonic Create Attempts & Transactional Decision Tokens**: Stopped resetting `attempts` to `0` on retry, added monotonic `stateVersion` + SHA-256 dependent-op `decisionToken` re-verified inside SQLite transactions, and ensured stale discard/link confirmations after retry or queued edit changes are always rejected.
+- **Malformed HTTP 200 Create Response Safety**: Kept `UNCONFIRMED_CREATE` paused whenever a create request fails with a decode error, empty body, or missing/empty ID (clearing unconfirmed state only on explicit client rejections), preventing duplicate item creation on subsequent syncs.
+- **Android Disk-Backed Passkey Persistence Verification**: Added `verify_persisted_passkey` in Rust Mobile FFI to re-read and decrypt newly saved passkeys directly from committed SQLite storage before returning success to Android Credential Manager while preserving offline passkey creation.
+- **V2 Explicit Rejection Marker Cleanup**: Preserved HTTP status codes in `send_project_change` and cleared `UnconfirmedWriteMarker` on explicit pre-write 4xx validation rejections while retaining the warning for uncertain network/timeout/5xx and post-write verification failures.
+- **Codemagic macOS DMG Packaging**: Set `"publish": null` and `repository` in `apps/desktop/package.json` and isolated `GH_TOKEN` during `electron-builder` packaging in `codemagic.yaml`, fixing the `Cannot read properties of null (reading 'channel')` DMG build failure.
+
+### Performance & UX
+- **Partial SQLite Index for Unconfirmed Creates**: Added `idx_pending_ops_account_unconfirmed_seq` partial index (`WHERE unconfirmed = 1`) for O(1) unconfirmed-queue lookups regardless of total queue size.
+- **Cleaner Reconciliation & Login UI**: Distinguished single unverified candidates from multiple matches in Desktop and Android dialogs, and removed the out-of-scope account registration tab from Desktop's login screen.
+
 ## [1.3.2] - 2026-12-28
 
 ### Added

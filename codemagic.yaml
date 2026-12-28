@@ -75,7 +75,7 @@ workflows:
           set -euo pipefail
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm --prefix apps/desktop run build
-          (cd apps/desktop && npx --yes electron-builder --mac dmg --arm64 --publish never)
+          (cd apps/desktop && env -u GH_TOKEN -u GITHUB_TOKEN npx --yes electron-builder --mac dmg --arm64 --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
           ls -lh release-artifacts
 

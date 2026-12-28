@@ -637,6 +637,7 @@ impl Content {
             revision_date: raw.revision_date.clone(),
             deleted_date: raw.deleted_date.clone(),
             archived_date: raw.archived_date.clone(),
+            local_version: None,
             login,
             fields,
             identity: (ty=="identity").then(||details(&self.type_data)).transpose()?,

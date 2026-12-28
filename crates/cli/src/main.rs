@@ -687,6 +687,7 @@ async fn main() -> Result<()> {
                 revision_date: None,
                 deleted_date: None,
                 archived_date: None,
+                local_version: None,
             };
             if let Some(resp) = try_send_ipc(IpcCommand::SaveItem { item: item.clone() }).await? {
                 match resp {

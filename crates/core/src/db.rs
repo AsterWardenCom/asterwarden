@@ -56,7 +56,52 @@ pub struct PendingOpRecord {
     pub payload_json: String,
     pub created_at: i64,
     pub attempts: i64,
+    pub unconfirmed: bool,
+    pub state_version: i64,
     pub last_error: Option<String>,
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn ensure_schema_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_has_column(conn, "pending_ops", "unconfirmed")? {
+        conn.execute_batch(
+            "ALTER TABLE pending_ops ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0;
+             UPDATE pending_ops
+             SET unconfirmed = 1
+             WHERE attempts > 0
+               AND (last_error IS NULL OR last_error LIKE 'UNCONFIRMED_CREATE:%')
+               AND op_type IN ('create_cipher', 'create_org_cipher', 'create_folder');",
+        )?;
+    }
+    if !table_has_column(conn, "pending_ops", "state_version")? {
+        conn.execute(
+            "ALTER TABLE pending_ops ADD COLUMN state_version INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "account_cipher_deltas", "local_version")? {
+        conn.execute(
+            "ALTER TABLE account_cipher_deltas ADD COLUMN local_version INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_pending_ops_account_unconfirmed_seq
+         ON pending_ops(account_id, seq) WHERE unconfirmed = 1",
+        [],
+    )?;
+    Ok(())
 }
 
 pub fn open_db() -> rusqlite::Result<Connection> {
@@ -98,6 +143,8 @@ pub fn open_db() -> rusqlite::Result<Connection> {
              payload_json TEXT NOT NULL,
              created_at INTEGER NOT NULL,
              attempts INTEGER NOT NULL DEFAULT 0,
+             unconfirmed INTEGER NOT NULL DEFAULT 0,
+             state_version INTEGER NOT NULL DEFAULT 1,
              last_error TEXT
          );
 
@@ -112,6 +159,7 @@ pub fn open_db() -> rusqlite::Result<Connection> {
              cipher_id TEXT NOT NULL,
              cipher_json TEXT,
              updated_at INTEGER NOT NULL,
+             local_version INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (account_id, cipher_id)
          );
 
@@ -121,6 +169,7 @@ pub fn open_db() -> rusqlite::Result<Connection> {
          );",
     )?;
 
+    ensure_schema_migrations(&conn)?;
     migrate_legacy_json_if_needed(&conn);
     Ok(conn)
 }
@@ -334,6 +383,34 @@ fn apply_cipher_deltas(conn: &Connection, rec: &mut StoredAccountRecord) -> rusq
     Ok(())
 }
 
+pub fn load_cipher_local_versions(
+    account_id: &str,
+) -> std::collections::HashMap<String, u64> {
+    let mut versions = std::collections::HashMap::new();
+    if account_id.is_empty() {
+        return versions;
+    }
+    let Ok(conn) = open_db() else {
+        return versions;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT cipher_id, local_version FROM account_cipher_deltas
+         WHERE account_id = ?1 AND cipher_json IS NOT NULL",
+    ) else {
+        return versions;
+    };
+    if let Ok(rows) = stmt.query_map(params![account_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }) {
+        for (cid, ver) in rows.flatten() {
+            if ver > 0 {
+                versions.insert(cid, ver as u64);
+            }
+        }
+    }
+    versions
+}
+
 pub fn load_all_accounts() -> Vec<StoredAccountRecord> {
     let Ok(conn) = open_db() else {
         return Vec::new();
@@ -477,7 +554,7 @@ pub fn list_pending_ops(account_id: &str) -> Vec<PendingOpRecord> {
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
-        "SELECT seq, account_id, op_type, target_id, payload_json, created_at, attempts, last_error
+        "SELECT seq, account_id, op_type, target_id, payload_json, created_at, attempts, unconfirmed, state_version, last_error
          FROM pending_ops
          WHERE account_id = ?1
          ORDER BY seq ASC",
@@ -493,7 +570,9 @@ pub fn list_pending_ops(account_id: &str) -> Vec<PendingOpRecord> {
             payload_json: r.get(4)?,
             created_at: r.get(5)?,
             attempts: r.get(6)?,
-            last_error: r.get(7)?,
+            unconfirmed: r.get::<_, i64>(7)? != 0,
+            state_version: r.get(8)?,
+            last_error: r.get(9)?,
         })
     })
     .ok()
@@ -513,12 +592,16 @@ pub fn count_pending_ops(account_id: &str) -> usize {
     .unwrap_or(0) as usize
 }
 
-pub fn mark_pending_op_error(seq: i64, err: &str) -> std::io::Result<()> {
+pub fn mark_pending_op_error(seq: i64, err: &str, unconfirmed: bool) -> std::io::Result<()> {
     let conn = open_db().map_err(std::io::Error::other)?;
     let changed = conn
         .execute(
-            "UPDATE pending_ops SET last_error = ?2 WHERE seq = ?1",
-            params![seq, err],
+            "UPDATE pending_ops
+             SET last_error = ?2,
+                 unconfirmed = ?3,
+                 state_version = state_version + 1
+             WHERE seq = ?1",
+            params![seq, err, if unconfirmed { 1i64 } else { 0i64 }],
         )
         .map_err(std::io::Error::other)?;
     if changed != 1 {
@@ -678,5 +761,70 @@ impl From<StoredAccountRecord> for EncryptedDiskState {
             tokens: r.tokens,
             encrypted_sync: r.encrypted_sync,
         }
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn schema_migration_is_idempotent_and_backfills_legacy_unconfirmed_creates() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Simulate pre-1.3.3 schema without `unconfirmed`, `state_version`, `local_version`
+        conn.execute_batch(
+            "CREATE TABLE pending_ops (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 account_id TEXT NOT NULL,
+                 op_type TEXT NOT NULL,
+                 target_id TEXT,
+                 payload_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 last_error TEXT
+             );
+             CREATE TABLE account_cipher_deltas (
+                 account_id TEXT NOT NULL,
+                 cipher_id TEXT NOT NULL,
+                 cipher_json TEXT,
+                 updated_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, cipher_id)
+             );
+             INSERT INTO pending_ops (account_id, op_type, target_id, payload_json, created_at, attempts, last_error)
+             VALUES
+                 ('acc1', 'create_cipher', 'tmp-1', '{}', 100, 1, NULL),
+                 ('acc1', 'create_folder', 'tmp-2', '{}', 101, 1, 'UNCONFIRMED_CREATE:timeout'),
+                 ('acc1', 'create_cipher', 'tmp-3', '{}', 102, 1, 'HTTP 400 Bad Request'),
+                 ('acc1', 'create_cipher', 'tmp-4', '{}', 103, 0, NULL),
+                 ('acc1', 'update_cipher', 'id-5', '{}', 104, 1, NULL);",
+        )
+        .unwrap();
+
+        ensure_schema_migrations(&conn).unwrap();
+        // Second call must be completely idempotent
+        ensure_schema_migrations(&conn).unwrap();
+
+        assert!(table_has_column(&conn, "pending_ops", "unconfirmed").unwrap());
+        assert!(table_has_column(&conn, "pending_ops", "state_version").unwrap());
+        assert!(table_has_column(&conn, "account_cipher_deltas", "local_version").unwrap());
+
+        let mut stmt = conn
+            .prepare("SELECT target_id, unconfirmed, state_version FROM pending_ops ORDER BY seq ASC")
+            .unwrap();
+        let rows: Vec<(String, i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("tmp-1".into(), 1, 1),
+                ("tmp-2".into(), 1, 1),
+                ("tmp-3".into(), 0, 1),
+                ("tmp-4".into(), 0, 1),
+                ("id-5".into(), 0, 1),
+            ]
+        );
     }
 }

@@ -285,6 +285,10 @@ class AppI18n(val pref: String) {
         return when {
             "stale decision" in lower ->
                 l("该待确认操作状态已变化，已自动刷新最新状态", "This operation has already changed. Status refreshed.")
+            "already exists in your local vault" in lower ->
+                l("目标服务器项目已存在于本地密码库中，已拒绝覆盖现有项目", "Target server item already exists in your local vault; refused to overwrite existing item.")
+            "modified locally by another edit" in lower ->
+                l("该项目已被其他本地编辑修改，请重新打开后再保存", "This item was modified locally by another edit. Reopen it before saving.")
             "unconfirmed_create" in lower ->
                 l("存在待核对的新建操作，请先检查服务器", "A pending create needs review. Please check the server first.")
             "v2_write_unconfirmed" in lower ->

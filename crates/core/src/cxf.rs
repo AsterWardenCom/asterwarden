@@ -485,6 +485,7 @@ pub fn import_cxf_json(raw: &str) -> Result<(Vec<VaultItem>, Vec<String>), Strin
                 revision_date: None,
                 deleted_date: None,
                 archived_date: None,
+                local_version: None,
             });
         }
     }
@@ -532,6 +533,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         let json = export_cxf_json(&[item], &[], "dev@example.com");

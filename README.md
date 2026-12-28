@@ -40,7 +40,8 @@ Aster Warden natively implements both Bitwarden account encryption protocols and
 - **Memory Hygiene**: Sensitive key buffers implement `zeroize::ZeroizeOnDrop` and are immediately wiped on vault lock, OS sleep/screen-lock, or idle timeout.
 - **OS-Bound Secret Protection**: Biometric unlock keys and tokens are protected with Windows DPAPI / Windows Hello, macOS Keychain / Touch ID, Android Keystore (`BiometricPrompt`), and Linux Secret Service.
 - **Closed Shadow DOM Autofill**: Browser extension inline autofill & Passkey overlays render inside closed Shadow DOM roots to prevent hostile page scripts from reading or spoofing UI elements.
-- **SHA-256 Verified Updates**: Desktop update notifications fetch static metadata (`https://www.asterwarden.com/updates/latest.json`) with zero telemetry and enforce constant-time `SHA-256` verification before launching any installer.
+- **SHA-256 Verified Updates**: Desktop update checks fetch static metadata (`https://www.asterwarden.com/updates/latest.json`) with zero telemetry, automatically re-check on foreground wakeup / sleep resume / screen unlock, display release notes in all 8 supported languages, and enforce constant-time `SHA-256` verification before launching any installer.
+- **Sync Safety & Conflict Protection**: Enforces server `revisionDate` and independent local `localVersion` concurrency checks, provides read-only server reconciliation for unconfirmed creations without losing subsequent local password/passkey edits, and verifies Android passkey persistence directly against committed SQLite storage.
 
 ### Clients & Capabilities
 
@@ -78,8 +79,7 @@ asterwarden/
 │   ├── android/         # Native Android Jetpack Compose app
 │   └── website/         # Official documentation & product website (builds into `site/`)
 ├── site/                # Static GitHub Pages output (`www.asterwarden.com`, `updates/latest.json`)
-├── scripts/             # Version sync, Android FFI build, and update manifest generator
-└── .github/workflows/   # CI, multi-platform Releases, and GitHub Pages workflows (GitHub-hosted runners)
+└── scripts/             # Version sync, Android FFI build, and update manifest generator
 ```
 
 ---
@@ -127,23 +127,12 @@ Desktop installers bundle both `asterwarden-engine` and `aw` (`resources/bin/aw`
 # Windows (NSIS + Portable)
 npm --prefix apps/desktop run package:win
 
-# macOS (.dmg)
+# macOS Apple Silicon (.dmg)
 npm --prefix apps/desktop run package:mac
 
 # Linux (AppImage + .deb)
 npm --prefix apps/desktop run package:linux
 ```
-
----
-
-## CI/CD & Releases
-
-All GitHub Actions workflows in `.github/workflows/` run on standard **GitHub-hosted runners** (`ubuntu-latest`, `windows-latest`, `macos-latest`) via manual `workflow_dispatch`:
-
-- `ci.yml` — Rust 3-configuration feature-matrix tests (`v2-create` default, V1-only, V2 read-only) & Engine/CLI build, Extension tests/build, Desktop UI build, Website build, and Android JNI/APK build.
-- `release.yml` — Unified multi-platform Release build that publishes installers, CLI archives, Extension `.zip`, Android `.apk`, `SHA256SUMS.txt`, and `latest.json` to GitHub Releases.
-- `release-desktop-windows.yml`, `release-desktop-macos.yml`, `release-desktop-linux.yml`, `release-extension.yml`, `release-android.yml` — Per-platform Release workflows.
-- `pages.yml` — Deploys `site/` to GitHub Pages (`www.asterwarden.com`).
 
 ---
 

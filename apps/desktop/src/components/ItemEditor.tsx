@@ -330,7 +330,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
 
   useEffect(() => {
     setSaveBanner(null);
-  }, [initialItem?.id, initialItem?.revisionDate]);
+  }, [initialItem?.id, initialItem?.revisionDate, initialItem?.localVersion]);
 
   const handleReloadLatest = async () => {
     if (!onReloadLatest || reloadingLatest) return;
@@ -421,6 +421,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
       attachments: initialItem?.attachments ?? [],
       creationDate: initialItem?.creationDate ?? null,
       revisionDate: initialItem?.revisionDate ?? null,
+      localVersion: initialItem?.localVersion,
       deletedDate: null,
     };
 

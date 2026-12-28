@@ -1115,6 +1115,7 @@ app.whenReady().then(async () => {
         matchedRemoteId?: string;
         matchedRemoteRevision?: string;
         expectedAttempts?: number;
+        expectedDecisionToken?: string;
       },
     ) => {
       if (_ev.sender !== mainWindow?.webContents || _ev.senderFrame !== _ev.sender.mainFrame) {
@@ -1129,6 +1130,9 @@ app.whenReady().then(async () => {
       }
       if (options?.expectedAttempts !== undefined) {
         params.expectedAttempts = options.expectedAttempts;
+      }
+      if (options?.expectedDecisionToken !== undefined) {
+        params.expectedDecisionToken = options.expectedDecisionToken;
       }
       const res = await callEngine<Record<string, unknown>>('resolve_unconfirmed_op', params);
       if (res && typeof res === 'object') {

@@ -153,6 +153,7 @@ data class VaultItem(
     val revisionDate: String? = null,
     val deletedDate: String? = null,
     val archivedDate: String? = null,
+    val localVersion: Long? = null,
 ) {
     fun subtitle(i18n: AppI18n): String = when (cipherType) {
         "Login" -> login?.username?.ifBlank { login.uris.firstOrNull() } ?: i18n.l("登录账号", "Login")
@@ -262,6 +263,8 @@ data class UnconfirmedPendingOp(
     val dependentEditCount: Int = 0,
     val createdAt: Long = 0L,
     val attempts: Long = 0L,
+    val stateVersion: Long = 1L,
+    val decisionToken: String = "",
     val lastError: String = "",
 ) {
     companion object {
@@ -278,6 +281,9 @@ data class RemoteCreateCandidate(
     val id: String = "",
     val name: String = "",
     val subtitle: String = "",
+    val website: String? = null,
+    val folderName: String? = null,
+    val matchReason: String = "",
     val revisionDate: String? = null,
     val creationDate: String? = null,
     val exactMatch: Boolean = false,
@@ -295,6 +301,8 @@ data class RemoteCreateCandidate(
 data class UnconfirmedCreateCheckResult(
     val seq: Long = 0L,
     val attempts: Long = 0L,
+    val stateVersion: Long = 1L,
+    val decisionToken: String = "",
     val opType: String = "",
     val targetId: String = "",
     val localName: String = "",
@@ -307,6 +315,22 @@ data class UnconfirmedCreateCheckResult(
             modelJson.decodeFromString(serializer(), raw)
 
         fun fromJson(element: JsonElement): UnconfirmedCreateCheckResult =
+            modelJson.decodeFromJsonElement(element)
+    }
+}
+
+@Serializable
+data class PersistedPasskeyCheck(
+    val persisted: Boolean,
+    val synced: Boolean = false,
+    val pendingOpsCount: Int = 0,
+    val itemId: String? = null,
+) {
+    companion object {
+        fun fromJson(raw: String): PersistedPasskeyCheck =
+            modelJson.decodeFromString(serializer(), raw)
+
+        fun fromJson(element: JsonElement): PersistedPasskeyCheck =
             modelJson.decodeFromJsonElement(element)
     }
 }

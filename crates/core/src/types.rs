@@ -584,6 +584,17 @@ pub struct VaultItem {
     pub deleted_date: Option<String>,
     #[serde(default)]
     pub archived_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedPasskeyCheck {
+    pub persisted: bool,
+    pub synced: bool,
+    pub pending_ops_count: usize,
+    pub item_id: Option<String>,
 }
 
 impl VaultItem {

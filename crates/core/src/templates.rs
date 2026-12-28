@@ -240,6 +240,7 @@ pub fn build_crypto_wallet_item(
         revision_date: None,
         deleted_date: None,
         archived_date: None,
+        local_version: None,
     }
 }
 
@@ -279,6 +280,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
         assert_eq!(resolve_template_id(&item), Some("database"));
         assert_eq!(

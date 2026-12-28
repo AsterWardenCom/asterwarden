@@ -19,6 +19,7 @@ const api = {
       matchedRemoteId?: string;
       matchedRemoteRevision?: string;
       expectedAttempts?: number;
+      expectedDecisionToken?: string;
     },
   ): Promise<unknown> => ipcRenderer.invoke('vault:resolve-unconfirmed-op', seq, discard, options),
 

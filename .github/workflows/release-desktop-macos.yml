@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.2)'
+        description: 'Release tag version (e.g. v1.3.3)'
         required: true
-        default: 'v1.3.2'
+        default: 'v1.3.3'
       publish_release:
         description: 'Attach macOS DMG & CLI to GitHub Release'
         type: boolean

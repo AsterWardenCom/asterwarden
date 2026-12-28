@@ -268,6 +268,7 @@ pub fn decrypt_cipher(raw: &RawCipher, ring: &KeyRing) -> Result<Option<VaultIte
         revision_date: raw.revision_date.clone(),
         deleted_date: raw.deleted_date.clone(),
         archived_date: raw.archived_date.clone(),
+        local_version: None,
     }))
 }
 
@@ -715,6 +716,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         // 1. Initial creation -> no password history
@@ -811,6 +813,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         // Create cipher with new FIDO2 credential -> encrypted into RawFido2Credential
@@ -952,6 +955,7 @@ mod tests {
             revision_date: None,
             deleted_date: None,
             archived_date: None,
+            local_version: None,
         };
 
         let exported_items = vec![

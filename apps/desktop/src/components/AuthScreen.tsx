@@ -15,7 +15,6 @@ import {
   Plus,
   ShieldCheck,
   Smartphone,
-  UserPlus,
   X,
 } from 'lucide-react';
 import { AsterLogo } from './BrandMark';
@@ -38,7 +37,7 @@ interface AuthScreenProps {
   onToast: (msg: string) => void;
 }
 
-type AuthTab = 'password' | 'device' | 'apikey' | 'register';
+type AuthTab = 'password' | 'device' | 'apikey';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   snapshot,
@@ -74,11 +73,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return () => { window.removeEventListener('blur', hide); window.clearTimeout(timer); };
   }, [showPwd]);
 
-  // API key & Registration fields
+  // API key fields
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regHint, setRegHint] = useState('');
 
   // 2FA & Device Login state
   const [challenge, setChallenge] = useState<AuthChallenge | null>(null);
@@ -461,41 +458,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email.trim() || password.length < 12) {
-      setError(
-        L(
-          '请输入有效邮箱，且主密码至少 12 位',
-          'Please enter a valid email and a master password of at least 12 characters',
-        ),
-      );
-      return;
-    }
-    setError(null);
-    setBusy(
-      L(
-        '正在本地生成 2048 位 RSA 密钥对与加密主密钥并注册...',
-        'Generating 2048-bit RSA keys and registering account...',
-      ),
-    );
-    try {
-      await window.asterwarden.invoke('register_account', {
-        server: currentServer(),
-        email: email.trim(),
-        name: regName.trim() || email.split('@')[0],
-        password,
-        hint: regHint.trim() || null,
-      });
-      onToast(L('账号注册成功！正在自动登录...', 'Account created! Signing in...'));
-      setAuthTab('password');
-      await submitLogin();
-    } catch (err) {
-      setBusy(null);
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleSwitchAccount = async (accountId: string) => {
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('switch_account', { accountId });
@@ -757,7 +719,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               />
             </div>
           ) : (
-            /* LOGIN / 2FA / DEVICE / API KEY / REGISTER */
+            /* LOGIN / 2FA / DEVICE / API KEY */
             <div className="space-y-4">
               {!challenge && (
                 <>
@@ -802,7 +764,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       { id: 'password', label: L('主密码', 'Master Password') },
                       { id: 'device', label: L('设备推送登录', 'Login with Device') },
                       { id: 'apikey', label: 'API Key' },
-                      { id: 'register', label: L('注册新账号', 'Create Account') },
                     ].map((t) => (
                       <button
                         key={t.id}
@@ -1069,7 +1030,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </button>
                   )}
                 </form>
-              ) : authTab === 'apikey' ? (
+              ) : (
                 <form onSubmit={handleApiKeyLogin} className="space-y-3">
                   <input
                     type="text"
@@ -1099,45 +1060,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   >
                     <KeyRound className="w-4 h-4" />
                     {L('使用 API Key 登录', 'Sign in with API Key')}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleRegister} className="space-y-3">
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder={L('邮箱地址', 'Email address')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <input
-                    type="text"
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder={L('显示昵称（选填）', 'Display name (optional)')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={L('设置主密码（至少 12 位）', 'Master password (at least 12 characters)')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <input
-                    type="text"
-                    value={regHint}
-                    onChange={(e) => setRegHint(e.target.value)}
-                    placeholder={L('主密码提示（选填）', 'Master password hint (optional)')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!!busy}
-                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    {L('注册零知识账号', 'Create Zero-Knowledge Account')}
                   </button>
                 </form>
               )}

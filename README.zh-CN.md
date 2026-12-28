@@ -42,7 +42,8 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 - **内存即时清零**：核心密钥缓冲实现 `zeroize::ZeroizeOnDrop`，在手动锁定、空闲超时、系统休眠或锁屏时即时逐字节覆写清零。
 - **系统级硬件绑定**：生物识别密钥与会话令牌由 Windows DPAPI / Windows Hello、macOS Keychain / Touch ID、Android Keystore（`BiometricPrompt`）或 Linux Secret Service 保护。
 - **封闭式 Shadow DOM 自动填充**：浏览器扩展的内联自动填充浮层与 Passkey 确认窗均运行在 Closed Shadow DOM 内，防止恶意页面脚本读取或伪造交互界面。
-- **SHA-256 强校验更新**：桌面端升级检测仅匿名拉取静态版本清单（`https://www.asterwarden.com/updates/latest.json`），零遥测；下载安装包后使用常量时间 `SHA-256` 校验，不匹配立即删除文件。
+- **SHA-256 强校验更新**：桌面端升级检测仅匿名拉取静态版本清单（`https://www.asterwarden.com/updates/latest.json`），零遥测，支持前台唤醒/休眠恢复/锁屏解锁自动检测与 8 国语言更新日志展示；下载安装包后执行常量时间 `SHA-256` 校验，不匹配立即删除文件。
+- **同步安全与并发冲突保护**：同时校验服务端 `revisionDate` 与独立本地版本 `localVersion` 防止旧副本覆盖新密码；提供待确认创建项的只读服务器核对与安全关联（完整保留后续本地密码与 Passkey 修改），并在 Android 端执行基于 SQLite 加密存储的 Passkey 落盘直读校验。
 
 ### 全平台客户端矩阵
 
@@ -80,8 +81,7 @@ asterwarden/
 │   ├── android/         # Android 原生 Jetpack Compose 应用
 │   └── website/         # 官网源码（构建输出至 `site/`）
 ├── site/                # GitHub Pages 静态站点产物（`www.asterwarden.com`、`updates/latest.json`）
-├── scripts/             # 版本号同步、Android FFI 编译脚本、更新清单生成器
-└── .github/workflows/   # 基于 GitHub 官方免费 Runner 的 CI、全平台发布与 Pages 部署工作流
+└── scripts/             # 版本号同步、Android FFI 编译脚本、更新清单生成器
 ```
 
 ---
@@ -129,23 +129,12 @@ npm --prefix apps/website run build
 # Windows（NSIS 安装包 + 便携版）
 npm --prefix apps/desktop run package:win
 
-# macOS（.dmg）
+# macOS Apple Silicon（.dmg）
 npm --prefix apps/desktop run package:mac
 
 # Linux（AppImage + .deb）
 npm --prefix apps/desktop run package:linux
 ```
-
----
-
-## CI/CD 与发布流程
-
-`.github/workflows/` 中全部工作流均运行在 **GitHub 官方托管 Runner**（`ubuntu-latest`、`windows-latest`、`macos-latest`）上，通过 `workflow_dispatch` 手动触发：
-
-- `ci.yml`：Rust 三套特性矩阵测试（默认 `v2-create` / 纯 V1 / V2 只读）与引擎/CLI 编译、浏览器扩展测试与打包、桌面端 UI 构建、官网构建及 Android JNI/APK 编译。
-- `release.yml`：全平台统一发版工作流，自动打包各端产物并生成 `SHA256SUMS.txt` 与 `latest.json` 上传至 GitHub Releases。
-- `release-desktop-windows.yml`、`release-desktop-macos.yml`、`release-desktop-linux.yml`、`release-extension.yml`、`release-android.yml`：按平台独立构建发布。
-- `pages.yml`：将 `site/` 部署至 GitHub Pages（`www.asterwarden.com`）。
 
 ---
 

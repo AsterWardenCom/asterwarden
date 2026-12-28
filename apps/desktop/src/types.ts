@@ -93,6 +93,7 @@ export interface VaultItem {
   attachments: DecryptedAttachment[];
   creationDate?: string | null;
   revisionDate?: string | null;
+  localVersion?: number;
   deletedDate?: string | null;
   archivedDate?: string | null;
 }
@@ -202,6 +203,8 @@ export interface UnconfirmedPendingOp {
   dependentEditCount: number;
   createdAt: number;
   attempts: number;
+  stateVersion: number;
+  decisionToken: string;
   lastError: string;
 }
 
@@ -209,14 +212,19 @@ export interface RemoteCreateCandidate {
   id: string;
   name: string;
   subtitle: string;
+  website?: string | null;
+  folderName?: string | null;
   revisionDate?: string | null;
   creationDate?: string | null;
   exactMatch: boolean;
+  matchReason?: string;
 }
 
 export interface UnconfirmedCreateCheckResult {
   seq: number;
   attempts: number;
+  stateVersion: number;
+  decisionToken: string;
   opType: string;
   targetId: string;
   localName: string;
@@ -229,6 +237,7 @@ export interface ResolveUnconfirmedOpOptions {
   matchedRemoteId?: string;
   matchedRemoteRevision?: string;
   expectedAttempts?: number;
+  expectedDecisionToken?: string;
 }
 
 export interface VaultSnapshot {

@@ -552,10 +552,10 @@ export const HomePage: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   fullWidth
-                  onPress={() => setDownloadTarget(L('macOS 桌面端 (Apple Silicon / Intel)', 'Desktop for macOS (.dmg)'))}
+                  onPress={() => setDownloadTarget(L('macOS 桌面端 (Apple Silicon .dmg)', 'Desktop for macOS (Apple Silicon .dmg)'))}
                   className="justify-between rounded-md font-semibold"
                 >
-                  <span>macOS</span>
+                  <span>macOS (Apple Silicon)</span>
                   <span className="font-mono text-[11px] opacity-75">.dmg</span>
                 </Button>
                 <Button

@@ -1,11 +1,15 @@
 {
   "name": "@asterwarden/desktop",
   "productName": "Aster Warden",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Aster Warden Contributors <support@asterwarden.com>",
   "homepage": "https://www.asterwarden.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AsterWardenCom/asterwarden.git"
+  },
   "description": "Aster Warden — Open-Source Bitwarden & Vaultwarden Compatible Password Manager",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -22,6 +26,7 @@
     "appId": "com.asterwarden.desktop",
     "productName": "Aster Warden",
     "electronVersion": "35.7.5",
+    "publish": null,
     "copyright": "Copyright © 2026 Aster Warden Contributors (www.asterwarden.com)",
     "directories": {
       "output": "release"

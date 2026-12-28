@@ -166,6 +166,19 @@ impl VaultService {
 }
 
 #[cfg(feature = "v2-create")]
+fn is_explicit_v2_write_rejection(err: &VaultError) -> bool {
+    match err {
+        VaultError::Api(ApiError::Unauthorized) => true,
+        VaultError::Api(ApiError::NotFound) => true,
+        VaultError::Api(ApiError::Http { status, .. }) => matches!(
+            *status,
+            400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422
+        ),
+        _ => false,
+    }
+}
+
+#[cfg(feature = "v2-create")]
 impl VaultService {
     pub fn can_create_personal(&self) -> bool {
         self.v2_session.is_some()
@@ -210,7 +223,8 @@ impl VaultService {
         let current = |svc: &Self| {
             svc.generation() == epoch && svc.active_account_id() == Some(expected_account)
         };
-        let mut posted = false;
+        let mut write_sent = false;
+        let mut write_accepted = false;
         let mut persisted_marker_id: Option<String> = None;
         let result = async {
             // A password change or rotation between login and creation must stop the POST.
@@ -285,8 +299,11 @@ impl VaultService {
                 created_at: Utc::now().timestamp(),
             })?;
             persisted_marker_id = Some(marker_id);
-            posted = true;
+            // Phase 1: send mutating HTTP request.
+            write_sent = true;
             let response = api.send_project_change(&server, &token, &plan).await?;
+            // Phase 2: write was accepted by the server; now confirm via response ID + read-back.
+            write_accepted = true;
             let id = plan.response_id(response.as_deref(), &fresh)?;
             let mut sync = api.read_snapshot(&server, &token, true).await?;
             plan.confirm(&id, &fresh, &sync)?;
@@ -313,8 +330,9 @@ impl VaultService {
                 let _ = crate::db::remove_unconfirmed_write(mid);
             }
         };
+        let mut result = result;
         if !current(&svc) {
-            if let Ok((_, _, mut view)) = result {
+            if let Ok((_, _, ref mut view)) = result {
                 for item in &mut view.items {
                     item.zeroize_secrets();
                 }
@@ -322,7 +340,10 @@ impl VaultService {
                     item.zeroize_secrets();
                 }
             }
-            if !posted {
+            let explicit_pre_write_reject = write_sent
+                && !write_accepted
+                && matches!(&result, Err(e) if is_explicit_v2_write_rejection(e));
+            if !write_sent || explicit_pre_write_reject {
                 clear_marker();
             }
             return Err(VaultError::Locked);
@@ -338,13 +359,20 @@ impl VaultService {
                 Ok(id)
             }
             Err(VaultError::Api(ApiError::Unauthorized)) => {
-                if !posted {
+                if !write_accepted {
                     clear_marker();
                 }
                 svc.expire_session();
                 Err(ApiError::Unauthorized.into())
             }
-            Err(_) if posted => {
+            Err(e) if write_sent && !write_accepted && is_explicit_v2_write_rejection(&e) => {
+                // C07: Phase 1 explicit 4xx validation/rejection before write -> remove marker
+                // cleanly and surface the concrete error instead of V2_WRITE_UNCONFIRMED.
+                clear_marker();
+                svc.last_sync_error = Some(e.to_string());
+                Err(e)
+            }
+            Err(_) if write_sent => {
                 svc.last_sync_error = Some(
                     "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying.".into(),
                 );
@@ -380,22 +408,36 @@ pub(super) async fn exercise_login() {
     let mut changed = wire.clone();
     changed["profile"]["key"] = json!("2.changed");
     let task = tokio::spawn(async move {
-        for (path, payload) in [
+        for (path, payload, status_line) in [
             (
                 "POST /identity/accounts/prelogin",
                 json!({"kdf":0,"kdfIterations":5000}),
+                "200 OK",
             ),
-            ("POST /identity/connect/token", token),
-            ("GET /api/sync", wire.clone()),
-            ("GET /api/sync", damaged.clone()),
-            ("GET /api/sync", wire.clone()),
+            ("POST /identity/connect/token", token, "200 OK"),
+            ("GET /api/sync", wire.clone(), "200 OK"),
+            ("GET /api/sync", damaged.clone(), "200 OK"),
+            ("GET /api/sync", wire.clone(), "200 OK"),
             #[cfg(feature = "v2-create")]
-            ("GET /api/sync", damaged),
+            ("GET /api/sync", damaged, "200 OK"),
+            // C07: Phase 1 explicit HTTP 400 validation rejection -> clears UnconfirmedWriteMarker!
             #[cfg(feature = "v2-create")]
-            ("GET /api/sync", wire),
+            ("GET /api/sync", wire.clone(), "200 OK"),
             #[cfg(feature = "v2-create")]
-            ("POST /api/ciphers", json!(null)),
-            ("GET /api/sync", changed),
+            ("POST /api/ciphers", json!({"message":"invalid field"}), "400 Bad Request"),
+            // Phase 1 connection drop -> retains UnconfirmedWriteMarker!
+            #[cfg(feature = "v2-create")]
+            ("GET /api/sync", wire.clone(), "200 OK"),
+            #[cfg(feature = "v2-create")]
+            ("POST /api/ciphers", json!(null), "DROP"),
+            // C07: Phase 2 post-write read-back failure after HTTP 200 POST -> retains UnconfirmedWriteMarker!
+            #[cfg(feature = "v2-create")]
+            ("GET /api/sync", wire, "200 OK"),
+            #[cfg(feature = "v2-create")]
+            ("POST /api/ciphers", json!({"id":"11111111-1111-4111-8111-111111111111","organizationId":null}), "200 OK"),
+            #[cfg(feature = "v2-create")]
+            ("GET /api/sync", json!({"error":"server down"}), "503 Service Unavailable"),
+            ("GET /api/sync", changed, "200 OK"),
         ] {
             let (mut conn, _) = timeout(Duration::from_secs(10), listener.accept())
                 .await
@@ -409,7 +451,7 @@ pub(super) async fn exercise_login() {
                 buf.extend_from_slice(&chunk[..n]);
             }
             let request = String::from_utf8_lossy(&buf);
-            assert!(request.starts_with(path));
+            assert!(request.starts_with(path), "expected {path}, got {request}");
             if !path.ends_with("prelogin") {
                 assert!(
                     request
@@ -417,13 +459,12 @@ pub(super) async fn exercise_login() {
                         .contains("bitwarden-client-version: 2026.10.2")
                 );
             }
-            if path == "POST /api/ciphers" {
-                // Drop the connection after accepting the request. Next expected request
-                // must be the manual GET, never a repeated POST.
+            if status_line == "DROP" {
+                // Drop the connection after accepting the request.
                 continue;
             }
             let body = payload.to_string();
-            conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(),body).as_bytes()).await.unwrap();
+            conn.write_all(format!("HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(),body).as_bytes()).await.unwrap();
         }
     });
     let mut svc = VaultService::load();
@@ -475,6 +516,23 @@ pub(super) async fn exercise_login() {
             .await
             .unwrap_err();
         assert!(!bad.to_string().contains("UNCONFIRMED"));
+        // C07: Phase 1 explicit HTTP 400 clears UnconfirmedWriteMarker and does NOT return V2_WRITE_UNCONFIRMED!
+        let rejected_400 = VaultService::change_project(&shared, &id, draft())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                rejected_400,
+                VaultError::Api(ApiError::Http { status: 400, .. })
+            ),
+            "expected ApiError::Http 400, got: {rejected_400}"
+        );
+        assert!(!rejected_400.to_string().contains("V2_WRITE_UNCONFIRMED"));
+        assert!(
+            crate::db::list_unconfirmed_writes(&id).is_empty(),
+            "explicit Phase 1 HTTP 400 must remove UnconfirmedWriteMarker"
+        );
+        // Phase 1 connection drop retains UnconfirmedWriteMarker!
         let lost = VaultService::change_project(&shared, &id, draft())
             .await
             .unwrap_err();
@@ -485,6 +543,13 @@ pub(super) async fn exercise_login() {
         assert!(markers[0].target_id.is_none());
         crate::db::clear_unconfirmed_writes(&id).unwrap();
         assert!(crate::db::list_unconfirmed_writes(&id).is_empty());
+        // C07: Phase 2 post-write read-back failure after 200 POST retains UnconfirmedWriteMarker!
+        let post_read_fail = VaultService::change_project(&shared, &id, draft())
+            .await
+            .unwrap_err();
+        assert_eq!(post_read_fail.to_string(), "V2_WRITE_UNCONFIRMED");
+        assert_eq!(crate::db::list_unconfirmed_writes(&id).len(), 1);
+        crate::db::clear_unconfirmed_writes(&id).unwrap();
         let svc = shared.lock().await;
         assert_eq!(svc.items.len(), 1);
         assert_eq!(svc.items[0].name, "synthetic-item");
@@ -531,6 +596,7 @@ mod lock_epoch_tests {
             collections: Vec::new(),
             sends: Vec::new(),
             id_changes: Default::default(),
+            cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
             sync_in_flight: false,

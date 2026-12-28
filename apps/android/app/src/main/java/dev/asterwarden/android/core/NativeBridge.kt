@@ -274,6 +274,26 @@ object NativeBridge {
             json.decodeFromJsonElement(snapElem)
         }
 
+    suspend fun verifyPersistedPasskey(
+        itemId: String?,
+        credentialId: String,
+    ): Result<PersistedPasskeyCheck> =
+        try {
+            Result.success(
+                invoke(
+                    "verify_persisted_passkey",
+                    buildJsonObject {
+                        if (!itemId.isNullOrBlank()) put("itemId", itemId)
+                        put("credentialId", credentialId)
+                    },
+                ) { json.decodeFromJsonElement(it) },
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+
     suspend fun inspectUnconfirmedCreate(seq: Long): Result<UnconfirmedCreateCheckResult> =
         try {
             Result.success(
@@ -294,6 +314,7 @@ object NativeBridge {
         matchedRemoteId: String? = null,
         matchedRemoteRevision: String? = null,
         expectedAttempts: Long? = null,
+        expectedDecisionToken: String? = null,
     ): VaultSnapshot =
         invoke(
             "resolve_unconfirmed_op",
@@ -303,6 +324,7 @@ object NativeBridge {
                 if (!matchedRemoteId.isNullOrBlank()) put("matchedRemoteId", matchedRemoteId)
                 if (!matchedRemoteRevision.isNullOrBlank()) put("matchedRemoteRevision", matchedRemoteRevision)
                 if (expectedAttempts != null) put("expectedAttempts", expectedAttempts)
+                if (!expectedDecisionToken.isNullOrBlank()) put("expectedDecisionToken", expectedDecisionToken)
             },
         ) { elem ->
             val snapElem = elem.jsonObject["snapshot"] ?: elem

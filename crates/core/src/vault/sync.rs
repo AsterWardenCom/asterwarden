@@ -37,6 +37,11 @@ async fn upload(
     let exec_res: Result<(), ApiError> = match op.op_type.as_str() {
         "create_cipher" => match api.create_cipher(server, token, &payload).await {
             Ok(saved_raw) => {
+                if saved_raw.id.trim().is_empty() {
+                    return Err(VaultError::Custom(
+                        "Server returned empty ID for created item".into(),
+                    ));
+                }
                 outcome = UploadOutcome::Created {
                     new_id: saved_raw.id,
                     server_revision: saved_raw.revision_date,
@@ -61,6 +66,11 @@ async fn upload(
                 .await
             {
                 Ok(saved_raw) => {
+                    if saved_raw.id.trim().is_empty() {
+                        return Err(VaultError::Custom(
+                            "Server returned empty ID for created item".into(),
+                        ));
+                    }
                     outcome = UploadOutcome::Created {
                         new_id: saved_raw.id,
                         server_revision: saved_raw.revision_date,
@@ -149,6 +159,11 @@ async fn upload(
                 .ok_or_else(|| VaultError::Custom("Missing folder name".into()))?;
             match api.create_folder(server, token, enc_name).await {
                 Ok(raw_f) => {
+                    if raw_f.id.trim().is_empty() {
+                        return Err(VaultError::Custom(
+                            "Server returned empty ID for created item".into(),
+                        ));
+                    }
                     outcome = UploadOutcome::Created {
                         new_id: raw_f.id,
                         server_revision: raw_f.revision_date,
@@ -224,14 +239,29 @@ enum InspectTarget {
 struct InspectContext {
     seq: i64,
     attempts: i64,
+    state_version: i64,
+    decision_token: String,
+    created_at: i64,
     op_type: String,
     target_id: String,
     local_name: String,
     dependent_edit_count: usize,
+    existing_local_ids: std::collections::HashSet<String>,
     match_target: InspectTarget,
     user_key: SymmetricKey,
     web_base: String,
     expected_profile_key: String,
+}
+
+fn is_definite_create_rejection(err: &VaultError) -> bool {
+    match err {
+        VaultError::Api(ApiError::Unauthorized | ApiError::NotFound) => true,
+        VaultError::Api(ApiError::Http { status, .. }) => matches!(
+            *status,
+            400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422 | 429
+        ),
+        _ => false,
+    }
 }
 
 fn extract_primary_uri_host(uris: &[String]) -> Option<String> {
@@ -252,6 +282,63 @@ fn extract_primary_uri_host(uris: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+fn primary_website(uris: &[String]) -> Option<String> {
+    uris.iter()
+        .map(|u| u.trim())
+        .find(|u| !u.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalized_uris(uris: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = uris
+        .iter()
+        .map(|u| u.trim().trim_end_matches('/').to_lowercase())
+        .filter(|u| !u.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn within_creation_window(creation_date: Option<&str>, op_created_at: i64) -> bool {
+    let Some(raw) = creation_date.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) else {
+        return true;
+    };
+    dt.timestamp() >= op_created_at.saturating_sub(300)
+}
+
+fn custom_fields_match(local: &VaultItem, remote: &VaultItem) -> bool {
+    let normalize = |item: &VaultItem| -> Vec<(String, String, u8, Option<u32>)> {
+        let mut out: Vec<_> = item
+            .fields
+            .iter()
+            .filter(|f| {
+                !(f.name.trim().is_empty() && f.value.trim().is_empty() && f.field_type != 3)
+            })
+            .map(|f| {
+                (
+                    f.name.trim().to_owned(),
+                    f.value.trim().to_owned(),
+                    f.field_type,
+                    f.linked_id,
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    normalize(local) == normalize(remote)
+}
+
+fn has_non_template_field_value(item: &VaultItem) -> bool {
+    item.fields
+        .iter()
+        .any(|f| !f.name.starts_with("aw:") && !f.value.trim().is_empty())
 }
 
 fn decrypt_create_op_target(
@@ -280,30 +367,45 @@ fn decrypt_create_op_target(
 
 fn match_remote_create_candidates(
     target: &InspectTarget,
+    op_created_at: i64,
+    existing_local_ids: &std::collections::HashSet<String>,
     remote_sync: &SyncResponse,
     user_key: SymmetricKey,
     web_base: &str,
 ) -> (String, Vec<RemoteCreateCandidate>) {
     let mut bundle = decrypt_sync_vault(remote_sync, user_key, web_base);
+    let folder_names: std::collections::HashMap<String, String> = bundle
+        .folders
+        .iter()
+        .map(|f| (f.id.clone(), f.name.clone()))
+        .collect();
     let mut candidates = Vec::new();
     match target {
         InspectTarget::Folder { name } => {
             let needle = name.trim().to_lowercase();
             if !needle.is_empty() {
                 for rf in &bundle.folders {
+                    // C01: Exclude folders already owned in the local vault.
+                    if existing_local_ids.contains(&rf.id) {
+                        continue;
+                    }
                     if rf.name.trim().to_lowercase() == needle {
                         let rev = remote_sync
                             .folders
                             .iter()
                             .find(|raw| raw.id == rf.id)
                             .and_then(|raw| raw.revision_date.clone());
+                        // C01: Folders only carry a name; never auto-verify as exact_match.
                         candidates.push(RemoteCreateCandidate {
                             id: rf.id.clone(),
                             name: rf.name.clone(),
                             subtitle: String::new(),
+                            website: None,
+                            folder_name: None,
+                            match_reason: "same_name".into(),
                             revision_date: rev,
                             creation_date: None,
-                            exact_match: true,
+                            exact_match: false,
                         });
                     }
                 }
@@ -316,8 +418,18 @@ fn match_remote_create_candidates(
                 .map(|l| l.username.trim().to_lowercase())
                 .unwrap_or_default();
             let local_host = local_login.and_then(|l| extract_primary_uri_host(&l.uris));
+            let local_uris = local_login
+                .map(|l| normalized_uris(&l.uris))
+                .unwrap_or_default();
+            let local_pwd = local_login.map(|l| l.password.as_str()).unwrap_or("");
+            let local_totp = local_login.map(|l| l.totp.trim()).unwrap_or("");
 
             for remote in &bundle.items {
+                // C01: An item ID already tracked in the local vault before/independently of this
+                // create can NEVER be the remote copy of this temp create.
+                if existing_local_ids.contains(&remote.id) {
+                    continue;
+                }
                 if remote.cipher_type != local.cipher_type {
                     continue;
                 }
@@ -326,8 +438,11 @@ fn match_remote_create_candidates(
                 }
                 let remote_name_norm = remote.name.trim().to_lowercase();
                 let name_match = !local_name_norm.is_empty() && remote_name_norm == local_name_norm;
+                let time_ok = within_creation_window(remote.creation_date.as_deref(), op_created_at);
+                let notes_match = remote.notes.trim() == local.notes.trim();
+                let fields_ok = custom_fields_match(local, remote);
 
-                let (matched, exact_match) = match local.cipher_type {
+                let (matched, exact_match, match_reason) = match local.cipher_type {
                     CipherType::Login => {
                         let remote_login = remote.login.as_ref();
                         let remote_user_norm = remote_login
@@ -335,51 +450,179 @@ fn match_remote_create_candidates(
                             .unwrap_or_default();
                         let remote_host =
                             remote_login.and_then(|l| extract_primary_uri_host(&l.uris));
+                        let remote_uris = remote_login
+                            .map(|l| normalized_uris(&l.uris))
+                            .unwrap_or_default();
+                        let remote_pwd = remote_login.map(|l| l.password.as_str()).unwrap_or("");
+                        let remote_totp = remote_login.map(|l| l.totp.trim()).unwrap_or("");
+
                         let username_match =
                             !local_user_norm.is_empty() && remote_user_norm == local_user_norm;
                         let host_match = local_host.is_some() && remote_host == local_host;
+                        let uris_exact = remote_uris == local_uris;
+                        let has_distinguishing = !local_user_norm.is_empty()
+                            || !local_uris.is_empty()
+                            || !local_pwd.is_empty()
+                            || !local.notes.trim().is_empty()
+                            || has_non_template_field_value(local);
+
                         let is_candidate = name_match || (username_match && host_match);
-                        let is_exact = if !local_user_norm.is_empty() {
-                            name_match && username_match
+                        let is_exact = name_match
+                            && time_ok
+                            && has_distinguishing
+                            && remote_user_norm == local_user_norm
+                            && uris_exact
+                            && remote_pwd == local_pwd
+                            && remote_totp == local_totp
+                            && notes_match
+                            && fields_ok;
+                        let reason = if is_exact {
+                            "verified_fields"
+                        } else if username_match || host_match {
+                            "similar_fields"
                         } else {
-                            name_match
-                                && remote_user_norm.is_empty()
-                                && (local_host.is_none() || host_match)
+                            "same_name"
                         };
-                        (is_candidate, is_exact)
+                        (is_candidate, is_exact, reason)
                     }
                     CipherType::SecureNote => {
-                        let is_exact = name_match && remote.notes.trim() == local.notes.trim();
-                        (name_match, is_exact)
+                        let has_distinguishing =
+                            !local.notes.trim().is_empty() || has_non_template_field_value(local);
+                        let is_exact =
+                            name_match && time_ok && has_distinguishing && notes_match && fields_ok;
+                        let reason = if is_exact {
+                            "verified_fields"
+                        } else {
+                            "same_name"
+                        };
+                        (name_match, is_exact, reason)
                     }
                     CipherType::Card => {
-                        let same_num = remote.card.as_ref().map(|c| c.number.trim())
-                            == local.card.as_ref().map(|c| c.number.trim());
-                        (name_match, name_match && same_num)
+                        let lc = local.card.as_ref();
+                        let rc = remote.card.as_ref();
+                        let l_num = lc.map(|c| c.number.trim()).unwrap_or("");
+                        let r_num = rc.map(|c| c.number.trim()).unwrap_or("");
+                        let l_brand = lc.map(|c| c.brand.trim().to_lowercase()).unwrap_or_default();
+                        let r_brand = rc.map(|c| c.brand.trim().to_lowercase()).unwrap_or_default();
+                        let same_num = !l_num.is_empty() && l_num == r_num;
+                        let same_brand = l_brand == r_brand;
+                        let same_holder = lc.map(|c| c.cardholder_name.trim().to_lowercase())
+                            == rc.map(|c| c.cardholder_name.trim().to_lowercase());
+                        let same_exp = lc.map(|c| (c.exp_month.trim(), c.exp_year.trim()))
+                            == rc.map(|c| (c.exp_month.trim(), c.exp_year.trim()));
+                        let same_code =
+                            lc.map(|c| c.code.trim()) == rc.map(|c| c.code.trim());
+                        let is_exact = name_match
+                            && time_ok
+                            && same_num
+                            && same_brand
+                            && same_holder
+                            && same_exp
+                            && same_code
+                            && notes_match
+                            && fields_ok;
+                        let reason = if is_exact {
+                            "verified_fields"
+                        } else if !l_brand.is_empty() && same_brand {
+                            "similar_fields"
+                        } else {
+                            "same_name"
+                        };
+                        (name_match, is_exact, reason)
                     }
                     CipherType::Identity => {
-                        let same_email = remote
-                            .identity
-                            .as_ref()
-                            .map(|i| i.email.trim().to_lowercase())
-                            == local
-                                .identity
-                                .as_ref()
-                                .map(|i| i.email.trim().to_lowercase());
-                        (name_match, name_match && same_email)
+                        let li = local.identity.as_ref();
+                        let ri = remote.identity.as_ref();
+                        let norm = |opt: Option<&crate::types::DecryptedIdentity>| {
+                            opt.map(|i| {
+                                [
+                                    i.first_name.trim().to_lowercase(),
+                                    i.middle_name.trim().to_lowercase(),
+                                    i.last_name.trim().to_lowercase(),
+                                    i.email.trim().to_lowercase(),
+                                    i.phone.trim().to_lowercase(),
+                                    i.company.trim().to_lowercase(),
+                                    i.username.trim().to_lowercase(),
+                                    i.ssn.trim().to_owned(),
+                                    i.passport_number.trim().to_owned(),
+                                    i.license_number.trim().to_owned(),
+                                    i.address1.trim().to_lowercase(),
+                                    i.city.trim().to_lowercase(),
+                                    i.postal_code.trim().to_lowercase(),
+                                    i.country.trim().to_lowercase(),
+                                ]
+                            })
+                        };
+                        let l_email = li.map(|i| i.email.trim().to_lowercase()).unwrap_or_default();
+                        let r_email = ri.map(|i| i.email.trim().to_lowercase()).unwrap_or_default();
+                        let has_distinguishing = li.is_some_and(|i| {
+                            !i.first_name.trim().is_empty()
+                                || !i.last_name.trim().is_empty()
+                                || !i.email.trim().is_empty()
+                                || !i.phone.trim().is_empty()
+                                || !i.username.trim().is_empty()
+                                || !i.ssn.trim().is_empty()
+                                || !i.passport_number.trim().is_empty()
+                                || !i.license_number.trim().is_empty()
+                        });
+                        let is_exact = name_match
+                            && time_ok
+                            && has_distinguishing
+                            && norm(li) == norm(ri)
+                            && notes_match
+                            && fields_ok;
+                        let reason = if is_exact {
+                            "verified_fields"
+                        } else if !l_email.is_empty() && l_email == r_email {
+                            "similar_fields"
+                        } else {
+                            "same_name"
+                        };
+                        (name_match, is_exact, reason)
                     }
                     CipherType::SshKey => {
-                        let same_pub = remote.ssh_key.as_ref().map(|s| s.public_key.trim())
-                            == local.ssh_key.as_ref().map(|s| s.public_key.trim());
-                        (name_match, name_match && same_pub)
+                        let ls = local.ssh_key.as_ref();
+                        let rs = remote.ssh_key.as_ref();
+                        let l_pub = ls.map(|s| s.public_key.trim()).unwrap_or("");
+                        let r_pub = rs.map(|s| s.public_key.trim()).unwrap_or("");
+                        let l_fp = ls.map(|s| s.key_fingerprint.trim()).unwrap_or("");
+                        let r_fp = rs.map(|s| s.key_fingerprint.trim()).unwrap_or("");
+                        let l_priv = ls.map(|s| s.private_key.trim()).unwrap_or("");
+                        let r_priv = rs.map(|s| s.private_key.trim()).unwrap_or("");
+                        let has_distinguishing = !l_pub.is_empty() || !l_fp.is_empty();
+                        let is_exact = name_match
+                            && time_ok
+                            && has_distinguishing
+                            && l_pub == r_pub
+                            && l_fp == r_fp
+                            && l_priv == r_priv
+                            && notes_match
+                            && fields_ok;
+                        let reason = if is_exact {
+                            "verified_fields"
+                        } else {
+                            "same_name"
+                        };
+                        (name_match, is_exact, reason)
                     }
                 };
 
                 if matched {
+                    let website = remote
+                        .login
+                        .as_ref()
+                        .and_then(|l| primary_website(&l.uris));
+                    let folder_name = remote
+                        .folder_id
+                        .as_deref()
+                        .and_then(|fid| folder_names.get(fid).cloned());
                     candidates.push(RemoteCreateCandidate {
                         id: remote.id.clone(),
                         name: remote.name.clone(),
                         subtitle: remote.subtitle(),
+                        website,
+                        folder_name,
+                        match_reason: match_reason.into(),
                         revision_date: remote.revision_date.clone(),
                         creation_date: remote.creation_date.clone(),
                         exact_match,
@@ -493,16 +736,22 @@ impl VaultService {
     ) -> Result<(), VaultError> {
         match result {
             Err(e) => {
-                let uncertain = match &e {
-                    VaultError::Api(ApiError::Network(_)) => true,
-                    VaultError::Api(ApiError::Http { status, .. }) => {
-                        *status >= 500 || *status == 408
+                if outbox::is_create_op(&op.op_type) {
+                    if is_definite_create_rejection(&e) {
+                        let err_str = e.to_string();
+                        let safe_err = if err_str.starts_with(outbox::UNCONFIRMED_CREATE_PREFIX) {
+                            format!("REJECTED: {err_str}")
+                        } else {
+                            err_str
+                        };
+                        mark_pending_op_error(op.seq, &safe_err, false)?;
+                        return Err(e);
                     }
-                    _ => false,
-                };
-                if outbox::is_create_op(&op.op_type) && uncertain {
+                    // C04: Any uncertain create error (including HTTP 200 JSON decode errors,
+                    // empty body, missing/empty ID, network drop, 408, 5xx) keeps unconfirmed=1
+                    // so the queue pauses for read-only reconciliation instead of duplicating!
                     let msg = format!("{}{}", outbox::UNCONFIRMED_CREATE_PREFIX, e);
-                    mark_pending_op_error(op.seq, &msg)?;
+                    mark_pending_op_error(op.seq, &msg, true)?;
                     return Err(VaultError::Custom(msg));
                 }
                 let err_str = e.to_string();
@@ -511,7 +760,7 @@ impl VaultService {
                 } else {
                     err_str
                 };
-                mark_pending_op_error(op.seq, &safe_err)?;
+                mark_pending_op_error(op.seq, &safe_err, false)?;
                 Err(e)
             }
             Ok(UploadOutcome::Created {
@@ -548,6 +797,43 @@ impl VaultService {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| VaultError::Custom("Missing temporary target ID".into()))?;
         let dependent_edit_count = outbox::count_dependent_ops(&rec.id, op.seq, &target_id)?;
+        let dep_fp = outbox::dependent_fingerprint(&rec.id, op.seq, &target_id)?;
+        let decision_token =
+            outbox::compute_decision_token(op.attempts, op.state_version, &dep_fp);
+
+        // C01: Collect all existing local IDs (snapshot + committed deltas + memory, excluding target_id)
+        // so an unrelated item already present in the local vault is never offered as a create candidate.
+        let mut existing_local_ids = std::collections::HashSet::new();
+        if op.op_type == "create_folder" {
+            for f in &rec.encrypted_sync.folders {
+                if f.id != target_id {
+                    existing_local_ids.insert(f.id.clone());
+                }
+            }
+            for f in &self.folders {
+                if f.id != target_id {
+                    existing_local_ids.insert(f.id.clone());
+                }
+            }
+        } else {
+            for c in &rec.encrypted_sync.ciphers {
+                if c.id != target_id {
+                    existing_local_ids.insert(c.id.clone());
+                }
+            }
+            if let Some(disk_rec) = load_account_by_id(&rec.id) {
+                for c in &disk_rec.encrypted_sync.ciphers {
+                    if c.id != target_id {
+                        existing_local_ids.insert(c.id.clone());
+                    }
+                }
+            }
+            for i in self.items.iter().chain(&self.trashed_items) {
+                if i.id != target_id {
+                    existing_local_ids.insert(i.id.clone());
+                }
+            }
+        }
 
         let decrypted_target = decrypt_create_op_target(&op, &target_id, ring);
         let (local_name, match_target) = if op.op_type == "create_folder" {
@@ -595,10 +881,14 @@ impl VaultService {
         Ok(InspectContext {
             seq: op.seq,
             attempts: op.attempts,
+            state_version: op.state_version,
+            decision_token,
+            created_at: op.created_at,
             op_type: op.op_type,
             target_id,
             local_name,
             dependent_edit_count,
+            existing_local_ids,
             match_target,
             user_key: ring.user_key.clone(),
             web_base: self.web_vault_base(),
@@ -622,6 +912,8 @@ impl VaultService {
         }
         let (status, candidates) = match_remote_create_candidates(
             &ctx.match_target,
+            ctx.created_at,
+            &ctx.existing_local_ids,
             &remote_sync,
             ctx.user_key,
             &ctx.web_base,
@@ -632,6 +924,8 @@ impl VaultService {
         Ok(UnconfirmedCreateCheckResult {
             seq: ctx.seq,
             attempts: ctx.attempts,
+            state_version: ctx.state_version,
+            decision_token: ctx.decision_token,
             op_type: ctx.op_type,
             target_id: ctx.target_id,
             local_name: ctx.local_name,
@@ -898,6 +1192,11 @@ impl VaultService {
         if self.key_ring.is_some() {
             self.id_changes.insert(old.into(), new.into());
         }
+        if !folder {
+            if let Some(ver) = self.cipher_local_versions.remove(old) {
+                self.cipher_local_versions.insert(new.into(), ver);
+            }
+        }
         for item in self.items.iter_mut().chain(&mut self.trashed_items) {
             if !folder && item.id == old {
                 item.id = new.into();
@@ -1041,13 +1340,15 @@ mod tests {
                 .starts_with("CONFLICT:")
         );
         assert_eq!(list_pending_ops(&id).len(), 1);
-        // Simulate an editor that was opened with the current revision before the create response.
+        // Simulate an editor that was opened with the current revision & local version before the create response.
         let mut refreshed_local = local;
-        refreshed_local.revision_date = v
+        let current_server_item = v
             .items
             .iter()
             .find(|i| i.id == "server-id")
-            .and_then(|i| i.revision_date.clone());
+            .unwrap();
+        refreshed_local.revision_date = current_server_item.revision_date.clone();
+        refreshed_local.local_version = current_server_item.local_version;
         let resolved = v.save_item_optimistic(refreshed_local).unwrap();
         assert_eq!(resolved.id, "server-id");
         assert_eq!(
@@ -1062,6 +1363,11 @@ mod tests {
         exercise_b02_readonly_inspect_unconfirmed().await;
         exercise_b03_server_revision_propagation().await;
         exercise_b04_crash_safe_claim_and_explicit_rejection().await;
+        exercise_c01_strict_matching_and_local_id_guard().await;
+        exercise_c02_local_version_concurrency_guard().await;
+        exercise_c03_monotonic_attempts_and_decision_token().await;
+        exercise_c04_malformed_http200_keeps_unconfirmed().await;
+        exercise_c06_disk_backed_passkey_verification().await;
         #[cfg(feature = "v2-preview")]
         super::super::preview::exercise_login().await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -1349,17 +1655,18 @@ mod tests {
         assert_eq!(unconfirmed[0].op_type, "create_cipher");
         assert!(unconfirmed[0].last_error.starts_with(outbox::UNCONFIRMED_CREATE_PREFIX));
 
-        // Resolve helper: reset for retry -> no longer listed as unconfirmed
+        // Resolve helper: reset for retry -> no longer listed as unconfirmed, attempts stays monotonic (1)!
         outbox::resolve_unconfirmed_op(&account_id, create_seq, false).unwrap();
         let reset_op = outbox::next(&account_id).unwrap().unwrap();
-        assert_eq!(reset_op.attempts, 0);
+        assert_eq!(reset_op.attempts, 1);
+        assert!(!reset_op.unconfirmed);
         assert!(reset_op.last_error.is_none());
         assert!(outbox::list_unconfirmed_creates(&account_id).unwrap().is_empty());
 
         // Test discard WITH matched_remote_id remap: queue a follow-up update on temp_id
         let temp_id = reset_op.target_id.clone().unwrap();
         outbox::claim(&reset_op).unwrap();
-        mark_pending_op_error(create_seq, "UNCONFIRMED_CREATE:timeout").unwrap();
+        mark_pending_op_error(create_seq, "UNCONFIRMED_CREATE:timeout", true).unwrap();
         let mut follow_up = vault.items.iter().find(|i| i.id == temp_id).unwrap().clone();
         follow_up.name = "Follow-up Edit".into();
         vault.save_item_optimistic(follow_up).unwrap();
@@ -1372,7 +1679,8 @@ mod tests {
                 true,
                 Some("remote-matched-123"),
                 Some("2026-02-02T00:00:00Z"),
-                Some(1),
+                Some(2),
+                None,
             )
             .unwrap();
         let remaining = list_pending_ops(&account_id);
@@ -1401,14 +1709,14 @@ mod tests {
         let temp_id2 = created2.id.clone();
         let op2 = outbox::next(&account_id).unwrap().unwrap();
         outbox::claim(&op2).unwrap();
-        mark_pending_op_error(op2.seq, "UNCONFIRMED_CREATE:drop").unwrap();
+        mark_pending_op_error(op2.seq, "UNCONFIRMED_CREATE:drop", true).unwrap();
         let mut edited2 = created2.clone();
         edited2.name = "Discard Me Follow-up".into();
         vault.save_item_optimistic(edited2).unwrap();
         assert_eq!(list_pending_ops(&account_id).len(), 2);
 
         vault
-            .resolve_unconfirmed_pending_op(&account_id, op2.seq, true, None, None, Some(1))
+            .resolve_unconfirmed_pending_op(&account_id, op2.seq, true, None, None, Some(1), None)
             .unwrap();
         assert!(list_pending_ops(&account_id).is_empty());
         assert!(!vault.items.iter().any(|i| i.id == temp_id2));
@@ -1569,6 +1877,7 @@ mod tests {
                 Some("remote-a-1"),
                 Some("2026-03-01T10:00:00Z"),
                 Some(99),
+                None,
             )
             .unwrap_err();
         assert!(wrong_attempts_err.to_string().contains("Stale decision"));
@@ -1582,6 +1891,7 @@ mod tests {
                 Some("remote-a-1"),
                 Some("2026-03-01T10:00:00Z"),
                 Some(1),
+                Some(&unconfirmed[0].decision_token),
             )
             .unwrap();
         let remaining = list_pending_ops(&account_id);
@@ -1624,10 +1934,10 @@ mod tests {
         let stale_op = outbox::next(&account_id).unwrap().unwrap();
         outbox::claim(&stale_op).unwrap();
         reloaded
-            .resolve_unconfirmed_pending_op(&account_id, stale_op.seq, false, None, None, Some(1))
+            .resolve_unconfirmed_pending_op(&account_id, stale_op.seq, false, None, None, Some(1), None)
             .unwrap();
         let stale_discard_err = reloaded
-            .resolve_unconfirmed_pending_op(&account_id, stale_op.seq, true, None, None, None)
+            .resolve_unconfirmed_pending_op(&account_id, stale_op.seq, true, None, None, None, None)
             .unwrap_err();
         assert!(
             stale_discard_err.to_string().contains("Stale decision"),
@@ -1664,7 +1974,7 @@ mod tests {
         assert_eq!(unconfirmed_f[0].dependent_edit_count, 2);
 
         reloaded
-            .resolve_unconfirmed_pending_op(&account_id, folder_op.seq, true, None, None, Some(1))
+            .resolve_unconfirmed_pending_op(&account_id, folder_op.seq, true, None, None, Some(1), None)
             .unwrap();
         assert!(!reloaded.folders.iter().any(|f| f.id == temp_folder.id));
         assert!(
@@ -1756,6 +2066,7 @@ mod tests {
         if let Some(l) = draft.login.as_mut() {
             l.username = "alice@acme.test".into();
             l.uris = vec!["https://cloud.acme.test/login".into()];
+            l.uri_items.clear();
         }
         let created = vault.save_item_optimistic(draft).unwrap();
         let create_op = outbox::next(&account_id).unwrap().unwrap();
@@ -1770,11 +2081,13 @@ mod tests {
         let mut sync_not_found = base_sync.clone();
         sync_not_found.ciphers.retain(|c| c.id != created.id);
 
+        let now_rfc3339 = Utc::now().to_rfc3339();
+        let later_rfc3339 = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
         let mut remote_cipher_1 = {
             let mut v: serde_json::Value = serde_json::from_str(&create_op.payload_json).unwrap();
             v["id"] = serde_json::Value::String("remote-acme-1".into());
-            v["revisionDate"] = serde_json::Value::String("2026-04-01T12:00:00Z".into());
-            v["creationDate"] = serde_json::Value::String("2026-04-01T12:00:00Z".into());
+            v["revisionDate"] = serde_json::Value::String(now_rfc3339.clone());
+            v["creationDate"] = serde_json::Value::String(now_rfc3339.clone());
             serde_json::from_value::<RawCipher>(v).unwrap()
         };
         let mut sync_matched = sync_not_found.clone();
@@ -1782,7 +2095,7 @@ mod tests {
 
         let mut sync_ambiguous = sync_matched.clone();
         remote_cipher_1.id = "remote-acme-2".into();
-        remote_cipher_1.creation_date = Some("2026-04-01T12:05:00Z".into());
+        remote_cipher_1.creation_date = Some(later_rfc3339);
         sync_ambiguous.ciphers.push(remote_cipher_1);
 
         let responses = vec![
@@ -1852,9 +2165,15 @@ mod tests {
         assert_eq!(r2.candidates[0].id, "remote-acme-1");
         assert_eq!(
             r2.candidates[0].revision_date.as_deref(),
-            Some("2026-04-01T12:00:00Z")
+            Some(now_rfc3339.as_str())
         );
         assert!(r2.candidates[0].exact_match);
+        assert_eq!(r2.candidates[0].match_reason, "verified_fields");
+        assert_eq!(
+            r2.candidates[0].website.as_deref(),
+            Some("https://cloud.acme.test/login")
+        );
+        assert!(!r2.decision_token.is_empty());
 
         // 3. ambiguous (newest creationDate sorted first, never auto-merged)
         let r3 = vault.inspect_unconfirmed_create(create_op.seq).await.unwrap();
@@ -2062,7 +2381,707 @@ mod tests {
         assert!(outbox::list_unconfirmed_creates(&account_id).unwrap().is_empty());
 
         // 4. mark_pending_op_error returns Err when target seq does not exist
-        assert!(mark_pending_op_error(-999_999, "missing").is_err());
+        assert!(mark_pending_op_error(-999_999, "missing", false).is_err());
+
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+    }
+
+    async fn exercise_c01_strict_matching_and_local_id_guard() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        let ring = vault.key_ring.as_ref().unwrap().clone();
+        let base_sync = vault.active_record.as_ref().unwrap().encrypted_sync.clone();
+
+        // Create existing local item A ("Acme", "alice@example.com", "https://site-a.example", pwdA)
+        let mut item_a = vault.items.iter().find(|i| i.login.is_some()).unwrap().clone();
+        item_a.id = "existing-remote-a".into();
+        item_a.name = "Acme Portal".into();
+        item_a.notes = "item A notes".into();
+        if let Some(l) = item_a.login.as_mut() {
+            l.username = "alice@example.com".into();
+            l.password = "Password-Site-A!".into();
+            l.uris = vec!["https://site-a.example/login".into()];
+            l.uri_items.clear();
+            l.totp.clear();
+        }
+        let mut raw_a_val = encrypt_cipher_request(&item_a, &ring, None).unwrap();
+        raw_a_val["id"] = serde_json::Value::String("existing-remote-a".into());
+        raw_a_val["creationDate"] = serde_json::Value::String(Utc::now().to_rfc3339());
+        raw_a_val["revisionDate"] = serde_json::Value::String(Utc::now().to_rfc3339());
+        let raw_a: RawCipher = serde_json::from_value(raw_a_val).unwrap();
+        {
+            let rec = vault.active_record.as_mut().unwrap();
+            rec.encrypted_sync.ciphers.push(raw_a.clone());
+            upsert_account(rec).unwrap();
+        }
+        vault.lock();
+        vault.unlock(crate::store::DEMO_PASSWORD).unwrap();
+
+        // Now create item B locally: same name & username as A, DIFFERENT website & password
+        let mut item_b = item_a.clone();
+        item_b.id.clear();
+        item_b.revision_date = None;
+        item_b.local_version = None;
+        item_b.notes = "item B notes".into();
+        if let Some(l) = item_b.login.as_mut() {
+            l.password = "Password-Site-B!".into();
+            l.uris = vec!["https://site-b.example/login".into()];
+        }
+        let created_b = vault.save_item_optimistic(item_b).unwrap();
+        let op_b = outbox::next(&account_id).unwrap().unwrap();
+        outbox::claim(&op_b).unwrap();
+
+        // Scenario 1: Server only has existing item A (already tracked in local vault).
+        // A MUST be excluded from candidates -> status == "not_found"!
+        let ctx1 = vault.prepare_inspect_unconfirmed_create(op_b.seq).unwrap();
+        let mut remote_only_a = base_sync.clone();
+        remote_only_a.ciphers.push(raw_a.clone());
+        let res1 = VaultService::finalize_inspect_unconfirmed_create(ctx1, remote_only_a).unwrap();
+        assert_eq!(res1.status, "not_found");
+        assert!(
+            res1.candidates.is_empty(),
+            "already-owned local item A must never be offered as candidate for B"
+        );
+
+        // Scenario 2: Server has an UNKNOWN remote item X with same name + same username + DIFFERENT website.
+        // MUST NOT be exactMatch and MUST NOT be matched!
+        let mut raw_diff_site = raw_a.clone();
+        raw_diff_site.id = "remote-unknown-diff-site".into();
+        let ctx2 = vault.prepare_inspect_unconfirmed_create(op_b.seq).unwrap();
+        let mut remote_diff_site = base_sync.clone();
+        remote_diff_site.ciphers.push(raw_diff_site);
+        let res2 =
+            VaultService::finalize_inspect_unconfirmed_create(ctx2, remote_diff_site).unwrap();
+        assert_eq!(res2.status, "ambiguous");
+        assert_eq!(res2.candidates.len(), 1);
+        assert!(!res2.candidates[0].exact_match);
+        assert_eq!(res2.candidates[0].match_reason, "similar_fields");
+        assert_eq!(
+            res2.candidates[0].website.as_deref(),
+            Some("https://site-a.example/login")
+        );
+
+        // Scenario 3: Server has an UNKNOWN remote item with same name + username + SAME website + DIFFERENT password.
+        // MUST NOT be exactMatch!
+        let mut diff_pwd_item = created_b.clone();
+        if let Some(l) = diff_pwd_item.login.as_mut() {
+            l.password = "CompletelyDifferentPwd!".into();
+        }
+        let mut raw_diff_pwd_val = encrypt_cipher_request(&diff_pwd_item, &ring, None).unwrap();
+        raw_diff_pwd_val["id"] = serde_json::Value::String("remote-unknown-diff-pwd".into());
+        raw_diff_pwd_val["creationDate"] = serde_json::Value::String(Utc::now().to_rfc3339());
+        let raw_diff_pwd: RawCipher = serde_json::from_value(raw_diff_pwd_val).unwrap();
+        let ctx3 = vault.prepare_inspect_unconfirmed_create(op_b.seq).unwrap();
+        let mut remote_diff_pwd = base_sync.clone();
+        remote_diff_pwd.ciphers.push(raw_diff_pwd);
+        let res3 =
+            VaultService::finalize_inspect_unconfirmed_create(ctx3, remote_diff_pwd).unwrap();
+        assert_eq!(res3.status, "ambiguous");
+        assert!(!res3.candidates[0].exact_match);
+
+        // Scenario 4: Server has an OLDER item (created 1 hour before op_b) even with identical fields.
+        // MUST NOT be exactMatch!
+        let mut raw_old_val: serde_json::Value = serde_json::from_str(&op_b.payload_json).unwrap();
+        raw_old_val["id"] = serde_json::Value::String("remote-too-old".into());
+        raw_old_val["creationDate"] =
+            serde_json::Value::String((Utc::now() - chrono::Duration::hours(2)).to_rfc3339());
+        let raw_old: RawCipher = serde_json::from_value(raw_old_val).unwrap();
+        let ctx4 = vault.prepare_inspect_unconfirmed_create(op_b.seq).unwrap();
+        let mut remote_old = base_sync.clone();
+        remote_old.ciphers.push(raw_old);
+        let res4 = VaultService::finalize_inspect_unconfirmed_create(ctx4, remote_old).unwrap();
+        assert_eq!(res4.status, "ambiguous");
+        assert!(!res4.candidates[0].exact_match);
+
+        // Scenario 5: Direct attempt to link B's temp_id to already-owned local ID `existing-remote-a`
+        // MUST be rejected (both in VaultService AND in outbox transaction)!
+        let link_err = vault
+            .resolve_unconfirmed_pending_op(
+                &account_id,
+                op_b.seq,
+                true,
+                Some("existing-remote-a"),
+                None,
+                Some(1),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            link_err
+                .to_string()
+                .contains("already exists in your local vault"),
+            "unexpected error: {link_err}"
+        );
+        let outbox_err = outbox::resolve_unconfirmed_op_with_remap(
+            &account_id,
+            op_b.seq,
+            true,
+            Some("existing-remote-a"),
+            None,
+            Some(1),
+            None,
+        )
+        .unwrap_err();
+        assert!(outbox_err
+            .to_string()
+            .contains("already exists in your local vault"));
+        // Verify A's password was NEVER overwritten and queue still has op_b!
+        let intact_a = vault
+            .items
+            .iter()
+            .find(|i| i.id == "existing-remote-a")
+            .unwrap();
+        assert_eq!(intact_a.login.as_ref().unwrap().password, "Password-Site-A!");
+        assert_eq!(list_pending_ops(&account_id).len(), 1);
+
+        // Clean up op_b, then test Folder create & empty Identity never return exact_match=true.
+        outbox::acknowledge(&op_b, None).unwrap();
+        let empty_id = VaultItem {
+            id: String::new(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Identity,
+            name: "Empty Profile".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: None,
+            card: None,
+            identity: Some(crate::types::DecryptedIdentity::default()),
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+        vault.save_item_optimistic(empty_id).unwrap();
+        let op_id = outbox::next(&account_id).unwrap().unwrap();
+        outbox::claim(&op_id).unwrap();
+        let mut raw_empty_id_val: serde_json::Value =
+            serde_json::from_str(&op_id.payload_json).unwrap();
+        raw_empty_id_val["id"] = serde_json::Value::String("remote-empty-id".into());
+        raw_empty_id_val["creationDate"] = serde_json::Value::String(Utc::now().to_rfc3339());
+        let raw_empty_id: RawCipher = serde_json::from_value(raw_empty_id_val).unwrap();
+        let ctx_id = vault.prepare_inspect_unconfirmed_create(op_id.seq).unwrap();
+        let mut remote_empty_id = base_sync.clone();
+        remote_empty_id.ciphers.push(raw_empty_id);
+        let res_id =
+            VaultService::finalize_inspect_unconfirmed_create(ctx_id, remote_empty_id).unwrap();
+        assert_eq!(res_id.status, "ambiguous");
+        assert!(!res_id.candidates[0].exact_match);
+        outbox::acknowledge(&op_id, None).unwrap();
+
+        let temp_f = vault.create_folder("Shared Name Folder").await.unwrap();
+        let op_f = outbox::next(&account_id).unwrap().unwrap();
+        outbox::claim(&op_f).unwrap();
+        let enc_f_name =
+            crate::crypto::encrypt_string("Shared Name Folder", &ring.user_key).unwrap();
+        let ctx_f = vault.prepare_inspect_unconfirmed_create(op_f.seq).unwrap();
+        let mut remote_f = base_sync.clone();
+        remote_f.folders.push(RawFolder {
+            id: "remote-folder-new".into(),
+            name: enc_f_name,
+            revision_date: None,
+        });
+        let res_f = VaultService::finalize_inspect_unconfirmed_create(ctx_f, remote_f).unwrap();
+        assert_eq!(res_f.status, "ambiguous");
+        assert_eq!(res_f.candidates.len(), 1);
+        assert!(!res_f.candidates[0].exact_match);
+        assert_eq!(res_f.candidates[0].match_reason, "same_name");
+        let _ = temp_f;
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+    }
+
+    async fn exercise_c02_local_version_concurrency_guard() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        let target_id = rec.encrypted_sync.ciphers[0].id.clone();
+        rec.encrypted_sync.ciphers[0].revision_date = Some("2026-01-01T00:00:00Z".into());
+        upsert_account(rec).unwrap();
+
+        vault.lock();
+        let mut vault = VaultService::load();
+        vault.unlock(crate::store::DEMO_PASSWORD).unwrap();
+
+        // Take TWO copies of the same login item at R0 (both have local_version == Some(0))
+        let mut copy1 = vault
+            .items
+            .iter()
+            .find(|i| i.id == target_id && i.login.is_some())
+            .or_else(|| vault.items.iter().find(|i| i.login.is_some()))
+            .unwrap()
+            .clone();
+        let item_id = copy1.id.clone();
+        let mut copy2 = copy1.clone();
+        assert_eq!(copy1.local_version, Some(0));
+        assert_eq!(copy2.local_version, Some(0));
+
+        // Copy 1 updates password -> succeeds, local_version becomes Some(1)
+        copy1.login.as_mut().unwrap().password = "BrandNewSecretPwd#C02".into();
+        let saved1 = vault.save_item_optimistic(copy1).unwrap();
+        assert_eq!(saved1.local_version, Some(1));
+
+        // Copy 2 tries to save notes with stale local_version == Some(0) (same revisionDate R0!)
+        // MUST be rejected with Conflict, and Copy 1's new password MUST be preserved!
+        copy2.notes = "Stale note edit from copy 2".into();
+        let err = vault.save_item_optimistic(copy2.clone()).unwrap_err();
+        assert!(
+            matches!(err, VaultError::Conflict(_)) && err.to_string().starts_with("CONFLICT:"),
+            "expected Conflict error, got: {err}"
+        );
+        let current = vault.items.iter().find(|i| i.id == item_id).unwrap();
+        assert_eq!(
+            current.login.as_ref().unwrap().password,
+            "BrandNewSecretPwd#C02"
+        );
+        assert_eq!(current.local_version, Some(1));
+
+        // Restart from SQLite -> local_version == Some(1) MUST survive restart!
+        vault.lock();
+        let mut reloaded = VaultService::load();
+        reloaded.unlock(crate::store::DEMO_PASSWORD).unwrap();
+        let reloaded_item = reloaded
+            .items
+            .iter()
+            .find(|i| i.id == item_id)
+            .unwrap()
+            .clone();
+        assert_eq!(reloaded_item.local_version, Some(1));
+        assert!(matches!(
+            reloaded.save_item_optimistic(copy2),
+            Err(VaultError::Conflict(_))
+        ));
+
+        // Coalesced edit with up-to-date local_version == Some(1) succeeds -> bumps to Some(2)
+        let mut copy3 = reloaded_item;
+        copy3.notes = "Fresh note edit on top of v1".into();
+        let saved3 = reloaded.save_item_optimistic(copy3).unwrap();
+        assert_eq!(saved3.local_version, Some(2));
+        // Outbox still coalesced into 1 update_cipher, and stale v1 is now rejected!
+        assert_eq!(list_pending_ops(&account_id).len(), 1);
+        assert!(matches!(
+            reloaded.save_item_optimistic(saved1),
+            Err(VaultError::Conflict(_))
+        ));
+
+        // Temp-to-real ID remap preserves local_version!
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        let mut draft = reloaded.items[0].clone();
+        draft.id.clear();
+        draft.revision_date = None;
+        draft.local_version = None;
+        draft.name = "C02 Remap Version".into();
+        let created = reloaded.save_item_optimistic(draft).unwrap();
+        assert_eq!(created.local_version, Some(1));
+        let mut edited_created = created.clone();
+        edited_created.name = "C02 Remap Version Edited".into();
+        let after_edit = reloaded.save_item_optimistic(edited_created).unwrap();
+        assert_eq!(after_edit.local_version, Some(2));
+        let create_op = outbox::next(&account_id).unwrap().unwrap();
+        reloaded
+            .confirm_creation(&create_op, "c02-server-id", Some("2026-05-01T00:00:00Z"))
+            .unwrap();
+        reloaded.lock();
+        let mut after_remap = VaultService::load();
+        after_remap.unlock(crate::store::DEMO_PASSWORD).unwrap();
+        let remapped = after_remap
+            .items
+            .iter()
+            .find(|i| i.id == "c02-server-id")
+            .unwrap();
+        assert_eq!(remapped.local_version, Some(2));
+
+        // Fresh apply_remote resets local_version cleanly to Some(0)
+        let remote_sync = after_remap
+            .active_record
+            .as_ref()
+            .unwrap()
+            .encrypted_sync
+            .clone();
+        after_remap.apply_remote(remote_sync).unwrap();
+        assert!(
+            after_remap
+                .items
+                .iter()
+                .all(|i| i.local_version == Some(0))
+        );
+    }
+
+    async fn exercise_c03_monotonic_attempts_and_decision_token() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        // Verify partial index exists & is used by EXPLAIN QUERY PLAN for list_unconfirmed_creates
+        {
+            let conn = open_db().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT seq, op_type, target_id, created_at, attempts, state_version, last_error
+                     FROM pending_ops
+                     WHERE account_id=?1 AND unconfirmed = 1
+                     ORDER BY seq ASC",
+                )
+                .unwrap();
+            let details: Vec<String> = stmt
+                .query_map(rusqlite::params![account_id], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(
+                details
+                    .iter()
+                    .any(|d| d.contains("idx_pending_ops_account_unconfirmed_seq")),
+                "expected partial index usage in query plan, got: {details:?}"
+            );
+        }
+
+        // 1. Create item -> claim #1 (attempts=1, state_version=2) -> snapshot old decision token
+        let mut draft = vault.items[0].clone();
+        draft.id.clear();
+        draft.revision_date = None;
+        draft.local_version = None;
+        draft.name = "C03 Monotonic Item".into();
+        let created = vault.save_item_optimistic(draft).unwrap();
+        let op1 = outbox::next(&account_id).unwrap().unwrap();
+        outbox::claim(&op1).unwrap();
+        let u1 = vault.unconfirmed_pending_ops();
+        assert_eq!(u1.len(), 1);
+        assert_eq!(u1[0].attempts, 1);
+        assert_eq!(u1[0].state_version, 2);
+        let old_token_1 = u1[0].decision_token.clone();
+
+        // 2. Retry -> attempts MUST stay 1 (NOT reset to 0!), state_version -> 3, unconfirmed -> 0
+        vault
+            .resolve_unconfirmed_pending_op(
+                &account_id,
+                op1.seq,
+                false,
+                None,
+                None,
+                Some(1),
+                Some(&old_token_1),
+            )
+            .unwrap();
+        let after_retry = outbox::next(&account_id).unwrap().unwrap();
+        assert_eq!(after_retry.attempts, 1);
+        assert_eq!(after_retry.state_version, 3);
+        assert!(!after_retry.unconfirmed);
+
+        // 3. Second claim -> attempts becomes 2, state_version becomes 4, unconfirmed=1
+        outbox::claim(&after_retry).unwrap();
+        let u2 = vault.unconfirmed_pending_ops();
+        assert_eq!(u2.len(), 1);
+        assert_eq!(u2[0].attempts, 2);
+        assert_eq!(u2[0].state_version, 4);
+        let token_2 = u2[0].decision_token.clone();
+        assert_ne!(token_2, old_token_1);
+
+        // Submitting old (attempts=1, old_token_1) MUST fail!
+        assert!(
+            vault
+                .resolve_unconfirmed_pending_op(
+                    &account_id,
+                    op1.seq,
+                    true,
+                    None,
+                    None,
+                    Some(1),
+                    Some(&old_token_1),
+                )
+                .is_err()
+        );
+        // Even without expected_attempts, submitting old_token_1 MUST fail!
+        assert!(
+            vault
+                .resolve_unconfirmed_pending_op(
+                    &account_id,
+                    op1.seq,
+                    true,
+                    None,
+                    None,
+                    None,
+                    Some(&old_token_1),
+                )
+                .is_err()
+        );
+
+        // 4. Add a new dependent edit while dialog is open -> state_version & token MUST change!
+        let mut dep1 = created.clone();
+        dep1.name = "C03 Dependent Edit 1".into();
+        let after_dep1 = vault.save_item_optimistic(dep1).unwrap();
+        let u3 = vault.unconfirmed_pending_ops();
+        assert_eq!(u3[0].dependent_edit_count, 1);
+        assert_ne!(u3[0].decision_token, token_2);
+        assert!(u3[0].state_version > u2[0].state_version);
+        // Old token_2 (from before dependent edit) MUST be rejected!
+        assert!(
+            vault
+                .resolve_unconfirmed_pending_op(
+                    &account_id,
+                    op1.seq,
+                    true,
+                    None,
+                    None,
+                    Some(2),
+                    Some(&token_2),
+                )
+                .is_err()
+        );
+        let token_3 = u3[0].decision_token.clone();
+
+        // 5. Coalesce ANOTHER edit onto the dependent edit (dependent_edit_count stays 1, payload & state_version change!)
+        let mut dep2 = after_dep1.clone();
+        dep2.notes = "Coalesced second edit".into();
+        vault.save_item_optimistic(dep2).unwrap();
+        let u4 = vault.unconfirmed_pending_ops();
+        assert_eq!(u4[0].dependent_edit_count, 1);
+        assert_ne!(
+            u4[0].decision_token, token_3,
+            "coalesced dependent edit MUST invalidate prior decision_token even when count stays 1"
+        );
+        assert!(
+            vault
+                .resolve_unconfirmed_pending_op(
+                    &account_id,
+                    op1.seq,
+                    true,
+                    None,
+                    None,
+                    Some(2),
+                    Some(&token_3),
+                )
+                .is_err()
+        );
+
+        // Submitting the CURRENT token_4 succeeds!
+        vault
+            .resolve_unconfirmed_pending_op(
+                &account_id,
+                op1.seq,
+                true,
+                None,
+                None,
+                Some(2),
+                Some(&u4[0].decision_token),
+            )
+            .unwrap();
+        assert!(list_pending_ops(&account_id).is_empty());
+    }
+
+    async fn exercise_c04_malformed_http200_keeps_unconfirmed() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let post_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&post_hits);
+
+        // Server responds HTTP 200 `{}` (missing `id` -> ApiError::Json) on first POST,
+        // and HTTP 200 with empty string `id: ""` on second POST after explicit test reset.
+        let server_task = tokio::spawn(async move {
+            let responses = [
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"id\":\"\",\"type\":1,\"name\":\"2.x\"}",
+            ];
+            for resp in responses {
+                let Ok(Ok((mut conn, _))) =
+                    timeout(Duration::from_secs(5), listener.accept()).await
+                else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                if buf[..n].starts_with(b"POST /api/ciphers ") {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                }
+                let _ = conn.write_all(resp.as_bytes()).await;
+                drop(conn);
+            }
+        });
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        rec.account.server = ServerConfig {
+            preset: ServerPreset::Custom,
+            base_url: Some(format!("http://{addr}")),
+        };
+        rec.tokens = Some(StoredTokens {
+            access_token: "local-fixture".into(),
+            refresh_token: None,
+            expires_at: Utc::now().timestamp() + 600,
+        });
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        let mut draft = vault.items[0].clone();
+        draft.id.clear();
+        draft.revision_date = None;
+        draft.local_version = None;
+        draft.name = "C04 Malformed 200".into();
+        vault.save_item_optimistic(draft).unwrap();
+        let op = outbox::next(&account_id).unwrap().unwrap();
+
+        // 1. Flush receives HTTP 200 `{}` (missing id -> JSON decode error) -> MUST keep unconfirmed = 1!
+        let err1 = vault.flush_pending_ops().await.unwrap_err();
+        assert!(
+            err1.to_string()
+                .starts_with(outbox::UNCONFIRMED_CREATE_PREFIX),
+            "expected UNCONFIRMED_CREATE prefix on HTTP 200 decode error, got: {err1}"
+        );
+        let head1 = outbox::next(&account_id).unwrap().unwrap();
+        assert!(head1.unconfirmed);
+        assert!(outbox::is_unconfirmed_create(&head1));
+        assert_eq!(outbox::list_unconfirmed_creates(&account_id).unwrap().len(), 1);
+
+        // Second flush MUST pause without sending another POST!
+        assert!(vault.flush_pending_ops().await.is_err());
+        assert_eq!(post_hits.load(Ordering::SeqCst), 1);
+
+        // 2. Explicitly choose Retry -> next flush receives HTTP 200 with empty `id: ""` -> MUST STILL keep unconfirmed = 1!
+        vault
+            .resolve_unconfirmed_pending_op(&account_id, op.seq, false, None, None, Some(1), None)
+            .unwrap();
+        let err2 = vault.flush_pending_ops().await.unwrap_err();
+        assert!(
+            err2.to_string()
+                .starts_with(outbox::UNCONFIRMED_CREATE_PREFIX),
+            "expected UNCONFIRMED_CREATE prefix on empty ID response, got: {err2}"
+        );
+        let head2 = outbox::next(&account_id).unwrap().unwrap();
+        assert_eq!(head2.attempts, 2);
+        assert!(head2.unconfirmed);
+        assert!(outbox::is_unconfirmed_create(&head2));
+
+        server_task.await.unwrap();
+        assert_eq!(post_hits.load(Ordering::SeqCst), 2);
+
+        // 3. Explicit HTTP 400 clears unconfirmed = 0
+        let err_400 = VaultError::Api(ApiError::Http {
+            status: 400,
+            body: "Validation failed".into(),
+        });
+        assert!(vault.finish_upload(&head2, Err(err_400)).is_err());
+        let after_400 = outbox::next(&account_id).unwrap().unwrap();
+        assert!(!after_400.unconfirmed);
+        assert!(!outbox::is_unconfirmed_create(&after_400));
+
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+    }
+
+    async fn exercise_c06_disk_backed_passkey_verification() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        let cred = crate::types::DecryptedFido2Credential {
+            credential_id: "cred-disk-check-999".into(),
+            key_type: "public-key".into(),
+            key_algorithm: "ECDSA".into(),
+            key_curve: "P-256".into(),
+            key_value: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTEST".into(),
+            rp_id: "passkey.example.test".into(),
+            user_handle: "dXNlcg==".into(),
+            user_name: "alice@example.test".into(),
+            counter: "0".into(),
+            rp_name: "Passkey Example".into(),
+            user_display_name: "Alice".into(),
+            discoverable: "true".into(),
+            creation_date: Utc::now().to_rfc3339(),
+        };
+        let mut draft = vault.items.iter().find(|i| i.login.is_some()).unwrap().clone();
+        draft.id.clear();
+        draft.revision_date = None;
+        draft.local_version = None;
+        draft.name = "C06 Disk Passkey".into();
+        if let Some(l) = draft.login.as_mut() {
+            l.fido2_credentials = vec![cred];
+            l.fido2_credentials_modified = true;
+            l.has_passkey = true;
+        }
+        let saved = vault.save_item_optimistic(draft).unwrap();
+
+        // Wipe in-memory `vault.items` completely to prove verification reads fresh from encrypted SQLite!
+        vault.items.clear();
+        assert!(vault.items.is_empty());
+
+        let check = vault
+            .verify_persisted_passkey(Some(&saved.id), "cred-disk-check-999")
+            .unwrap();
+        assert!(check.persisted);
+        assert!(!check.synced);
+        assert_eq!(check.pending_ops_count, 1);
+        assert_eq!(check.item_id.as_deref(), Some(saved.id.as_str()));
+
+        // Also succeeds when item_id is None (scans disk ciphers)
+        let check_any = vault
+            .verify_persisted_passkey(None, "cred-disk-check-999")
+            .unwrap();
+        assert!(check_any.persisted);
+        assert_eq!(check_any.item_id.as_deref(), Some(saved.id.as_str()));
+
+        // Missing credential returns persisted = false
+        let check_missing = vault
+            .verify_persisted_passkey(Some(&saved.id), "cred-does-not-exist")
+            .unwrap();
+        assert!(!check_missing.persisted);
+        assert!(check_missing.item_id.is_none());
 
         for op in list_pending_ops(&account_id) {
             outbox::acknowledge(&op, None).unwrap();

@@ -595,13 +595,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Bureau pour Windows (.exe / Portable)",
     "de": "Desktop für Windows (.exe / Portable)"
   },
-  "Desktop for macOS (.dmg)": {
-    "zh-TW": "macOS 桌面版 (.dmg)",
-    "ja": "macOS デスクトップ版 (.dmg)",
-    "ko": "macOS 데스크톱 (.dmg)",
-    "es": "Escritorio para macOS (.dmg)",
-    "fr": "Bureau pour macOS (.dmg)",
-    "de": "Desktop für macOS (.dmg)"
+  "Desktop for macOS (Apple Silicon .dmg)": {
+    "zh-TW": "macOS 桌面版 (Apple Silicon .dmg)",
+    "ja": "macOS デスクトップ版 (Apple Silicon .dmg)",
+    "ko": "macOS 데스크톱 (Apple Silicon .dmg)",
+    "es": "Escritorio para macOS (Apple Silicon .dmg)",
+    "fr": "Bureau pour macOS (Apple Silicon .dmg)",
+    "de": "Desktop für macOS (Apple Silicon .dmg)"
   },
   "Desktop renderer, closed Shadow DOM, Android UI & aw CLI never hold raw master keys.": {
     "zh-TW": "桌面版渲染層、封閉 Shadow DOM、Android UI 與 aw CLI 絕不持有原始主金鑰。",

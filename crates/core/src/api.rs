@@ -622,9 +622,18 @@ impl BitwardenClient {
             .header("Device-Type",DEVICE_TYPE)
             .bearer_auth(token);
         if let Some(body)=&plan.body {request=request.json(body);}
-        let response=request.send().await?;
-        if response.status().as_u16()==401 {return Err(ApiError::Unauthorized);}
-        if !response.status().is_success(){return Err(ApiError::Server(format!("Vault HTTP {}",response.status())));}
+        let response = request.send().await?;
+        let status = response.status();
+        if status.as_u16() == 401 {
+            return Err(ApiError::Unauthorized);
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ApiError::Http {
+                status: status.as_u16(),
+                body,
+            });
+        }
         if plan.method!=reqwest::Method::POST {return Ok(None);}
         let value=response.json::<serde_json::Value>().await?;
         if !value["organizationId"].is_null(){return Err(ApiError::Server("Unexpected owner".into()));}

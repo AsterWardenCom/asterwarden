@@ -2863,7 +2863,7 @@ export const App: React.FC = () => {
               <ItemEditor
                 guard={editorGuard}
                 usernameOptions={frequentUsernames(snapshot.items)}
-                key={`${editorKey}:${editorMode.item?.id ?? 'new'}:${editorMode.item?.revisionDate ?? ''}:${editorMode.defaultType ?? ''}:${editorMode.defaultTemplateId ?? ''}:${defaultOrgId ?? ''}:${defaultColIds.join(',')}`}
+                key={`${editorKey}:${editorMode.item?.id ?? 'new'}:${editorMode.item?.revisionDate ?? ''}:${editorMode.item?.localVersion ?? ''}:${editorMode.defaultType ?? ''}:${editorMode.defaultTemplateId ?? ''}:${defaultOrgId ?? ''}:${defaultColIds.join(',')}`}
                 initialItem={editorMode.item}
                 defaultType={editorMode.defaultType ?? (nav.kind === 'category' ? nav.type : 'Login')}
                 defaultTemplateId={
@@ -3600,46 +3600,64 @@ export const App: React.FC = () => {
                 </div>
               ) : inspectUnconfirmedModal.result &&
                 inspectUnconfirmedModal.result.status !== 'not_found' &&
-                inspectUnconfirmedModal.result.candidates.length > 0 ? (
+                inspectUnconfirmedModal.result.candidates.length > 0 ? (() => {
+                const res = inspectUnconfirmedModal.result;
+                const isVerifiedSingleMatch =
+                  res.status === 'matched' &&
+                  res.candidates.length === 1 &&
+                  Boolean(res.candidates[0]?.exactMatch);
+                const isSingleUnverifiedCandidate =
+                  !isVerifiedSingleMatch && res.candidates.length === 1;
+                return (
                 <div className="space-y-3">
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-900 dark:text-amber-100 font-medium flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                     <span>
-                      {inspectUnconfirmedModal.result.status === 'matched'
+                      {isVerifiedSingleMatch
                         ? L('已在服务器上找到匹配项目', 'Matching item found on server')
-                        : L(
-                            '服务器上找到多个可能的匹配项，请核对后选择正确的一项',
-                            'Multiple possible matches found on server. Verify details before linking.',
-                          )}
+                        : isSingleUnverifiedCandidate
+                          ? L(
+                              '服务器上找到 1 个相似项目。关联前请仔细核对网站、用户名、文件夹和创建时间——如果是不同账号，请勿关联。',
+                              'Found 1 similar item on the server. Verify website, username, folder, and creation time carefully before linking — do not link if this is a different account.',
+                            )
+                          : L(
+                              '服务器上找到多个可能的匹配项。关联前请仔细核对网站、用户名、文件夹和创建时间，切勿关联到其他账号。',
+                              'Multiple possible matches found on server. Verify website, username, folder, and creation time carefully before linking.',
+                            )}
                     </span>
                   </div>
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
-                    {inspectUnconfirmedModal.result.dependentEditCount > 0
+                    {res.dependentEditCount > 0
                       ? L(
                           '关联到已有服务器项目将保留创建后排队的全部 {count} 项本地密码/通行密钥修改，并在关联后同步到服务器。',
                           'Linking to the server item preserves all {count} local password/passkey edits queued after creation and syncs them afterward.',
-                        ).replace('{count}', String(inspectUnconfirmedModal.result.dependentEditCount))
+                        ).replace('{count}', String(res.dependentEditCount))
                       : L(
                           '关联到已有服务器项目可避免重复创建，并保留该项目的全部后续本地密码/通行密钥修改。',
                           'Linking to the server item avoids duplicates and preserves any local password/passkey edits queued after creation.',
                         )}
                   </div>
                   <div className="space-y-2">
-                    {inspectUnconfirmedModal.result.candidates.map((c) => {
-                      const timestampLabel = c.revisionDate
-                        ? `${L('更新于', 'Updated')} ${formatLocalTime(c.revisionDate)}`
-                        : c.creationDate
-                          ? `${L('创建于', 'Created')} ${formatLocalTime(c.creationDate)}`
+                    {res.candidates.map((c) => {
+                      const website = c.website?.trim() || '';
+                      const subtitle = c.subtitle?.trim() || '';
+                      const showSubtitle = Boolean(subtitle) && subtitle !== website;
+                      const folderName = c.folderName?.trim() || '';
+                      const createdLabel = c.creationDate
+                        ? `${L('创建于', 'Created')} ${formatLocalTime(c.creationDate)}`
+                        : null;
+                      const updatedLabel =
+                        c.revisionDate && c.revisionDate !== c.creationDate
+                          ? `${L('更新于', 'Updated')} ${formatLocalTime(c.revisionDate)}`
                           : null;
                       const shortId = c.id.length > 12 ? `${c.id.slice(0, 8)}…` : c.id;
-                      const res = inspectUnconfirmedModal.result!;
                       return (
                         <div
                           key={c.id}
                           className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                             c.exactMatch
                               ? 'border-emerald-500/40 bg-emerald-500/5'
-                              : 'border-[var(--aw-border)] bg-slate-50/70 dark:bg-slate-800/40'
+                              : 'border-amber-500/30 bg-amber-500/5'
                           }`}
                         >
                           <div className="min-w-0 flex-1 space-y-1">
@@ -3647,19 +3665,49 @@ export const App: React.FC = () => {
                               <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                                 {c.name}
                               </span>
-                              {c.exactMatch && (
+                              {c.exactMatch ? (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
                                   {L('精确匹配', 'Exact Match')}
                                 </span>
+                              ) : (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/30">
+                                  {L('待核对候选', 'Unverified Candidate')}
+                                </span>
                               )}
                             </div>
-                            {c.subtitle && (
-                              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                                {c.subtitle}
+                            {website && (
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate" title={website}>
+                                <span className="text-slate-400 dark:text-slate-500 mr-1.5">
+                                  {L('网站', 'Website')}:
+                                </span>
+                                {website}
                               </div>
                             )}
-                            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-slate-400 font-mono">
-                              {timestampLabel && <span>{timestampLabel}</span>}
+                            {showSubtitle && (
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate" title={subtitle}>
+                                {website ? (
+                                  <>
+                                    <span className="text-slate-400 dark:text-slate-500 mr-1.5">
+                                      {L('用户名', 'Username')}:
+                                    </span>
+                                    {subtitle}
+                                  </>
+                                ) : (
+                                  subtitle
+                                )}
+                              </div>
+                            )}
+                            {folderName && (
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate" title={folderName}>
+                                <span className="text-slate-400 dark:text-slate-500 mr-1.5">
+                                  {L('文件夹', 'Folder')}:
+                                </span>
+                                {folderName}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10.5px] text-slate-400 font-mono">
+                              {createdLabel && <span>{createdLabel}</span>}
+                              {updatedLabel && <span>{updatedLabel}</span>}
                               <span title={c.id}>ID: {shortId}</span>
                             </div>
                           </div>
@@ -3671,9 +3719,14 @@ export const App: React.FC = () => {
                                 matchedRemoteId: c.id,
                                 matchedRemoteRevision: c.revisionDate ?? undefined,
                                 expectedAttempts: res.attempts,
+                                expectedDecisionToken: res.decisionToken,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 shrink-0"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 shrink-0 ${
+                              c.exactMatch
+                                ? 'bg-emerald-600 hover:bg-emerald-500'
+                                : 'bg-amber-600 hover:bg-amber-500'
+                            }`}
                           >
                             <Link2 className="w-3.5 h-3.5" />
                             {L('关联并保留本地修改', 'Link & Keep Local Edits')}
@@ -3683,7 +3736,8 @@ export const App: React.FC = () => {
                     })}
                   </div>
                 </div>
-              ) : (
+                );
+              })() : (
                 <div className="p-4 rounded-xl bg-blue-500/8 border border-blue-500/20 space-y-1.5">
                   <div className="text-xs font-semibold text-slate-900 dark:text-white">
                     {L('服务器上未找到匹配项目', 'No matching item found on server')}
@@ -3708,7 +3762,15 @@ export const App: React.FC = () => {
                       type="button"
                       disabled={resolvingUnconfirmedSeq !== null}
                       onClick={() => {
-                        const targetOp = inspectUnconfirmedModal.op;
+                        const res = inspectUnconfirmedModal.result;
+                        const targetOp = res
+                          ? {
+                              ...inspectUnconfirmedModal.op,
+                              attempts: res.attempts,
+                              stateVersion: res.stateVersion,
+                              decisionToken: res.decisionToken,
+                            }
+                          : inspectUnconfirmedModal.op;
                         setInspectUnconfirmedModal(null);
                         setConfirmRetryUnconfirmedOp(targetOp);
                       }}
@@ -3748,6 +3810,7 @@ export const App: React.FC = () => {
                         const res = inspectUnconfirmedModal.result!;
                         void handleResolveUnconfirmedOp(res.seq, false, {
                           expectedAttempts: res.attempts,
+                          expectedDecisionToken: res.decisionToken,
                         });
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
@@ -3783,6 +3846,7 @@ export const App: React.FC = () => {
           if (op) {
             void handleResolveUnconfirmedOp(op.seq, false, {
               expectedAttempts: op.attempts,
+              expectedDecisionToken: op.decisionToken,
             });
           }
         }}
@@ -3815,6 +3879,7 @@ export const App: React.FC = () => {
           if (op) {
             void handleResolveUnconfirmedOp(op.seq, true, {
               expectedAttempts: op.attempts,
+              expectedDecisionToken: op.decisionToken,
             });
           }
         }}

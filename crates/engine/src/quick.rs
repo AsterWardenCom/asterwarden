@@ -65,6 +65,7 @@ pub fn list_item(item: &VaultItem) -> Value {
         "id":item.id, "name":item.name, "cipherType":item.cipher_type, "subtitle":subtitle,
         "folderId":item.folder_id,"collectionIds":item.collection_ids,"organizationId":item.organization_id,
         "favorite":item.favorite,"reprompt":item.reprompt,"revisionDate":item.revision_date,
+        "localVersion":item.local_version,
         "archivedDate":item.archived_date,"deletedDate":item.deleted_date,
         "fields":fields,"notes":notes,
         "login":item.login.as_ref().map(|l|json!({

@@ -108,7 +108,8 @@ fun VaultListScreen(
         matchedRemoteId: String?,
         matchedRemoteRevision: String?,
         expectedAttempts: Long?,
-    ) -> Unit = { _, _, _, _, _ -> },
+        expectedDecisionToken: String?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onLock: () -> Unit,
     onOpenBucket: (VaultBucket) -> Unit,
     onSelectItem: (VaultItem) -> Unit,
@@ -124,7 +125,7 @@ fun VaultListScreen(
     var inspectingServer by remember { mutableStateOf(false) }
     var inspectResult by remember { mutableStateOf<UnconfirmedCreateCheckResult?>(null) }
     var inspectError by remember { mutableStateOf<String?>(null) }
-    var pendingRetryDialog by remember { mutableStateOf<Pair<UnconfirmedPendingOp, Long>?>(null) }
+    var pendingRetryDialog by remember { mutableStateOf<Triple<UnconfirmedPendingOp, Long, String?>?>(null) }
     var pendingDiscardOp by remember { mutableStateOf<UnconfirmedPendingOp?>(null) }
 
     fun runInspectServer(op: UnconfirmedPendingOp) {
@@ -695,7 +696,7 @@ fun VaultListScreen(
                                                     )
                                                 }
                                                 OutlinedButton(
-                                                    onClick = { pendingRetryDialog = op to op.attempts },
+                                                    onClick = { pendingRetryDialog = Triple(op, op.attempts, op.decisionToken.ifBlank { null }) },
                                                     enabled = !syncing,
                                                     shape = RoundedCornerShape(8.dp),
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -1296,31 +1297,51 @@ fun VaultListScreen(
                             }
 
                             if (result.candidates.isNotEmpty()) {
+                                val summaryText = when {
+                                    result.status == "matched" ->
+                                        i18n.l(
+                                            "在服务器找到已核对的匹配项目。请核对网址、用户名、文件夹和时间后，再点击「关联并保留本地修改」。",
+                                            "Found a verified matching item on the server. Verify website, username, folder, and timestamps before choosing \"Link & Keep Local Edits\".",
+                                        )
+                                    result.status == "ambiguous" && result.candidates.size == 1 ->
+                                        i18n.l(
+                                            "在服务器找到 1 个相似但未验证的项目。请勿仅凭名称或用户名直接关联，请仔细核对网址、文件夹和创建时间后再决定。",
+                                            "Found 1 similar (unverified) item on the server. Do not link based on name or username alone — verify website, folder, and timestamps carefully.",
+                                        )
+                                    else ->
+                                        i18n.l(
+                                            "在服务器找到多个可能相似的项目，请仔细核对网址、用户名、文件夹和时间后再选择要关联的项目。",
+                                            "Multiple possible matches found on the server. Carefully verify website, username, folder, and timestamps before linking.",
+                                        )
+                                }
                                 Text(
-                                    text = if (result.status == "matched") {
-                                        i18n.l(
-                                            "在服务器找到匹配项目。请确认后点击「关联并保留本地修改」。",
-                                            "Found a matching item on the server. Confirm and choose \"Link & Keep Local Edits\".",
-                                        )
-                                    } else {
-                                        i18n.l(
-                                            "在服务器找到多个可能匹配的项目，请核对名称、副标题和时间后再选择要关联的项目。",
-                                            "Multiple possible matches found on the server. Verify name, subtitle, and timestamps before linking.",
-                                        )
-                                    },
+                                    text = summaryText,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
 
                                 result.candidates.forEach { candidate ->
+                                    val websiteText = candidate.website?.trim().orEmpty()
+                                    val subtitleText = candidate.subtitle.trim()
+                                    val normalizedWebsite = websiteText
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .trimEnd('/')
+                                    val normalizedSubtitle = subtitleText
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .trimEnd('/')
+                                    val showSubtitle = subtitleText.isNotEmpty() &&
+                                        (normalizedWebsite.isEmpty() || !normalizedSubtitle.equals(normalizedWebsite, ignoreCase = true))
+                                    val folderText = candidate.folderName?.trim().orEmpty()
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                         border = BorderStroke(
                                             1.dp,
                                             if (candidate.exactMatch) AsterEmerald.copy(alpha = 0.55f)
-                                            else MaterialTheme.colorScheme.outlineVariant,
+                                            else AsterAmber.copy(alpha = 0.45f),
                                         ),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
@@ -1341,43 +1362,67 @@ fun VaultListScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f),
                                                 )
-                                                if (candidate.exactMatch) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(5.dp),
-                                                        color = AsterEmerald.copy(alpha = 0.18f),
-                                                    ) {
-                                                        Text(
-                                                            i18n.l("精确匹配", "Exact Match"),
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = AsterEmerald,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                                        )
-                                                    }
+                                                Surface(
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = if (candidate.exactMatch) AsterEmerald.copy(alpha = 0.18f) else AsterAmber.copy(alpha = 0.18f),
+                                                ) {
+                                                    Text(
+                                                        if (candidate.exactMatch) {
+                                                            i18n.l("已验证匹配", "Verified Match")
+                                                        } else {
+                                                            i18n.l("待核对", "Needs Verification")
+                                                        },
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (candidate.exactMatch) AsterEmerald else AsterAmber,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
                                                 }
                                             }
-                                            if (candidate.subtitle.isNotBlank()) {
+                                            if (websiteText.isNotEmpty()) {
                                                 Text(
-                                                    text = candidate.subtitle,
+                                                    text = i18n.l("网址：{v}", "Website: {v}").replace("{v}", websiteText),
                                                     fontSize = 11.5.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                            val revShort = formatIsoTimestampShort(candidate.revisionDate)
+                                            if (showSubtitle) {
+                                                Text(
+                                                    text = if (websiteText.isNotEmpty()) {
+                                                        i18n.l("用户名：{v}", "Username: {v}").replace("{v}", subtitleText)
+                                                    } else {
+                                                        subtitleText
+                                                    },
+                                                    fontSize = 11.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (folderText.isNotEmpty()) {
+                                                Text(
+                                                    text = i18n.l("文件夹：{v}", "Folder: {v}").replace("{v}", folderText),
+                                                    fontSize = 11.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                             val creShort = formatIsoTimestampShort(candidate.creationDate)
-                                            val tsText = buildString {
-                                                if (revShort != null) {
-                                                    append(i18n.l("更新：{t}", "Updated: {t}").replace("{t}", revShort))
-                                                } else if (creShort != null) {
-                                                    append(i18n.l("创建：{t}", "Created: {t}").replace("{t}", creShort))
+                                            val revShort = formatIsoTimestampShort(candidate.revisionDate)
+                                            val tsText = buildList {
+                                                if (creShort != null) {
+                                                    add(i18n.l("创建：{t}", "Created: {t}").replace("{t}", creShort))
+                                                }
+                                                if (revShort != null && revShort != creShort) {
+                                                    add(i18n.l("更新：{t}", "Updated: {t}").replace("{t}", revShort))
                                                 }
                                                 if (candidate.id.isNotBlank()) {
-                                                    if (isNotEmpty()) append(" · ")
-                                                    append("ID: ${candidate.id.take(8)}")
+                                                    add("ID: ${candidate.id.take(8)}")
                                                 }
-                                            }
+                                            }.joinToString(" · ")
                                             if (tsText.isNotEmpty()) {
                                                 Text(
                                                     text = tsText,
@@ -1390,6 +1435,9 @@ fun VaultListScreen(
                                                 onClick = {
                                                     val seq = targetOp.seq
                                                     val attempts = result.attempts
+                                                    val decisionToken = result.decisionToken
+                                                        .ifBlank { targetOp.decisionToken }
+                                                        .ifBlank { null }
                                                     inspectTargetOp = null
                                                     inspectResult = null
                                                     inspectError = null
@@ -1399,6 +1447,7 @@ fun VaultListScreen(
                                                         candidate.id,
                                                         candidate.revisionDate,
                                                         attempts,
+                                                        decisionToken,
                                                     )
                                                 },
                                                 enabled = !syncing,
@@ -1454,10 +1503,13 @@ fun VaultListScreen(
                         Button(
                             onClick = {
                                 val attempts = inspectResult!!.attempts
+                                val decisionToken = inspectResult!!.decisionToken
+                                    .ifBlank { targetOp.decisionToken }
+                                    .ifBlank { null }
                                 inspectTargetOp = null
                                 inspectResult = null
                                 inspectError = null
-                                pendingRetryDialog = targetOp to attempts
+                                pendingRetryDialog = Triple(targetOp, attempts, decisionToken)
                             },
                             enabled = !syncing,
                             shape = RoundedCornerShape(10.dp),
@@ -1469,10 +1521,13 @@ fun VaultListScreen(
                         TextButton(
                             onClick = {
                                 val attempts = inspectResult!!.attempts
+                                val decisionToken = inspectResult!!.decisionToken
+                                    .ifBlank { targetOp.decisionToken }
+                                    .ifBlank { null }
                                 inspectTargetOp = null
                                 inspectResult = null
                                 inspectError = null
-                                pendingRetryDialog = targetOp to attempts
+                                pendingRetryDialog = Triple(targetOp, attempts, decisionToken)
                             },
                             enabled = !syncing,
                         ) {
@@ -1496,7 +1551,7 @@ fun VaultListScreen(
         )
     }
 
-    pendingRetryDialog?.let { (retryOp, expectedAttempts) ->
+    pendingRetryDialog?.let { (retryOp, expectedAttempts, expectedDecisionToken) ->
         val displayName = resolveUnconfirmedDisplayName(retryOp, snapshot)
         AlertDialog(
             onDismissRequest = { pendingRetryDialog = null },
@@ -1521,7 +1576,14 @@ fun VaultListScreen(
                 Button(
                     onClick = {
                         pendingRetryDialog = null
-                        onResolveUnconfirmedOp(retryOp.seq, false, null, null, expectedAttempts)
+                        onResolveUnconfirmedOp(
+                            retryOp.seq,
+                            false,
+                            null,
+                            null,
+                            expectedAttempts,
+                            expectedDecisionToken,
+                        )
                     },
                     enabled = !syncing,
                     shape = RoundedCornerShape(10.dp),
@@ -1610,7 +1672,14 @@ fun VaultListScreen(
                 Button(
                     onClick = {
                         pendingDiscardOp = null
-                        onResolveUnconfirmedOp(discardOp.seq, true, null, null, discardOp.attempts)
+                        onResolveUnconfirmedOp(
+                            discardOp.seq,
+                            true,
+                            null,
+                            null,
+                            discardOp.attempts,
+                            discardOp.decisionToken.ifBlank { null },
+                        )
                     },
                     enabled = !syncing,
                     colors = ButtonDefaults.buttonColors(containerColor = AsterRose, contentColor = Color.White),
@@ -3552,6 +3621,7 @@ fun ItemEditorScreen(
                                 revisionDate = initial?.revisionDate,
                                 deletedDate = null,
                                 archivedDate = initial?.archivedDate,
+                                localVersion = initial?.localVersion,
                             )
                             onSave(built)
                         },

@@ -1557,6 +1557,24 @@ async fn dispatch_async(
             }))
         }
 
+        "verify_persisted_passkey" => {
+            let item_id = params["itemId"]
+                .as_str()
+                .or_else(|| params["item_id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let credential_id = params["credentialId"]
+                .as_str()
+                .or_else(|| params["credential_id"].as_str())
+                .unwrap_or("")
+                .trim();
+            let v = vault.lock().await;
+            let check = v
+                .verify_persisted_passkey(item_id, credential_id)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(check).map_err(|e| e.to_string())
+        }
+
         "inspect_unconfirmed_create" => {
             let seq = params["seq"].as_i64().ok_or("Missing seq")?;
             let result = VaultService::inspect_unconfirmed_create_shared(&vault, seq)
@@ -1581,6 +1599,11 @@ async fn dispatch_async(
             let expected_attempts = params["expectedAttempts"]
                 .as_i64()
                 .or_else(|| params["expected_attempts"].as_i64());
+            let expected_decision_token = params["expectedDecisionToken"]
+                .as_str()
+                .or_else(|| params["expected_decision_token"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let mut v = vault.lock().await;
             let account_id = params["accountId"]
                 .as_str()
@@ -1595,6 +1618,7 @@ async fn dispatch_async(
                 matched_remote_id,
                 matched_remote_revision,
                 expected_attempts,
+                expected_decision_token,
             )
             .map_err(|e| e.to_string())?;
             let active_unlocked = v.active_account_id() == Some(account_id.as_str())
@@ -1718,6 +1742,22 @@ fn classify_import_error(err: &str) -> (&'static str, String) {
     } else {
         ("failed", err.chars().take(120).collect())
     }
+}
+
+pub fn verify_persisted_passkey(
+    item_id: Option<&str>,
+    credential_id: &str,
+) -> Result<String, String> {
+    let rt = init_runtime(None)?;
+    let vault = rt.vault.clone();
+    rt.rt.block_on(async {
+        enforce_auto_lock(rt).await;
+        let v = vault.lock().await;
+        let res = v
+            .verify_persisted_passkey(item_id, credential_id)
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    })
 }
 
 pub fn inspect_unconfirmed_create(seq: i64) -> Result<String, String> {
@@ -1903,8 +1943,11 @@ mod android_jni {
 mod tests {
     use super::*;
 
+    static DATA_DIR_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn monotonic_auto_lock_enforces_immediate_and_expired_timeouts() {
+        let _guard = DATA_DIR_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("aw-ffi-autolock-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         set_data_dir_override(dir.clone());
@@ -1941,6 +1984,85 @@ mod tests {
             assert!(enforce_auto_lock_locked(&mut vault, &mut state));
             assert_eq!(vault.status(), VaultStatus::Locked);
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn verify_persisted_passkey_reads_from_disk_via_ffi_dispatch() {
+        let _guard = DATA_DIR_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "aw-ffi-passkey-{}-{nanos}",
+            std::process::id(),
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut svc = VaultService::load();
+            svc.start_demo().unwrap();
+            let mut draft = svc
+                .items
+                .iter()
+                .find(|i| i.login.is_some())
+                .unwrap()
+                .clone();
+            draft.id.clear();
+            draft.revision_date = None;
+            draft.local_version = None;
+            draft.name = "FFI Passkey Item".into();
+            if let Some(l) = draft.login.as_mut() {
+                l.has_passkey = true;
+                l.fido2_credentials_modified = true;
+                l.fido2_credentials = vec![asterwarden_core::DecryptedFido2Credential {
+                    credential_id: "ffi-cred-123".into(),
+                    key_type: "public-key".into(),
+                    key_algorithm: "ECDSA".into(),
+                    key_curve: "P-256".into(),
+                    key_value: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFFI".into(),
+                    rp_id: "ffi.example.test".into(),
+                    user_handle: "dXNlcg==".into(),
+                    user_name: "alice@ffi.test".into(),
+                    counter: "0".into(),
+                    rp_name: "FFI Example".into(),
+                    user_display_name: "Alice".into(),
+                    discoverable: "true".into(),
+                    creation_date: "2026-06-01T00:00:00Z".into(),
+                }];
+            }
+            let saved = svc.save_item_optimistic(draft).unwrap();
+            // Clear in-memory items to ensure FFI dispatch verifies directly from encrypted SQLite
+            svc.items.clear();
+            let shared = Arc::new(Mutex::new(svc));
+
+            let ok_res = dispatch_async(
+                Arc::clone(&shared),
+                "verify_persisted_passkey",
+                json!({ "itemId": saved.id, "credentialId": "ffi-cred-123" }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ok_res["persisted"], true);
+            assert_eq!(ok_res["itemId"], saved.id);
+
+            let miss_res = dispatch_async(
+                shared,
+                "verify_persisted_passkey",
+                json!({ "itemId": saved.id, "credentialId": "missing-cred" }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(miss_res["persisted"], false);
+            assert!(miss_res["itemId"].is_null());
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1973,6 +1973,11 @@ async fn dispatch_rpc(
             let expected_attempts = params["expectedAttempts"]
                 .as_i64()
                 .or_else(|| params["expected_attempts"].as_i64());
+            let expected_decision_token = params["expectedDecisionToken"]
+                .as_str()
+                .or_else(|| params["expected_decision_token"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let (should_flush, should_pull) = {
                 let mut svc = engine.vault.lock().await;
                 let account_id = params["accountId"]
@@ -1988,6 +1993,7 @@ async fn dispatch_rpc(
                     matched_remote_id,
                     matched_remote_revision,
                     expected_attempts,
+                    expected_decision_token,
                 )
                 .map_err(|e| e.to_string())?;
                 let active = svc.active_account_id() == Some(account_id.as_str());

@@ -1043,7 +1043,7 @@ class MainActivity : FragmentActivity() {
                                                                     NativeBridge.inspectUnconfirmedCreate(seq)
                                                                 }
                                                             },
-                                                            onResolveUnconfirmedOp = { seq, discard, matchedRemoteId, matchedRemoteRevision, expectedAttempts ->
+                                                            onResolveUnconfirmedOp = { seq, discard, matchedRemoteId, matchedRemoteRevision, expectedAttempts, expectedDecisionToken ->
                                                                 scope.launch {
                                                                     syncing = true
                                                                     runCatching {
@@ -1053,6 +1053,7 @@ class MainActivity : FragmentActivity() {
                                                                             matchedRemoteId = matchedRemoteId,
                                                                             matchedRemoteRevision = matchedRemoteRevision,
                                                                             expectedAttempts = expectedAttempts,
+                                                                            expectedDecisionToken = expectedDecisionToken,
                                                                         )
                                                                     }
                                                                         .onSuccess { snap ->

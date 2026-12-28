@@ -8930,5 +8930,29 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Este elemento cambió antes de aplicar tu acción. Se actualizó al estado más reciente; revísalo e inténtalo de nuevo.",
     "fr": "Cet élément a changé avant l'application de votre action. L'état le plus récent a été actualisé ; veuillez vérifier et réessayer.",
     "de": "Dieser Eintrag hat sich geändert, bevor Ihre Aktion angewendet wurde. Der neueste Stand wurde geladen – bitte erneut prüfen und versuchen."
+  },
+  "Found 1 similar item on the server. Verify website, username, folder, and creation time carefully before linking — do not link if this is a different account.": {
+    "zh-TW": "伺服器上找到 1 個相似項目。關聯前請仔細核對網站、使用者名稱、資料夾和建立時間——如果是不同帳號，請勿關聯。",
+    "ja": "サーバー上で類似する項目が 1 件見つかりました。関連付ける前にウェブサイト、ユーザー名、フォルダー、作成日時を慎重に確認してください。別のアカウントである場合は関連付けないでください。",
+    "ko": "서버에서 유사한 항목 1개를 찾았습니다. 연결하기 전에 웹사이트, 사용자 이름, 폴더 및 생성 시간을 주의 깊게 확인하세요. 다른 계정인 경우 연결하지 마세요.",
+    "es": "Se encontró 1 elemento similar en el servidor. Verifica cuidadosamente el sitio web, el nombre de usuario, la carpeta y la fecha de creación antes de vincular; no lo vincules si se trata de una cuenta diferente.",
+    "fr": "1 élément similaire a été trouvé sur le serveur. Vérifiez attentivement le site web, le nom d'utilisateur, le dossier et la date de création avant de lier — ne liez pas s'il s'agit d'un autre compte.",
+    "de": "1 ähnlicher Eintrag auf dem Server gefunden. Prüfen Sie Website, Benutzername, Ordner und Erstellungszeit vor dem Verknüpfen sorgfältig — verknüpfen Sie nicht, wenn es sich um ein anderes Konto handelt."
+  },
+  "Multiple possible matches found on server. Verify website, username, folder, and creation time carefully before linking.": {
+    "zh-TW": "伺服器上找到多個可能的相符項。關聯前請仔細核對網站、使用者名稱、資料夾和建立時間，切勿關聯到其他帳號。",
+    "ja": "サーバー上で複数の一致候補が見つかりました。関連付ける前にウェブサイト、ユーザー名、フォルダー、作成日時を慎重に確認してください。",
+    "ko": "서버에서 일치 가능성이 있는 항목이 여러 개 발견되었습니다. 연결하기 전에 웹사이트, 사용자 이름, 폴더 및 생성 시간을 주의 깊게 확인하세요.",
+    "es": "Se encontraron varias posibles coincidencias en el servidor. Verifica cuidadosamente el sitio web, el nombre de usuario, la carpeta y la fecha de creación antes de vincular.",
+    "fr": "Plusieurs correspondances possibles ont été trouvées sur le serveur. Vérifiez attentivement le site web, le nom d'utilisateur, le dossier et la date de création avant de lier.",
+    "de": "Mehrere mögliche Treffer auf dem Server gefunden. Prüfen Sie Website, Benutzername, Ordner und Erstellungszeit vor dem Verknüpfen sorgfältig."
+  },
+  "Unverified Candidate": {
+    "zh-TW": "待核對候選",
+    "ja": "未確認の候補",
+    "ko": "미확인 후보",
+    "es": "Candidato sin verificar",
+    "fr": "Candidat non vérifié",
+    "de": "Ungeprüfter Kandidat"
   }
 };
