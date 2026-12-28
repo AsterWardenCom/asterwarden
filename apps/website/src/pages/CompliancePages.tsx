@@ -96,8 +96,7 @@ const EditorialDocLayout: React.FC<{
 };
 
 export const PrivacyPage: React.FC = () => {
-  const { locale } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh } = useI18n();
 
   return (
     <EditorialDocLayout
@@ -245,8 +244,7 @@ export const PrivacyPage: React.FC = () => {
 };
 
 export const TermsPage: React.FC = () => {
-  const { locale } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh } = useI18n();
 
   return (
     <EditorialDocLayout
@@ -292,8 +290,7 @@ export const TermsPage: React.FC = () => {
 };
 
 export const DataDeletionPage: React.FC = () => {
-  const { locale } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh } = useI18n();
 
   return (
     <EditorialDocLayout
@@ -363,8 +360,7 @@ export const DataDeletionPage: React.FC = () => {
 };
 
 export const SupportPage: React.FC = () => {
-  const { locale, L } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh, L } = useI18n();
   const [openIdx, setOpenIdx] = useState<number>(0);
 
   const faqs = isZh

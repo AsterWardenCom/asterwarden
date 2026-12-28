@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { Download, Github, Menu, Shield, X } from 'lucide-react';
-import { useI18n } from '../i18n';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Download, Github, Globe, Menu, Shield, X } from 'lucide-react';
+import { useI18n, WEBSITE_LANGUAGES, type Locale } from '../i18n';
 
 const GITHUB_REPO_URL = 'https://github.com/AsterWardenCom/asterwarden';
 
@@ -48,6 +48,28 @@ export const SiteLayout: React.FC<{
 }> = ({ activePage, children }) => {
   const { locale, setLocale, L } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
+  const langRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!langOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (langRef.current && !langRef.current.contains(e.target as Node)) {
+        setLangOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLangOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [langOpen]);
+
+  const currentLang = WEBSITE_LANGUAGES.find((l) => l.code === locale) || WEBSITE_LANGUAGES[2];
 
   const navItems: Array<{ id: PageId; href: string; zh: string; en: string }> = [
     { id: 'home', href: '/', zh: '概览', en: 'Overview' },
@@ -102,31 +124,53 @@ export const SiteLayout: React.FC<{
 
           {/* Right Controls */}
           <div className="hidden items-center gap-2.5 md:flex">
-            <div
-              role="group"
-              aria-label="Language"
-              className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/90 p-0.5"
-            >
+            <div ref={langRef} className="relative">
               <button
                 type="button"
-                onClick={() => setLocale('en')}
-                aria-pressed={locale === 'en'}
-                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  locale === 'en' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                }`}
+                onClick={() => setLangOpen((v) => !v)}
+                aria-haspopup="listbox"
+                aria-expanded={langOpen}
+                aria-label="Language"
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 text-xs font-semibold text-slate-200 transition hover:border-slate-700 hover:text-white"
               >
-                EN
+                <Globe className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <span>{currentLang.short}</span>
+                <ChevronDown
+                  className={`h-3 w-3 text-slate-400 transition-transform ${langOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
-              <button
-                type="button"
-                onClick={() => setLocale('zh')}
-                aria-pressed={locale === 'zh'}
-                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  locale === 'zh' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                中文
-              </button>
+              {langOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Language"
+                  className="absolute right-0 mt-1.5 w-40 rounded-xl border border-slate-800 bg-[#0b1120]/95 p-1 shadow-2xl backdrop-blur-xl"
+                >
+                  {WEBSITE_LANGUAGES.map((opt) => {
+                    const active = opt.code === locale;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => {
+                          setLocale(opt.code as Locale);
+                          setLangOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                          active
+                            ? 'bg-blue-500/15 text-blue-300'
+                            : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <a
@@ -178,28 +222,27 @@ export const SiteLayout: React.FC<{
                 </a>
               ))}
             </div>
-            <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-4">
-              <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setLocale('en')}
-                  className={`rounded-md px-3 py-1 text-xs font-semibold ${
-                    locale === 'en' ? 'bg-slate-800 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  EN
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLocale('zh')}
-                  className={`rounded-md px-3 py-1 text-xs font-semibold ${
-                    locale === 'zh' ? 'bg-slate-800 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  中文
-                </button>
+            <div className="mt-4 space-y-3 border-t border-slate-800 pt-4">
+              <div className="grid grid-cols-4 gap-1.5">
+                {WEBSITE_LANGUAGES.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => {
+                      setLocale(opt.code as Locale);
+                      setMenuOpen(false);
+                    }}
+                    className={`cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-semibold transition ${
+                      locale === opt.code
+                        ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
+                        : 'border-slate-800 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-end gap-2">
                 <a
                   href={GITHUB_REPO_URL}
                   target="_blank"

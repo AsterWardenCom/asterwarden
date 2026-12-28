@@ -570,14 +570,14 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   className="w-4 h-4"
                   style={{ color: activeTemplate.accent }}
                 />
-                <span>{getTemplateName(activeTemplate, isEn)}</span>
+                <span>{getTemplateName(activeTemplate, locale)}</span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {activeTemplate.fields.map((tf) => {
                   const val =
                     fields.find((f) => f.name.toLowerCase() === tf.name.toLowerCase())?.value ?? '';
-                  const label = isEn ? tf.labelEn : tf.labelZh;
-                  const placeholder = isEn ? tf.placeholderEn : tf.placeholderZh;
+                  const label = L(tf.labelZh, tf.labelEn);
+                  const placeholder = tf.placeholderEn || tf.placeholderZh ? L(tf.placeholderZh || tf.placeholderEn || '', tf.placeholderEn || tf.placeholderZh || '') : undefined;
                   const fullSpan =
                     tf.multiline ||
                     tf.name === 'Address' ||
@@ -596,7 +596,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                           <span>{label}</span>
                           {tf.fieldType === 1 && (
                             <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px]">
-                              {isEn ? 'Hidden' : '加密隐藏'}
+                              {L('加密隐藏', 'Hidden')}
                             </span>
                           )}
                         </label>
@@ -675,7 +675,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                               )
                             }
                           />
-                          <span>{isEn ? 'Enabled' : '开启'}</span>
+                          <span>{L('开启', 'Enabled')}</span>
                         </label>
                       ) : (
                         <input

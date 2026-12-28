@@ -6,8 +6,7 @@ import { CliHelpTerminal } from '../components/CliHelpTerminal';
 import { CodeBlock } from '../components/CodeBlock';
 
 export const GuidesPage: React.FC = () => {
-  const { locale, L } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh, L } = useI18n();
 
   return (
     <>

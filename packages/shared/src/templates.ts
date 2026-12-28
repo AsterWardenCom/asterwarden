@@ -8,6 +8,8 @@
  * 100% zero-dependency pure TypeScript shared across Desktop & Chrome Extension.
  */
 
+import { translatePair, type ResolvedLocale } from './i18n';
+
 export const TEMPLATE_FIELD_KEY = 'aw:template';
 export const TEMPLATE_DEF_FIELD_KEY = 'aw:template_def';
 export const CUSTOM_TEMPLATE_PREFIX = 'custom:';
@@ -360,8 +362,20 @@ export function findTemplateSpec(
   return allTemplates.find((t) => t.id === templateId) || null;
 }
 
-export function getTemplateName(spec: VaultTemplateSpec, isEn: boolean): string {
-  return isEn ? spec.nameEn : spec.nameZh;
+export function getTemplateName(spec: VaultTemplateSpec, localeOrIsEn: ResolvedLocale | boolean): string {
+  if (typeof localeOrIsEn === 'boolean') {
+    return localeOrIsEn ? spec.nameEn : spec.nameZh;
+  }
+  return translatePair(localeOrIsEn, spec.nameZh, spec.nameEn);
+}
+
+export function getTemplateFieldLabel(field: TemplateFieldSpec, locale: ResolvedLocale): string {
+  return translatePair(locale, field.labelZh, field.labelEn);
+}
+
+export function getTemplateFieldPlaceholder(field: TemplateFieldSpec, locale: ResolvedLocale): string | undefined {
+  if (!field.placeholderZh && !field.placeholderEn) return undefined;
+  return translatePair(locale, field.placeholderZh ?? field.placeholderEn ?? '', field.placeholderEn ?? field.placeholderZh ?? '');
 }
 
 export function getTemplateFieldValue(
@@ -596,27 +610,35 @@ export function getTemplateExpiryStatus(fields?: TemplateFieldLike[]): {
 export function getTemplateSubtitle(
   item: TemplateItemLike,
   spec: VaultTemplateSpec | null,
-  isEn: boolean,
+  localeOrIsEn: ResolvedLocale | boolean,
 ): string {
   const fields = item.fields;
-  if (!spec) return (item.notes || '').split('\n')[0] || (isEn ? 'Secure Note' : '安全笔记');
+  const resolved: ResolvedLocale =
+    typeof localeOrIsEn === 'boolean' ? (localeOrIsEn ? 'en' : 'zh-CN') : localeOrIsEn;
+  const isEnLike = resolved !== 'zh-CN' && resolved !== 'zh-TW';
+  if (!spec) {
+    return (
+      (item.notes || '').split('\n')[0] ||
+      translatePair(resolved, '安全笔记', 'Secure Note')
+    );
+  }
   switch (spec.id) {
     case 'crypto_wallet': {
       const net = getTemplateFieldValue(fields, 'Network');
       const addr = getTemplateFieldValue(fields, 'Address');
       const shortAddr =
         addr.length > 16 ? `${addr.slice(0, 8)}...${addr.slice(-6)}` : addr;
-      return [net, shortAddr].filter(Boolean).join(' · ') || getTemplateName(spec, isEn);
+      return [net, shortAddr].filter(Boolean).join(' · ') || getTemplateName(spec, resolved);
     }
     case 'database': {
       const eng = getTemplateFieldValue(fields, 'Engine');
       const host = getTemplateFieldValue(fields, 'Host');
-      return [eng, host].filter(Boolean).join(' · ') || getTemplateName(spec, isEn);
+      return [eng, host].filter(Boolean).join(' · ') || getTemplateName(spec, resolved);
     }
     case 'api_key':
       return (
         getTemplateFieldValue(fields, 'Provider', 'Env Var Name', 'Endpoint') ||
-        getTemplateName(spec, isEn)
+        getTemplateName(spec, resolved)
       );
     case 'server':
       return (
@@ -625,10 +647,10 @@ export function getTemplateSubtitle(
           getTemplateFieldValue(fields, 'Hostname / IP', 'Host'),
         ]
           .filter(Boolean)
-          .join('@') || getTemplateName(spec, isEn)
+          .join('@') || getTemplateName(spec, resolved)
       );
     case 'wifi':
-      return getTemplateFieldValue(fields, 'SSID') || getTemplateName(spec, isEn);
+      return getTemplateFieldValue(fields, 'SSID') || getTemplateName(spec, resolved);
     case 'env_vars':
       return (
         [
@@ -636,7 +658,7 @@ export function getTemplateSubtitle(
           getTemplateFieldValue(fields, 'Environment'),
         ]
           .filter(Boolean)
-          .join(' · ') || getTemplateName(spec, isEn)
+          .join(' · ') || getTemplateName(spec, resolved)
       );
     case 'recovery_codes': {
       const svc = getTemplateFieldValue(fields, 'Service');
@@ -644,21 +666,23 @@ export function getTemplateSubtitle(
       const remain = entries.filter((e) => !e.used).length;
       const suffix =
         entries.length > 0
-          ? isEn
+          ? isEnLike
             ? `${remain}/${entries.length} left`
-            : `剩余 ${remain}/${entries.length}`
+            : resolved === 'zh-TW'
+              ? `剩餘 ${remain}/${entries.length}`
+              : `剩余 ${remain}/${entries.length}`
           : '';
-      return [svc, suffix].filter(Boolean).join(' · ') || getTemplateName(spec, isEn);
+      return [svc, suffix].filter(Boolean).join(' · ') || getTemplateName(spec, resolved);
     }
     case 'software_license':
       return (
         getTemplateFieldValue(fields, 'Software', 'Licensed Email') ||
-        getTemplateName(spec, isEn)
+        getTemplateName(spec, resolved)
       );
     case 'bank_account':
       return (
         getTemplateFieldValue(fields, 'Bank Name', 'Account Holder') ||
-        getTemplateName(spec, isEn)
+        getTemplateName(spec, resolved)
       );
     case 'document':
       return (
@@ -667,13 +691,13 @@ export function getTemplateSubtitle(
           getTemplateFieldValue(fields, 'Full Name'),
         ]
           .filter(Boolean)
-          .join(' · ') || getTemplateName(spec, isEn)
+          .join(' · ') || getTemplateName(spec, resolved)
       );
     default: {
       const firstVisible = fields?.find(
         (f) => !f.name.startsWith('aw:') && !f.hidden && f.fieldType !== 1 && f.value.trim(),
       );
-      return firstVisible ? firstVisible.value.trim() : getTemplateName(spec, isEn);
+      return firstVisible ? firstVisible.value.trim() : getTemplateName(spec, resolved);
     }
   }
 }

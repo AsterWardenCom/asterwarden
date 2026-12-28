@@ -21,6 +21,7 @@ import readline from 'node:readline';
 import {
   resolveLocale,
   tCommon,
+  translatePair,
   type LanguagePreference,
   type ResolvedLocale,
 } from '@asterwarden/shared';
@@ -938,21 +939,24 @@ async function handlePairing(argv: string[]) {
   if (!link || !mainWindow || pairing) return;
   const extensionId = link.split('/')[3];
   pairing = true;
-  const zh = currentLocale() !== 'en';
+  const loc = currentLocale();
+  const L = (zh: string, en: string) => translatePair(loc, zh, en);
   try {
     mainWindow.show();
     const {response} = await dialog.showMessageBox(mainWindow, {
       type:'question', title:'Aster Warden', defaultId:0, cancelId:0,
-      message:zh ? '允许此扩展请求桌面解锁？' : 'Allow this extension to request desktop unlock?',
-      detail:(zh ? '仅在你刚从 Aster Warden 扩展发起配对且 ID 一致时允许。\n' :
-        'Approve only if you initiated pairing in Aster Warden and the extension ID matches.\n') + extensionId,
-      buttons:zh ? ['取消','允许配对'] : ['Cancel','Pair'],
+      message:L('允许此扩展请求桌面解锁？', 'Allow this extension to request desktop unlock?'),
+      detail:L(
+        '仅在你刚从 Aster Warden 扩展发起配对且 ID 一致时允许。\n',
+        'Approve only if you initiated pairing in Aster Warden and the extension ID matches.\n',
+      ) + extensionId,
+      buttons:[L('取消', 'Cancel'), L('允许配对', 'Pair')],
     });
     if (response !== 1) return;
     await callEngine('install_native_messaging', {extensionId});
-    await dialog.showMessageBox(mainWindow,{message:zh?'扩展已配对':'Extension paired'});
+    await dialog.showMessageBox(mainWindow,{message:L('扩展已配对', 'Extension paired')});
   } catch {
-    dialog.showErrorBox('Aster Warden',zh?'配对失败，请在设置中重试。':'Pairing failed. Retry in Settings.');
+    dialog.showErrorBox('Aster Warden',L('配对失败，请在设置中重试。', 'Pairing failed. Retry in Settings.'));
   } finally {pairing=false;}
 }
 app.on('open-url', (ev, url) => { ev.preventDefault(); void app.whenReady().then(() => handlePairing([url])); });
@@ -1082,10 +1086,11 @@ app.whenReady().then(async () => {
         const loc = currentLocale();
         return {
           ok: false,
-          error:
-            loc === 'en'
-              ? 'Failed to register global shortcut (may conflict with another app)'
-              : '全局快捷键注册失败（可能与其他应用冲突）',
+          error: translatePair(
+            loc,
+            '全局快捷键注册失败（可能与其他应用冲突）',
+            'Failed to register global shortcut (may conflict with another app)',
+          ),
         };
       }
       refreshTrayMenu();
@@ -1191,7 +1196,7 @@ app.whenReady().then(async () => {
     if (appPrefs.autoCheckUpdates) {
       void checkForDesktopUpdates(false);
     }
-  }, 12 * 60 * 60 * 1000);
+  }, 4 * 60 * 60 * 1000);
 
   ipcMain.handle('quick-access:hide', () => {
     quickWindow?.hide();

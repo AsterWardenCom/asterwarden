@@ -26,12 +26,12 @@ const TITLES: Record<PageId, [string, string]> = {
 };
 
 const PageRouter: React.FC<{ page: PageId }> = ({ page }) => {
-  const { locale } = useI18n();
+  const { locale, L } = useI18n();
 
   useEffect(() => {
     const [zh, en] = TITLES[page] || TITLES.home;
-    document.title = locale === 'zh' ? zh : en;
-  }, [locale, page]);
+    document.title = L(zh, en);
+  }, [locale, page, L]);
 
   let content: React.ReactNode;
   switch (page) {

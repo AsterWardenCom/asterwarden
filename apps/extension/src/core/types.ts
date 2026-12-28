@@ -489,12 +489,12 @@ export interface AccountInfo {
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type LanguagePreference = 'auto' | 'zh-CN' | 'en';
+export type LanguagePreference = 'auto' | 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko' | 'es' | 'fr' | 'de';
 
 export interface UserSettings {
   theme: ThemeMode;
   language?: LanguagePreference;
-  autoLockMinutes: number; // 0 = never (until browser close), 1, 5, 15, 30, 60
+  autoLockMinutes: number; // -1 = immediate on popup close, 5/15/30/60/120/240, 0 = unlimited (until browser close)
   clipboardClearSeconds: number; // 0 = off, 15, 30, 60
   inlineAutofill: boolean;
   passkeyAutofill: boolean;

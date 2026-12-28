@@ -1548,7 +1548,7 @@ export const App: React.FC = () => {
                           <TemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
                         </span>
                         <span className="truncate">
-                          {getTemplateName(tpl, locale === 'en')}
+                          {getTemplateName(tpl, locale)}
                         </span>
                       </span>
                       {cnt > 0 && (
@@ -2004,7 +2004,7 @@ export const App: React.FC = () => {
                                   <TemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
                                 </span>
                                 <span className="truncate">
-                                  {getTemplateName(tpl, locale === 'en')}
+                                  {getTemplateName(tpl, locale)}
                                 </span>
                               </button>
                             ))}
@@ -2832,7 +2832,7 @@ export const App: React.FC = () => {
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
-              {(locale === 'en' ? updateState.notesEn || updateState.notesZh : updateState.notesZh || updateState.notesEn) ||
+              {((locale === 'zh-CN' || locale === 'zh-TW') ? updateState.notesZh || updateState.notesEn : updateState.notesEn || updateState.notesZh) ||
                 L('包含稳定性修复与安全改进。', 'Includes stability fixes and security improvements.')}
             </div>
 

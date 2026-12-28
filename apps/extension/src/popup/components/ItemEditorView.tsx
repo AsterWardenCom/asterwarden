@@ -613,13 +613,13 @@ export function ItemEditorView({
                 className="w-3.5 h-3.5"
                 style={{ color: activeTemplate.accent }}
               />
-              {getTemplateName(activeTemplate, isEn)}
+              {getTemplateName(activeTemplate, locale)}
             </div>
             {activeTemplate.fields.map((tf) => {
               const val =
                 fields.find((f) => f.name.toLowerCase() === tf.name.toLowerCase())?.value || '';
-              const lbl = isEn ? tf.labelEn : tf.labelZh;
-              const ph = isEn ? tf.placeholderEn : tf.placeholderZh;
+              const lbl = L(tf.labelZh, tf.labelEn);
+              const ph = tf.placeholderEn || tf.placeholderZh ? L(tf.placeholderZh || tf.placeholderEn || '', tf.placeholderEn || tf.placeholderZh || '') : undefined;
               const canGenPwd = isTemplatePwdField(activeTemplate.id, tf.name, tf.fieldType);
               const genKey = `tpl:${tf.name}`;
               return (

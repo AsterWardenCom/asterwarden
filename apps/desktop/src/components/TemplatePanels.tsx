@@ -85,8 +85,7 @@ export const TemplateIcon: React.FC<{
 };
 
 export const WifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payload, ssid }) => {
-  const { locale } = useI18n();
-  const isEn = locale === 'en';
+  const { L } = useI18n();
   const [svg, setSvg] = useState<string>('');
   const [open, setOpen] = useState(true);
 
@@ -116,13 +115,13 @@ export const WifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payloa
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
           <QrCode className="w-4 h-4 text-sky-500" />
-          <span>{isEn ? 'Wi-Fi Scan to Connect' : '扫码连接 Wi-Fi'}</span>
+          <span>{L('扫码连接 Wi-Fi', 'Wi-Fi Scan to Connect')}</span>
         </div>
         <button
           onClick={() => setOpen((v) => !v)}
           className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
         >
-          {open ? (isEn ? 'Hide QR' : '收起二维码') : isEn ? 'Show QR' : '显示二维码'}
+          {open ? L('收起二维码', 'Hide QR') : L('显示二维码', 'Show QR')}
         </button>
       </div>
       {open && (
@@ -134,9 +133,10 @@ export const WifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payloa
           <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1">
             <div className="font-semibold text-slate-800 dark:text-slate-100">{ssid}</div>
             <div>
-              {isEn
-                ? 'Point your phone camera at this offline QR code to join the network instantly.'
-                : '使用手机相机扫描此离线生成的二维码，即可直接加入该无线网络。'}
+              {L(
+                '使用手机相机扫描此离线生成的二维码，即可直接加入该无线网络。',
+                'Point your phone camera at this offline QR code to join the network instantly.',
+              )}
             </div>
           </div>
         </div>
@@ -160,8 +160,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
   onSaveItem,
   requireReprompt,
 }) => {
-  const { locale } = useI18n();
-  const isEn = locale === 'en';
+  const { L, isEn } = useI18n();
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -246,16 +245,16 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
         <div className="rounded-2xl border border-blue-500/25 bg-blue-500/[0.06] p-3.5 flex flex-wrap items-center gap-2">
           {dbUri && (
             <button
-              onClick={() => guarded(() => onCopy(dbUri, isEn ? 'Connection URI' : '数据库连接 URI'))}
+              onClick={() => guarded(() => onCopy(dbUri, L('数据库连接 URI', 'Connection URI')))}
               className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              {isEn ? 'Copy Connection URI' : '一键复制连接 URI'}
+              {L('一键复制连接 URI', 'Copy Connection URI')}
             </button>
           )}
           {sshCmd && (
             <button
-              onClick={() => onCopy(sshCmd, isEn ? 'SSH Command' : 'SSH 连接命令')}
+              onClick={() => onCopy(sshCmd, L('SSH 连接命令', 'SSH Command'))}
               className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Terminal className="w-3.5 h-3.5" />
@@ -268,7 +267,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
               className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              {isEn ? 'Copy export' : '复制 export 语句'}
+              {L('复制 export 语句', 'Copy export')}
             </button>
           )}
           {apiSnips?.bearerHeader && (
@@ -277,7 +276,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
               className="px-3 py-1.5 rounded-xl bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              {isEn ? 'Copy Bearer Header' : '复制 Bearer 请求头'}
+              {L('复制 Bearer 请求头', 'Copy Bearer Header')}
             </button>
           )}
         </div>
@@ -297,7 +296,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
           const sf = findSpecField(f.name);
           const isHidden = f.hidden || f.fieldType === 1;
           const isRevealed = !isHidden || revealed.has(f.name);
-          const label = sf ? (isEn ? sf.labelEn : sf.labelZh) : f.name;
+          const label = sf ? L(sf.labelZh, sf.labelEn) : f.name;
           const isSeed = sf?.kind === 'seed' || (spec.id === 'crypto_wallet' && /seed|mnemonic|助记词/i.test(f.name));
           const isRecovery = sf?.kind === 'recovery' || (spec.id === 'recovery_codes' && /recovery|恢复码/i.test(f.name));
           const isEnv = sf?.kind === 'env' || (spec.id === 'env_vars' && /variables|env/i.test(f.name));
@@ -310,7 +309,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
               <div key={`${f.name}-${idx}`} className="p-4">
                 <div className="flex items-center justify-between mb-2.5">
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    {label} ({words.length} {isEn ? 'words' : '词'})
+                    {label} ({words.length} {L('词', 'words')})
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -540,8 +539,7 @@ export const CryptoWalletGeneratorPanel: React.FC<{
   onGenerated: (wallet: GeneratedWalletPayload, passphrase: string) => void;
   onToast: (msg: string) => void;
 }> = ({ existingMnemonic, onGenerated, onToast }) => {
-  const { locale } = useI18n();
-  const isEn = locale === 'en';
+  const { L, isEn } = useI18n();
   const [chain, setChain] = useState<'evm' | 'solana' | 'bitcoin'>('evm');
   const [wordCount, setWordCount] = useState<12 | 24>(12);
   const [passphrase, setPassphrase] = useState('');
@@ -578,7 +576,7 @@ export const CryptoWalletGeneratorPanel: React.FC<{
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-300">
           <Wallet className="w-4 h-4" />
-          <span>{isEn ? 'One-Click Crypto Wallet Generator' : '一键生成标准加密货币钱包'}</span>
+          <span>{L('一键生成标准加密货币钱包', 'One-Click Crypto Wallet Generator')}</span>
         </div>
         <span className="text-[10.5px] font-mono text-amber-600/80 dark:text-amber-400/80">
           BIP-39 · BIP-32 · SLIP-0010
@@ -602,8 +600,8 @@ export const CryptoWalletGeneratorPanel: React.FC<{
           onChange={(v) => setWordCount(Number(v) as 12 | 24)}
           className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--aw-card)] border border-[var(--aw-border)] hover:border-amber-500/60 text-slate-800 dark:text-slate-100 cursor-pointer"
           options={[
-            { value: '12', label: isEn ? '12 Words (128-bit)' : '12 词助记词 (128-bit)' },
-            { value: '24', label: isEn ? '24 Words (256-bit)' : '24 词助记词 (256-bit)' },
+            { value: '12', label: L('12 词助记词 (128-bit)', '12 Words (128-bit)') },
+            { value: '24', label: L('24 词助记词 (256-bit)', '24 Words (256-bit)') },
           ]}
         />
 
@@ -632,7 +630,7 @@ export const CryptoWalletGeneratorPanel: React.FC<{
         type="password"
         value={passphrase}
         onChange={(e) => setPassphrase(e.target.value)}
-        placeholder={isEn ? 'Optional BIP-39 passphrase' : '可选 BIP-39 密码短语（第 13/25 词）'}
+        placeholder={L('可选 BIP-39 密码短语（第 13/25 词）', 'Optional BIP-39 passphrase')}
         className="w-full px-3 py-1.5 rounded-xl text-xs bg-[var(--aw-card)] border border-[var(--aw-border)] focus:outline-none focus:border-amber-500"
       />
 
@@ -675,8 +673,7 @@ export const CustomTemplateManagerModal: React.FC<{
   onDeleteTemplate: (customItemId: string) => Promise<void>;
   onClose: () => void;
 }> = ({ customTemplates, onSaveTemplate, onDeleteTemplate, onClose }) => {
-  const { locale } = useI18n();
-  const isEn = locale === 'en';
+  const { L, locale, isEn } = useI18n();
   const [editingTemplate, setEditingTemplate] = useState<VaultTemplateSpec>();
   const [editingItemId, setEditingItemId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
@@ -751,7 +748,7 @@ export const CustomTemplateManagerModal: React.FC<{
         <div className="px-5 py-4 border-b border-[var(--aw-border)] flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              {isEn ? 'Custom Templates' : '管理自定义模板'}
+              {L('管理自定义模板', 'Custom Templates')}
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {isEn
@@ -775,7 +772,7 @@ export const CustomTemplateManagerModal: React.FC<{
             </div>
             {customTemplates.length === 0 ? (
               <div className="text-xs text-slate-400 p-3 rounded-xl border border-dashed border-[var(--aw-border)]">
-                {isEn ? 'No custom templates yet. Create one on the right.' : '暂无自定义模板，可在右侧创建。'}
+                {L('暂无自定义模板，可在右侧创建。', 'No custom templates yet. Create one on the right.')}
               </div>
             ) : (
               customTemplates.map((tpl) => (
@@ -797,7 +794,7 @@ export const CustomTemplateManagerModal: React.FC<{
                     <div className="min-w-0">
                       <div className="text-xs font-semibold truncate">{tpl.nameZh}</div>
                       <div className="text-[10.5px] text-slate-400">
-                        {tpl.fields.length} {isEn ? 'fields' : '个字段'}
+                        {tpl.fields.length} {L('个字段', 'fields')}
                       </div>
                     </div>
                   </button>
@@ -806,7 +803,7 @@ export const CustomTemplateManagerModal: React.FC<{
                       type="button"
                       onClick={() => void onDeleteTemplate(tpl.customItemId!)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                      title={isEn ? 'Delete template' : '删除模板'}
+                      title={L('删除模板', 'Delete template')}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -824,7 +821,7 @@ export const CustomTemplateManagerModal: React.FC<{
                     key={b.id}
                     className="px-2 py-0.5 rounded-md text-[10.5px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
                   >
-                    {getTemplateName(b, isEn)}
+                    {getTemplateName(b, locale)}
                   </span>
                 ))}
               </div>
@@ -849,7 +846,7 @@ export const CustomTemplateManagerModal: React.FC<{
                   onClick={resetForm}
                   className="text-[11px] text-blue-500 hover:underline cursor-pointer"
                 >
-                  {isEn ? '+ Create New' : '+ 切换为新建'}
+                  {L('+ 切换为新建', '+ Create New')}
                 </button>
               )}
             </div>
@@ -859,7 +856,7 @@ export const CustomTemplateManagerModal: React.FC<{
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={isEn ? 'Template name (e.g. Home NAS, Domain)' : '模板名称（如：家庭 NAS、域名资产）'}
+              placeholder={L('模板名称（如：家庭 NAS、域名资产）', 'Template name (e.g. Home NAS, Domain)')}
               className="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#0d131f] text-slate-900 dark:text-white border border-[var(--aw-border)] focus:outline-none focus:border-blue-500"
             />
 
@@ -894,7 +891,7 @@ export const CustomTemplateManagerModal: React.FC<{
 
             <div className="space-y-2">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
-                <span>{isEn ? 'Template Fields' : '预设字段'}</span>
+                <span>{L('预设字段', 'Template Fields')}</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -903,7 +900,7 @@ export const CustomTemplateManagerModal: React.FC<{
                   className="text-blue-500 hover:underline flex items-center gap-0.5 cursor-pointer"
                 >
                   <Plus className="w-3 h-3" />
-                  {isEn ? 'Add Field' : '添加字段'}
+                  {L('添加字段', 'Add Field')}
                 </button>
               </div>
               {fields.map((f, idx) => (
@@ -916,7 +913,7 @@ export const CustomTemplateManagerModal: React.FC<{
                         prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
                       )
                     }
-                    placeholder={isEn ? 'Field name' : '字段名（如：IP 地址 / 密钥）'}
+                    placeholder={L('字段名（如：IP 地址 / 密钥）', 'Field name')}
                     className="flex-1 px-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-[#0d131f] text-slate-900 dark:text-white border border-[var(--aw-border)]"
                   />
                   <AsterSelect
@@ -931,9 +928,9 @@ export const CustomTemplateManagerModal: React.FC<{
                     }
                     className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-[#0d131f] text-slate-900 dark:text-white border border-[var(--aw-border)] cursor-pointer shrink-0"
                     options={[
-                      { value: '0', label: isEn ? 'Text' : '文本' },
-                      { value: '1', label: isEn ? 'Hidden' : '隐藏密文' },
-                      { value: '2', label: isEn ? 'Boolean' : '开关' },
+                      { value: '0', label: L('文本', 'Text') },
+                      { value: '1', label: L('隐藏密文', 'Hidden') },
+                      { value: '2', label: L('开关', 'Boolean') },
                     ]}
                   />
                   <button
@@ -953,7 +950,7 @@ export const CustomTemplateManagerModal: React.FC<{
                 onClick={onClose}
                 className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-[var(--aw-border)] cursor-pointer"
               >
-                {isEn ? 'Close' : '关闭'}
+                {L('关闭', 'Close')}
               </button>
               <button
                 type="submit"
@@ -961,7 +958,7 @@ export const CustomTemplateManagerModal: React.FC<{
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
-                {saving ? (isEn ? 'Saving...' : '保存中...') : isEn ? 'Save Template' : '保存模板'}
+                {saving ? L('保存中...', 'Saving...') : L('保存模板', 'Save Template')}
               </button>
             </div>
           </form>
@@ -1029,7 +1026,6 @@ export const TypePickerDropdown: React.FC<{
   onSelectTemplate: (spec: VaultTemplateSpec) => void;
 }> = ({ cipherType, selectedTemplateId, templates, onSelectNative, onSelectTemplate }) => {
   const { L, t, locale } = useI18n();
-  const isEn = locale === 'en';
   const [open, setOpen] = useState(false);
 
   const nativeOpts: Array<{
@@ -1065,7 +1061,7 @@ export const TypePickerDropdown: React.FC<{
                 className="w-4 h-4 shrink-0"
                 style={{ color: activeTemplate.accent }}
               />
-              <span className="truncate font-medium">{getTemplateName(activeTemplate, isEn)}</span>
+              <span className="truncate font-medium">{getTemplateName(activeTemplate, locale)}</span>
             </>
           ) : (
             <>
@@ -1138,7 +1134,7 @@ export const TypePickerDropdown: React.FC<{
                           className="w-3.5 h-3.5 shrink-0"
                           style={{ color: tpl.accent }}
                         />
-                        <span className="truncate">{getTemplateName(tpl, isEn)}</span>
+                        <span className="truncate">{getTemplateName(tpl, locale)}</span>
                       </span>
                       {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
                     </button>

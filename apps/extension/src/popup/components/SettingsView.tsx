@@ -1,4 +1,9 @@
-import { webVaultAddress } from '@asterwarden/shared';
+import {
+  getLanguageOptions,
+  LANGUAGE_LABELS,
+  webVaultAddress,
+  type ResolvedLocale,
+} from '@asterwarden/shared';
 import React, { useEffect, useState } from 'react';
 import { AsterSelect } from './AsterSelect';
 import {
@@ -126,12 +131,11 @@ export function SettingsView({
       ? `Argon2id (${account.kdf.kdfMemory || 64} MiB · ${account.kdf.kdfIterations} iter)`
       : `PBKDF2-SHA256 (${account.kdf.kdfIterations.toLocaleString()} iter)`;
 
+  const langPref = settings.language ?? 'auto';
   const langSummary =
-    (settings.language ?? 'auto') === 'zh-CN'
-      ? '简体中文'
-      : (settings.language ?? 'auto') === 'en'
-        ? 'English'
-        : t('languageAuto');
+    langPref === 'auto'
+      ? t('languageAuto')
+      : LANGUAGE_LABELS[langPref as ResolvedLocale] ?? t('languageAuto');
 
   const themeSummary =
     settings.theme === 'dark'
@@ -141,12 +145,17 @@ export function SettingsView({
         : t('themeSystem');
 
   const lockSummary =
-    settings.autoLockMinutes === -1 ? L('关闭弹窗立即锁定','When popup closes') :
-    settings.autoLockMinutes === 0
-      ? L('关闭浏览器时', 'On restart')
-      : settings.autoLockMinutes === 60
-        ? L('1 小时', '1 hour')
-        : L(`${settings.autoLockMinutes} 分钟`, `${settings.autoLockMinutes}m`);
+    settings.autoLockMinutes === -1
+      ? L('立即', 'Immediately')
+      : settings.autoLockMinutes === 0
+        ? L('无限', 'Unlimited')
+        : settings.autoLockMinutes === 60
+          ? L('1 小时', '1 hour')
+          : settings.autoLockMinutes === 120
+            ? L('2 小时', '2 hours')
+            : settings.autoLockMinutes === 240
+              ? L('4 小时', '4 hours')
+              : L(`${settings.autoLockMinutes} 分钟`, `${settings.autoLockMinutes}m`);
 
   const handleAddFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -433,11 +442,7 @@ export function SettingsView({
               <AsterSelect
                 value={settings.language ?? 'auto'}
                 onChange={(v) => onUpdateSettings({ language: v as LanguagePreference })}
-                options={[
-                  { value: 'auto', label: t('languageAuto') },
-                  { value: 'zh-CN', label: '简体中文' },
-                  { value: 'en', label: 'English' },
-                ]}
+                options={getLanguageOptions(t('languageAuto'))}
               />
             </div>
 
@@ -523,13 +528,14 @@ export function SettingsView({
                 value={String(settings.autoLockMinutes)}
                 onChange={(v) => onUpdateSettings({ autoLockMinutes: Number(v) })}
                 options={[
-                  { value: '-1', label: L('关闭弹窗立即锁定', 'When popup closes') },
-                  { value: '1', label: L('1 分钟', '1 min') },
+                  { value: '-1', label: L('立即（关闭弹窗时）', 'Immediately (on close)') },
                   { value: '5', label: L('5 分钟', '5 min') },
                   { value: '15', label: L('15 分钟', '15 min') },
                   { value: '30', label: L('30 分钟', '30 min') },
                   { value: '60', label: L('1 小时', '1 hour') },
-                  { value: '0', label: L('关闭浏览器时', 'On browser restart') },
+                  { value: '120', label: L('2 小时', '2 hours') },
+                  { value: '240', label: L('4 小时', '4 hours') },
+                  { value: '0', label: L('无限（关闭浏览器时）', 'Unlimited (browser close)') },
                 ]}
               />
             </div>

@@ -255,7 +255,7 @@ export const ExtTemplateDetailSection: React.FC<{
           const sf = findSpec(f.name);
           const isHidden = f.type === FieldType.Hidden;
           const isRev = !isHidden || revealed.has(f.name);
-          const label = sf ? (isEn ? sf.labelEn : sf.labelZh) : f.name;
+          const label = sf ? L(sf.labelZh, sf.labelEn) : f.name;
           const isSeed = sf?.kind === 'seed' || (spec.id === 'crypto_wallet' && /seed|mnemonic|助记词/i.test(f.name));
           const isRecovery = sf?.kind === 'recovery' || (spec.id === 'recovery_codes' && /recovery|恢复码/i.test(f.name));
           const isEnv = sf?.kind === 'env' || (spec.id === 'env_vars' && /variables|env/i.test(f.name));
@@ -632,7 +632,7 @@ export const ExtTypePickerDropdown: React.FC<{
                 className="w-3.5 h-3.5 shrink-0"
                 style={{ color: activeTemplate.accent }}
               />
-              <span className="truncate font-medium">{getTemplateName(activeTemplate, isEn)}</span>
+              <span className="truncate font-medium">{getTemplateName(activeTemplate, locale)}</span>
             </>
           ) : (
             <>
@@ -705,7 +705,7 @@ export const ExtTypePickerDropdown: React.FC<{
                           className="w-3.5 h-3.5 shrink-0"
                           style={{ color: tpl.accent }}
                         />
-                        <span className="truncate">{getTemplateName(tpl, isEn)}</span>
+                        <span className="truncate">{getTemplateName(tpl, locale)}</span>
                       </span>
                       {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
                     </button>

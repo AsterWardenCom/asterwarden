@@ -657,7 +657,7 @@ export function ItemDetailView({
                 className="w-3.5 h-3.5"
                 style={{ color: templateSpec.accent }}
               />
-              <span>{getTemplateName(templateSpec, locale === 'en')}</span>
+              <span>{getTemplateName(templateSpec, locale)}</span>
             </div>
             <ExtTemplateDetailSection
               item={item}

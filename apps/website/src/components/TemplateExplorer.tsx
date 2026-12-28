@@ -228,8 +228,7 @@ const TEMPLATES: TemplateDemo[] = [
 ];
 
 export const TemplateExplorer: React.FC = () => {
-  const { locale, L } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh, L } = useI18n();
   const [selectedId, setSelectedId] = useState<string>('crypto_wallet');
   const [revealed, setRevealed] = useState(false);
 

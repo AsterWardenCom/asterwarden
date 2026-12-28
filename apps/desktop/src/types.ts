@@ -1,3 +1,5 @@
+import { translatePair } from '@asterwarden/shared';
+
 export type CipherType = 'Login' | 'SecureNote' | 'Card' | 'Identity' | 'SshKey';
 
 export interface DecryptedUri {
@@ -382,31 +384,38 @@ declare global {
 }
 
 export function itemSubtitle(item: VaultItem | VaultItemSummary, locale: ResolvedLocale = 'zh-CN'): string {
-  const isEn = locale === 'en';
+  const L = (zh: string, en: string) => translatePair(locale, zh, en);
+  const typeLabel: Record<CipherType, string> = {
+    Login: L('登录账号', 'Login'),
+    Card: L('银行卡', 'Card'),
+    SecureNote: L('安全笔记', 'Secure Note'),
+    Identity: L('身份资料', 'Identity'),
+    SshKey: L('SSH 密钥', 'SSH Key'),
+  };
   if ('subtitle' in item) {
-    if (item.reprompt) return isEn ? 'Verification required' : '需验证主密码';
+    if (item.reprompt) return L('需验证主密码', 'Verification required');
     if (item.subtitle) return item.subtitle;
-    return isEn ? item.cipherType : ({Login:'登录账号',Card:'银行卡',SecureNote:'安全笔记',Identity:'身份资料',SshKey:'SSH 密钥'})[item.cipherType];
+    return typeLabel[item.cipherType];
   }
   switch (item.cipherType) {
     case 'Login':
-      return item.login?.username || item.login?.uris?.[0] || (isEn ? 'Login' : '登录账号');
+      return item.login?.username || item.login?.uris?.[0] || typeLabel.Login;
     case 'Card': {
       const digits = (item.card?.number || '').replace(/\D/g, '');
       const last4 = digits.slice(-4);
-      const fallback = isEn ? 'Card' : '银行卡';
+      const fallback = typeLabel.Card;
       return last4 ? `${item.card?.brand || fallback} · •••• ${last4}` : item.card?.brand || fallback;
     }
     case 'Identity':
       return (
         item.identity?.email ||
         `${item.identity?.firstName || ''} ${item.identity?.lastName || ''}`.trim() ||
-        (isEn ? 'Identity' : '身份资料')
+        typeLabel.Identity
       );
     case 'SecureNote':
-      return item.notes.split('\n')[0] || (isEn ? 'Secure Note' : '安全笔记');
+      return item.notes.split('\n')[0] || typeLabel.SecureNote;
     case 'SshKey':
-      return item.sshKey?.keyFingerprint || item.sshKey?.publicKey?.slice(0, 32) || (isEn ? 'SSH Key' : 'SSH 密钥');
+      return item.sshKey?.keyFingerprint || item.sshKey?.publicKey?.slice(0, 32) || typeLabel.SshKey;
   }
 }
 

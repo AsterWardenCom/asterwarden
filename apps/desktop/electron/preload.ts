@@ -23,11 +23,11 @@ const api = {
   },
 
   onLanguageChange: (
-    listener: (payload: { pref: 'auto' | 'zh-CN' | 'en'; locale: 'zh-CN' | 'en' }) => void,
+    listener: (payload: { pref: string; locale: string }) => void,
   ): (() => void) => {
     const handler = (
       _event: Electron.IpcRendererEvent,
-      payload: { pref: 'auto' | 'zh-CN' | 'en'; locale: 'zh-CN' | 'en' },
+      payload: { pref: string; locale: string },
     ) => listener(payload);
     ipcRenderer.on('system:language-changed', handler);
     return () => ipcRenderer.removeListener('system:language-changed', handler);
@@ -62,8 +62,8 @@ const api = {
     lockOnSleep: boolean;
     hardwareAcceleration: boolean;
     globalHotkey: string;
-    language: 'auto' | 'zh-CN' | 'en';
-    resolvedLocale: 'zh-CN' | 'en';
+    language: string;
+    resolvedLocale: string;
     autoCheckUpdates: boolean;
     skippedUpdateVersion: string;
     approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
@@ -77,11 +77,11 @@ const api = {
     lockOnSleep?: boolean;
     hardwareAcceleration?: boolean;
     globalHotkey?: string;
-    language?: 'auto' | 'zh-CN' | 'en';
+    language?: string;
     autoCheckUpdates?: boolean;
     skippedUpdateVersion?: string;
     approvalSound?: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
-  }): Promise<{ ok: boolean; error?: string; resolvedLocale?: 'zh-CN' | 'en' }> =>
+  }): Promise<{ ok: boolean; error?: string; resolvedLocale?: string }> =>
     ipcRenderer.invoke('system:set-prefs', prefs),
 
   relaunchApp: (): Promise<void> => ipcRenderer.invoke('system:relaunch'),

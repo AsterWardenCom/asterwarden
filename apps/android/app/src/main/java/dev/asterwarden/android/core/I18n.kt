@@ -1,18 +1,226 @@
 package dev.asterwarden.android.core
 
+import android.content.Context
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
-class AppI18n(val pref: String) {
-    val isEn: Boolean = when (pref) {
-        "zh-CN", "zh" -> false
-        "en" -> true
-        else -> !Locale.getDefault().language.lowercase().startsWith("zh")
+object I18nCatalog {
+    @Volatile
+    private var entries: Map<String, Map<String, String>> = emptyMap()
+    @Volatile
+    private var initialized = false
+
+    fun ensureInitialized(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            runCatching {
+                val raw = context.assets.open("i18n-catalog.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val root = Json.parseToJsonElement(raw).jsonObject
+                val parsed = HashMap<String, Map<String, String>>(root.size)
+                for ((enKey, elem) in root) {
+                    val locObj = elem.jsonObject
+                    val locMap = HashMap<String, String>(locObj.size)
+                    for ((loc, v) in locObj) {
+                        locMap[loc] = v.jsonPrimitive.content
+                    }
+                    parsed[enKey] = locMap
+                }
+                entries = parsed
+            }
+            initialized = true
+        }
     }
 
-    fun l(zh: String, en: String): String = if (isEn) en else zh
+    fun lookup(locale: String, en: String, zh: String): String? {
+        return entries[en]?.get(locale) ?: entries[zh]?.get(locale)
+    }
+}
+
+class AppI18n(val pref: String) {
+    val locale: String = resolveLocale(pref)
+    val isEn: Boolean = locale != "zh-CN" && locale != "zh-TW"
+
+    companion object {
+        val SUPPORTED_LANGUAGES: List<Pair<String, String>> = listOf(
+            "zh-CN" to "简体中文",
+            "zh-TW" to "繁體中文",
+            "en" to "English",
+            "ja" to "日本語",
+            "ko" to "한국어",
+            "es" to "Español",
+            "fr" to "Français",
+            "de" to "Deutsch",
+        )
+
+        fun languageDisplayName(code: String): String? =
+            SUPPORTED_LANGUAGES.firstOrNull { it.first == code }?.second
+
+        fun resolveLocale(pref: String): String {
+            return when (pref) {
+                "zh-CN", "zh" -> "zh-CN"
+                "zh-TW", "zh-HK", "zh-MO", "zh-Hant" -> "zh-TW"
+                "en", "en-US" -> "en"
+                "ja" -> "ja"
+                "ko" -> "ko"
+                "es" -> "es"
+                "fr" -> "fr"
+                "de" -> "de"
+                else -> detectSystemLocale()
+            }
+        }
+
+        private fun detectSystemLocale(): String {
+            val loc = Locale.getDefault()
+            val lang = loc.language.lowercase()
+            val country = loc.country.uppercase()
+            val script = loc.script
+            if (lang == "zh") {
+                return if (script.equals("Hant", true) || country in setOf("TW", "HK", "MO")) "zh-TW" else "zh-CN"
+            }
+            return when (lang) {
+                "ja" -> "ja"
+                "ko" -> "ko"
+                "es" -> "es"
+                "fr" -> "fr"
+                "de" -> "de"
+                else -> "en"
+            }
+        }
+
+        private val MIN_RE = Regex("^(\\d+)\\s*min$", RegexOption.IGNORE_CASE)
+        private val SHORT_MIN_RE = Regex("^(\\d+)m$", RegexOption.IGNORE_CASE)
+        private val HOUR_RE = Regex("^(\\d+)\\s*hours?$", RegexOption.IGNORE_CASE)
+        private val SEC_RE = Regex("^(\\d+)s$", RegexOption.IGNORE_CASE)
+        private val ITEMS_RE = Regex("^(\\d+)\\s+items?$", RegexOption.IGNORE_CASE)
+
+        private fun translateDynamic(locale: String, en: String): String? {
+            MIN_RE.matchEntire(en)?.let { m ->
+                val n = m.groupValues[1]
+                return when (locale) {
+                    "zh-TW" -> "$n 分鐘"
+                    "ja" -> "$n 分"
+                    "ko" -> "${n}분"
+                    "es" -> "$n min"
+                    "fr" -> "$n min"
+                    "de" -> "$n Min."
+                    else -> en
+                }
+            }
+            SHORT_MIN_RE.matchEntire(en)?.let { m ->
+                val n = m.groupValues[1]
+                return when (locale) {
+                    "zh-TW" -> "$n 分鐘"
+                    "ja" -> "${n}分"
+                    "ko" -> "${n}분"
+                    "es" -> "$n min"
+                    "fr" -> "$n min"
+                    "de" -> "$n Min."
+                    else -> en
+                }
+            }
+            HOUR_RE.matchEntire(en)?.let { m ->
+                val n = m.groupValues[1]
+                return when (locale) {
+                    "zh-TW" -> "$n 小時"
+                    "ja" -> "$n 時間"
+                    "ko" -> "${n}시간"
+                    "es" -> "$n h"
+                    "fr" -> "$n h"
+                    "de" -> "$n Std."
+                    else -> en
+                }
+            }
+            SEC_RE.matchEntire(en)?.let { m ->
+                val n = m.groupValues[1]
+                return when (locale) {
+                    "zh-TW" -> "$n 秒"
+                    "ja" -> "${n}秒"
+                    "ko" -> "${n}초"
+                    "es" -> "$n s"
+                    "fr" -> "$n s"
+                    "de" -> "$n Sek."
+                    else -> en
+                }
+            }
+            ITEMS_RE.matchEntire(en)?.let { m ->
+                val n = m.groupValues[1]
+                return when (locale) {
+                    "zh-TW" -> "$n 個項目"
+                    "ja" -> "$n 件"
+                    "ko" -> "${n}개 항목"
+                    "es" -> "$n elementos"
+                    "fr" -> "$n éléments"
+                    "de" -> "$n Einträge"
+                    else -> en
+                }
+            }
+            return null
+        }
+
+        private val S2T_CHAR_MAP = mapOf(
+            '个' to '個', '为' to '為', '仅' to '僅', '从' to '從', '优' to '優', '会' to '會', '传' to '傳',
+            '体' to '體', '两' to '兩', '关' to '關', '内' to '內', '写' to '寫', '准' to '準', '创' to '創',
+            '删' to '刪', '别' to '別', '制' to '製', '动' to '動', '务' to '務', '区' to '區', '协' to '協',
+            '单' to '單', '发' to '發', '变' to '變', '号' to '號', '启' to '啟', '图' to '圖', '备' to '備',
+            '复' to '複', '夹' to '夾', '实' to '實', '审' to '審', '导' to '導', '对' to '對', '层' to '層',
+            '币' to '幣', '帮' to '幫', '并' to '並', '库' to '庫', '应' to '應', '开' to '開', '强' to '強',
+            '归' to '歸', '录' to '錄', '当' to '當', '彻' to '徹', '态' to '態', '总' to '總', '护' to '護',
+            '换' to '換', '据' to '據', '数' to '數', '断' to '斷', '无' to '無', '时' to '時', '显' to '顯',
+            '暂' to '暫', '权' to '權', '条' to '條', '来' to '來', '极' to '極', '标' to '標', '检' to '檢',
+            '档' to '檔', '欢' to '歡', '没' to '沒', '测' to '測', '浏' to '瀏', '点' to '點', '独' to '獨',
+            '现' to '現', '环' to '環', '码' to '碼', '确' to '確', '离' to '離', '种' to '種', '签' to '簽',
+            '简' to '簡', '类' to '類', '级' to '級', '组' to '組', '经' to '經', '结' to '結', '给' to '給',
+            '统' to '統', '继' to '繼', '续' to '續', '缓' to '緩', '编' to '編', '网' to '網', '联' to '聯',
+            '获' to '獲', '装' to '裝', '览' to '覽', '观' to '觀', '规' to '規', '视' to '視', '计' to '計',
+            '认' to '認', '记' to '記', '许' to '許', '设' to '設', '访' to '訪', '证' to '證', '识' to '識',
+            '详' to '詳', '语' to '語', '误' to '誤', '说' to '說', '请' to '請', '读' to '讀', '调' to '調',
+            '账' to '帳', '资' to '資', '跨' to '跨', '载' to '載', '轻' to '輕', '输' to '輸', '迁' to '遷',
+            '过' to '過', '运' to '運', '进' to '進', '连' to '連', '选' to '選', '邮' to '郵', '鉴' to '鑑',
+            '钥' to '鑰', '钟' to '鐘', '钮' to '鈕', '钱' to '錢', '链' to '鏈', '锁' to '鎖', '错' to '錯',
+            '键' to '鍵', '长' to '長', '门' to '門', '闭' to '閉', '问' to '問', '闲' to '閒', '间' to '間',
+            '随' to '隨', '隐' to '隱', '难' to '難', '电' to '電', '静' to '靜', '页' to '頁', '项' to '項',
+            '顺' to '順', '须' to '須', '预' to '預', '频' to '頻', '题' to '題', '颜' to '顏', '验' to '驗',
+            '贴' to '貼', '软' to '軟', '盘' to '盤', '储' to '儲'
+        )
+
+        private fun fallbackZhTW(zh: String): String {
+            val phrased = zh
+                .replace("剪贴板", "剪貼簿")
+                .replace("软件", "軟體")
+                .replace("硬件", "硬體")
+                .replace("网络", "網路")
+                .replace("服务器", "伺服器")
+                .replace("默认", "預設")
+                .replace("登录", "登入")
+                .replace("账号", "帳號")
+                .replace("文件夹", "資料夾")
+                .replace("回收站", "資源回收桶")
+                .replace("密钥", "金鑰")
+                .replace("内存", "記憶體")
+                .replace("弹窗", "彈出視窗")
+                .replace("支持", "支援")
+                .replace("信息", "資訊")
+                .replace("数据", "資料")
+                .replace("创建", "建立")
+                .replace("保存", "儲存")
+                .replace("设置", "設定")
+            return buildString(phrased.length) {
+                for (ch in phrased) append(S2T_CHAR_MAP[ch] ?: ch)
+            }
+        }
+    }
+
+    fun l(zh: String, en: String): String {
+        if (locale == "zh-CN") return zh
+        if (locale == "en") return en
+        I18nCatalog.lookup(locale, en, zh)?.let { return it }
+        translateDynamic(locale, en)?.let { return it }
+        if (locale == "zh-TW") return fallbackZhTW(zh)
+        return en
+    }
 
     fun localizeError(raw: String?): String {
         val str = raw?.trim().orEmpty()

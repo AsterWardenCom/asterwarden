@@ -30,7 +30,7 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react';
-import { webVaultAddress, type LanguagePreference } from '@asterwarden/shared';
+import { getLanguageOptions, webVaultAddress, type LanguagePreference } from '@asterwarden/shared';
 import { useI18n } from '../i18n';
 import type {
   AppShellPrefs,
@@ -1630,11 +1630,7 @@ export const SettingsStudio: React.FC<{
             <AsterSelect
               value={languagePref}
               onChange={(v) => void setLanguagePref(v as LanguagePreference)}
-              options={[
-                { value: 'auto', label: t('languageAuto') },
-                { value: 'zh-CN', label: '简体中文' },
-                { value: 'en', label: 'English' },
-              ]}
+              options={getLanguageOptions(t('languageAuto'))}
             />
           </div>
           <div className="flex items-center justify-between gap-4">
@@ -1670,11 +1666,14 @@ export const SettingsStudio: React.FC<{
               value={String(autoLockMins)}
               onChange={(v) => onChangeAutoLockMins(Number(v))}
               options={[
-                { value: '-1', label: L('关闭窗口立即锁定', 'When window closes') },
+                { value: '-1', label: L('立即（关闭窗口时）', 'Immediately (on close)') },
                 { value: '5', label: L('5 分钟', '5 min') },
                 { value: '15', label: L('15 分钟', '15 min') },
                 { value: '30', label: L('30 分钟', '30 min') },
-                { value: '0', label: L('从不', 'Never') },
+                { value: '60', label: L('1 小时', '1 hour') },
+                { value: '120', label: L('2 小时', '2 hours') },
+                { value: '240', label: L('4 小时', '4 hours') },
+                { value: '0', label: L('无限（随系统锁定）', 'Unlimited (OS lock)') },
               ]}
             />
           </div>

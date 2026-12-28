@@ -340,7 +340,7 @@ export const VaultListView = React.memo(function VaultListView({
     if (bucket.kind === 'organization') return bucket.name;
     if (bucket.kind === 'template') {
       const spec = findTemplateSpec(bucket.templateId, templates);
-      return spec ? getTemplateName(spec, isEn) : bucket.templateId;
+      return spec ? getTemplateName(spec, locale) : bucket.templateId;
     }
     switch (bucket.type) {
       case CipherType.Login:
@@ -375,7 +375,7 @@ export const VaultListView = React.memo(function VaultListView({
   const getSubtitle = (item: VaultItem): string => {
     const tplId = resolveTemplateId(item);
     if (tplId) {
-      return getTemplateSubtitle(item, findTemplateSpec(tplId, templates), isEn);
+      return getTemplateSubtitle(item, findTemplateSpec(tplId, templates), locale);
     }
     if (item.type === CipherType.Login) {
       return item.login?.username || getDisplayHost(item.login?.uris[0]?.uri || '') || L('登录项', 'Login');
@@ -511,7 +511,7 @@ export const VaultListView = React.memo(function VaultListView({
                           >
                             <ExtTemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
                           </span>
-                          <span className="truncate">{getTemplateName(tpl, isEn)}</span>
+                          <span className="truncate">{getTemplateName(tpl, locale)}</span>
                         </button>
                       ))}
                     </>
@@ -835,7 +835,7 @@ export const VaultListView = React.memo(function VaultListView({
                             >
                               <ExtTemplateIcon icon={tpl.icon} className="w-4 h-4" />
                             </span>
-                            <span className="truncate">{getTemplateName(tpl, isEn)}</span>
+                            <span className="truncate">{getTemplateName(tpl, locale)}</span>
                           </span>
                           <span className="flex items-center gap-1.5 text-[12.5px] text-slate-400 font-mono-code shrink-0">
                             {cnt > 0 ? cnt : <Plus className="w-3.5 h-3.5 text-blue-500" />}

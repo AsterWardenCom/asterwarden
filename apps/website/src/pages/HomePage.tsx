@@ -25,8 +25,7 @@ import { CliHelpTerminal } from '../components/CliHelpTerminal';
 import { DownloadDialog } from '../components/DownloadDialog';
 
 export const HomePage: React.FC = () => {
-  const { locale, L } = useI18n();
-  const isZh = locale === 'zh';
+  const { isZh, L } = useI18n();
 
   const [activeClient, setActiveClient] = useState<string>('desktop');
   const [downloadTarget, setDownloadTarget] = useState<string | null>(null);

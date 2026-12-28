@@ -1281,19 +1281,19 @@ fun SettingsScreen(
         pendingRequestCount = runCatching { NativeBridge.listPendingAuthRequests().size }.getOrDefault(0)
     }
 
-    val langSummary = when (prefs.language) {
-        "zh-CN" -> "简体中文"
-        "en" -> "English"
-        else -> i18n.l("跟随系统", "Auto")
-    }
+    val langSummary = AppI18n.languageDisplayName(prefs.language)
+        ?: i18n.l("跟随系统", "Auto")
     val themeSummary = when (prefs.theme) {
         "dark" -> i18n.l("深色", "Dark")
         "light" -> i18n.l("浅色", "Light")
         else -> i18n.l("跟随系统", "System")
     }
     val lockSummary = when (prefs.autoLockMinutes) {
-        0 -> i18n.l("立即锁定", "Immediately")
-        -1 -> i18n.l("永不锁定", "Never")
+        0 -> i18n.l("立即", "Immediately")
+        60 -> i18n.l("1 小时", "1 hour")
+        120 -> i18n.l("2 小时", "2 hours")
+        240 -> i18n.l("4 小时", "4 hours")
+        -1 -> i18n.l("无限", "Unlimited")
         else -> i18n.l("${prefs.autoLockMinutes} 分钟", "${prefs.autoLockMinutes}m")
     }
 
@@ -1859,11 +1859,7 @@ fun AppearanceSettingsScreen(
                     SelectionRow(
                         label = i18n.l("界面语言", "Language"),
                         selectedKey = prefs.language,
-                        options = listOf(
-                            "auto" to i18n.l("跟随系统", "Auto"),
-                            "zh-CN" to "简体中文",
-                            "en" to "English",
-                        ),
+                        options = listOf("auto" to i18n.l("跟随系统", "Auto")) + AppI18n.SUPPORTED_LANGUAGES,
                         onSelect = { onUpdatePrefs(prefs.copy(language = it)) },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1980,12 +1976,14 @@ fun SecuritySettingsScreen(
                         label = i18n.l("切后台自动锁定", "Auto-Lock Timeout"),
                         selectedKey = prefs.autoLockMinutes.toString(),
                         options = listOf(
-                            "0" to i18n.l("立即", "Immediately"),
-                            "1" to i18n.l("1 分钟", "1 min"),
+                            "0" to i18n.l("立即（切后台时）", "Immediately (on background)"),
                             "5" to i18n.l("5 分钟", "5 min"),
                             "15" to i18n.l("15 分钟", "15 min"),
                             "30" to i18n.l("30 分钟", "30 min"),
-                            "-1" to i18n.l("永不", "Never"),
+                            "60" to i18n.l("1 小时", "1 hour"),
+                            "120" to i18n.l("2 小时", "2 hours"),
+                            "240" to i18n.l("4 小时", "4 hours"),
+                            "-1" to i18n.l("无限（不按时间锁定）", "Unlimited (never timeout)"),
                         ),
                         onSelect = { onUpdatePrefs(prefs.copy(autoLockMinutes = it.toIntOrNull() ?: 5)) },
                     )
