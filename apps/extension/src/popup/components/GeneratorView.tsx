@@ -285,9 +285,36 @@ export function GeneratorView({
             </div>
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-semibold" style={{ color: strength.color }}>
-                {strength.label} · {strength.entropyBits} bits
+                {(strength.label === '极强'
+                  ? L('极强', 'Excellent')
+                  : strength.label === '强'
+                    ? L('强', 'Strong')
+                    : strength.label === '中等'
+                      ? L('中等', 'Fair')
+                      : strength.label === '弱' || strength.label === '较弱' || strength.label === '弱密码'
+                        ? L('弱密码', 'Weak')
+                        : strength.label === '极弱'
+                          ? L('极弱', 'Very Weak')
+                          : strength.label === '空' || strength.label === '空密码'
+                            ? L('空密码', 'Empty')
+                            : strength.label)}{' '}
+                · {strength.entropyBits} bits
               </span>
-              <span className="text-slate-400">{strength.crackTime}</span>
+              <span className="text-slate-400">
+                {strength.crackTime === '瞬间'
+                  ? L('瞬间', 'Instant')
+                  : strength.crackTime === '数秒内'
+                    ? L('数秒内', 'Seconds')
+                    : strength.crackTime === '数小时'
+                      ? L('数小时', 'Hours')
+                      : strength.crackTime === '数月'
+                        ? L('数月', 'Months')
+                        : strength.crackTime === '数百年'
+                          ? L('数百年', 'Centuries')
+                          : strength.crackTime === '数百万年+'
+                            ? L('数百万年+', 'Millions of years+')
+                            : strength.crackTime}
+              </span>
             </div>
           </div>
         )}

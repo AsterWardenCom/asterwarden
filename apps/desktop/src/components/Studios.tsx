@@ -922,7 +922,21 @@ export const GeneratorStudio: React.FC<{
               <div>
                 {L('熵值：', 'Entropy: ')}
                 <strong className="text-slate-900 dark:text-white">{strength.bits} bits</strong> ·{' '}
-                <span className="text-emerald-500 font-semibold">{strength.label}</span>
+                <span className="text-emerald-500 font-semibold">
+                  {strength.label === '极强'
+                    ? L('极强', 'Very Strong')
+                    : strength.label === '强'
+                      ? L('强', 'Strong')
+                      : strength.label === '中等'
+                        ? L('中等', 'Fair')
+                        : strength.label === '弱' || strength.label === '较弱' || strength.label === '弱密码'
+                          ? L('弱密码', 'Weak')
+                          : strength.label === '极弱'
+                            ? L('极弱', 'Very Weak')
+                            : strength.label === '空' || strength.label === '空密码'
+                              ? L('空', 'Empty')
+                              : strength.label}
+                </span>
               </div>
               <button
                 type="button"

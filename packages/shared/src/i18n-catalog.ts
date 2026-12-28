@@ -1227,6 +1227,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Catégories",
     "de": "Kategorien"
   },
+  "Centuries": {
+    "zh-TW": "數百年",
+    "ja": "数百年",
+    "ko": "수백 년",
+    "es": "Siglos",
+    "fr": "Siècles",
+    "de": "Jahrhunderte"
+  },
   "Check Password Breaches (HIBP)": {
     "zh-TW": "檢查密碼外洩 (HIBP)",
     "ja": "パスワード漏洩をチェック (HIBP)",
@@ -3571,6 +3579,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Hôte / IP",
     "de": "Hostname / IP"
   },
+  "Hours": {
+    "zh-TW": "數小時",
+    "ja": "数時間",
+    "ko": "수 시간",
+    "es": "Horas",
+    "fr": "Heures",
+    "de": "Stunden"
+  },
   "ID Document": {
     "zh-TW": "身分證件",
     "ja": "本人確認書類",
@@ -3754,6 +3770,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "El instalador superó la verificación SHA-256 y se ha abierto.",
     "fr": "L'installateur a réussi la vérification SHA-256 et a été ouvert.",
     "de": "Der Installer hat die SHA-256-Prüfung bestanden und wurde geöffnet."
+  },
+  "Instant": {
+    "zh-TW": "瞬間",
+    "ja": "一瞬",
+    "ko": "즉시",
+    "es": "Instantáneo",
+    "fr": "Instantané",
+    "de": "Sofort"
   },
   "Invalid master password": {
     "zh-TW": "主密碼錯誤",
@@ -4411,6 +4435,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Deuxième prénom",
     "de": "Zweiter Vorname"
   },
+  "Millions of years+": {
+    "zh-TW": "數百萬年+",
+    "ja": "数百万年以上",
+    "ko": "수백만 년 이상",
+    "es": "Millones de años+",
+    "fr": "Des millions d’années+",
+    "de": "Millionen Jahre+"
+  },
   "Min numbers": {
     "zh-TW": "最少數字數",
     "ja": "数字の最小数",
@@ -4458,6 +4490,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Modificado ↓",
     "fr": "Modifié ↓",
     "de": "Geändert ↓"
+  },
+  "Months": {
+    "zh-TW": "數月",
+    "ja": "数か月",
+    "ko": "수 개월",
+    "es": "Meses",
+    "fr": "Mois",
+    "de": "Monate"
   },
   "More actions": {
     "zh-TW": "更多操作",
@@ -6354,6 +6394,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Buscar en la bóveda...",
     "fr": "Rechercher dans le coffre...",
     "de": "Tresor durchsuchen..."
+  },
+  "Seconds": {
+    "zh-TW": "數秒內",
+    "ja": "数秒",
+    "ko": "수 초",
+    "es": "Segundos",
+    "fr": "Secondes",
+    "de": "Sekunden"
   },
   "Secret / Token": {
     "zh-TW": "Secret / Token",
