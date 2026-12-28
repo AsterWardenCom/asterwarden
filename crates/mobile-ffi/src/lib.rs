@@ -274,10 +274,7 @@ fn snapshot_json(v: &VaultService) -> Value {
         .active_account_id()
         .map(list_unconfirmed_writes)
         .unwrap_or_default();
-    let unconfirmed_pending_ops = v
-        .active_account_id()
-        .and_then(|id| asterwarden_core::outbox::list_unconfirmed_creates(id).ok())
-        .unwrap_or_default();
+    let unconfirmed_pending_ops = v.unconfirmed_pending_ops();
     json!({
         "status": status,
         "accountId": v.active_account_id(),
@@ -587,6 +584,20 @@ async fn dispatch_async(
         }
 
         "sync" | "flush_pending" => {
+            if method == "flush_pending" {
+                let paused = {
+                    let v = vault.lock().await;
+                    v.active_account_id().is_some_and(|id| {
+                        asterwarden_core::outbox::next(id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|op| asterwarden_core::outbox::is_unconfirmed_create(&op))
+                    })
+                };
+                if paused {
+                    return Ok(snapshot_json(&*vault.lock().await));
+                }
+            }
             let result = VaultService::sync_shared(&vault, method == "sync").await;
             if method == "sync" {
                 result.map_err(|e| e.to_string())?;
@@ -1546,21 +1557,46 @@ async fn dispatch_async(
             }))
         }
 
+        "inspect_unconfirmed_create" => {
+            let seq = params["seq"].as_i64().ok_or("Missing seq")?;
+            let result = VaultService::inspect_unconfirmed_create_shared(&vault, seq)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+
         "resolve_unconfirmed_op" => {
             let seq = params["seq"].as_i64().ok_or("Missing seq")?;
             let discard = params["discard"].as_bool().unwrap_or(false);
             let matched_remote_id = params["matchedRemoteId"]
                 .as_str()
+                .or_else(|| params["matched_remote_id"].as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let matched_remote_revision = params["matchedRemoteRevision"]
+                .as_str()
+                .or_else(|| params["matched_remote_revision"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let expected_attempts = params["expectedAttempts"]
+                .as_i64()
+                .or_else(|| params["expected_attempts"].as_i64());
             let mut v = vault.lock().await;
             let account_id = params["accountId"]
                 .as_str()
+                .or_else(|| params["account_id"].as_str())
                 .map(str::to_owned)
                 .or_else(|| v.active_account_id().map(str::to_owned))
                 .ok_or("No active account")?;
-            v.resolve_unconfirmed_pending_op(&account_id, seq, discard, matched_remote_id)
-                .map_err(|e| e.to_string())?;
+            v.resolve_unconfirmed_pending_op(
+                &account_id,
+                seq,
+                discard,
+                matched_remote_id,
+                matched_remote_revision,
+                expected_attempts,
+            )
+            .map_err(|e| e.to_string())?;
             let active_unlocked = v.active_account_id() == Some(account_id.as_str())
                 && v.status() == VaultStatus::Unlocked
                 && v.account().is_some_and(|a| !a.is_demo);
@@ -1682,6 +1718,18 @@ fn classify_import_error(err: &str) -> (&'static str, String) {
     } else {
         ("failed", err.chars().take(120).collect())
     }
+}
+
+pub fn inspect_unconfirmed_create(seq: i64) -> Result<String, String> {
+    let rt = init_runtime(None)?;
+    let vault = rt.vault.clone();
+    rt.rt.block_on(async {
+        enforce_auto_lock(rt).await;
+        let res = VaultService::inspect_unconfirmed_create_shared(&vault, seq)
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    })
 }
 
 pub fn invoke_json(method: &str, params_json: &str) -> String {

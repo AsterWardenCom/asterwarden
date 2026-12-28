@@ -298,14 +298,44 @@ impl VaultService {
             .is_some()
     }
 
+    pub fn unconfirmed_pending_ops(&self) -> Vec<crate::outbox::UnconfirmedPendingOp> {
+        let Some(account_id) = self.active_account_id() else {
+            return Vec::new();
+        };
+        let mut ops = crate::outbox::list_unconfirmed_creates(account_id).unwrap_or_default();
+        for op in &mut ops {
+            if let Some(tid) = op.target_id.as_deref().filter(|s| !s.is_empty()) {
+                op.item_name = if op.op_type == "create_folder" {
+                    self.folders
+                        .iter()
+                        .find(|f| f.id == tid)
+                        .map(|f| f.name.clone())
+                } else {
+                    self.items
+                        .iter()
+                        .chain(&self.trashed_items)
+                        .find(|i| i.id == tid)
+                        .map(|i| i.name.clone())
+                };
+            }
+        }
+        ops
+    }
+
     pub fn sync_status(&self) -> SyncStatus {
         let pending_count = self
             .active_record
             .as_ref()
             .map(|r| count_pending_ops(&r.id))
             .unwrap_or(0);
+        let has_unconfirmed = self
+            .active_record
+            .as_ref()
+            .is_some_and(|r| crate::outbox::has_unconfirmed_creates(&r.id));
         let state = if self.sync_in_flight {
             "syncing"
+        } else if has_unconfirmed {
+            "needs_attention"
         } else if pending_count > 0 {
             if self.last_sync_error.is_some() {
                 "offline"
@@ -1443,6 +1473,14 @@ impl VaultService {
             {
                 return Ok(false);
             }
+            if svc.active_account_id().is_some_and(|id| {
+                crate::outbox::next(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|op| crate::outbox::is_unconfirmed_create(&op))
+            }) {
+                return Ok(false);
+            }
             let api = svc.api.clone();
             let epoch = svc.session_epoch;
             let prev_rev = svc.last_revision_date;
@@ -2114,15 +2152,19 @@ impl VaultService {
             item.archived_date = raw.archived_date.clone();
         }
         let mut payload = encrypt_cipher_request(&item, ring, existing_raw.as_ref())?;
-        if !is_new {
+        let pending_rev = if !is_new {
             if let Some(account_id) = self.active_record.as_ref().map(|r| r.id.as_str()) {
-                if let Some(server_rev) =
-                    crate::outbox::pending_server_revision(account_id, &item.id)?
-                {
-                    payload["lastKnownRevisionDate"] = serde_json::Value::String(server_rev);
+                let rev = crate::outbox::pending_server_revision(account_id, &item.id)?;
+                if let Some(server_rev) = rev.as_ref() {
+                    payload["lastKnownRevisionDate"] = serde_json::Value::String(server_rev.clone());
                 }
+                rev
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
 
         let now_iso = Utc::now().to_rfc3339();
         let local_id = if is_new {
@@ -2133,11 +2175,23 @@ impl VaultService {
 
         let mut local_obj = payload.clone();
         local_obj["id"] = serde_json::Value::String(local_id.clone());
-        local_obj["revisionDate"] = serde_json::Value::String(now_iso.clone());
         if is_new {
+            // Uncreated local item has no server-confirmed revisionDate yet.
+            local_obj["revisionDate"] = serde_json::Value::Null;
             local_obj["creationDate"] = serde_json::Value::String(now_iso);
-        } else if let Some(cd) = existing_raw.as_ref().and_then(|r| r.creation_date.clone()) {
-            local_obj["creationDate"] = serde_json::Value::String(cd);
+        } else {
+            // B03: NEVER overwrite revisionDate with a local clock timestamp. Preserve the
+            // server-confirmed revisionDate so subsequent edits after queue drain send the
+            // true server revision instead of a local timestamp.
+            let preserved_rev = pending_rev
+                .or_else(|| existing_raw.as_ref().and_then(|r| r.revision_date.clone()));
+            local_obj["revisionDate"] = match preserved_rev {
+                Some(rev) => serde_json::Value::String(rev),
+                None => serde_json::Value::Null,
+            };
+            if let Some(cd) = existing_raw.as_ref().and_then(|r| r.creation_date.clone()) {
+                local_obj["creationDate"] = serde_json::Value::String(cd);
+            }
         }
         if let Some(atts) = existing_raw.as_ref().and_then(|r| r.attachments.clone()) {
             local_obj["attachments"] = serde_json::to_value(atts).unwrap_or(serde_json::Value::Null);
@@ -2198,13 +2252,20 @@ impl VaultService {
         seq: i64,
         discard: bool,
         matched_remote_id: Option<&str>,
+        matched_remote_revision: Option<&str>,
+        expected_attempts: Option<i64>,
     ) -> Result<crate::outbox::ResolvedUnconfirmedOp, VaultError> {
         let resolved = crate::outbox::resolve_unconfirmed_op_with_remap(
             account_id,
             seq,
             discard,
             matched_remote_id,
+            matched_remote_revision,
+            expected_attempts,
         )?;
+        let matched_rev = matched_remote_revision
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         if self.active_account_id() == Some(account_id) {
             self.last_sync_error = None;
             if resolved.discarded {
@@ -2218,6 +2279,9 @@ impl VaultService {
                         for item in self.items.iter_mut().chain(&mut self.trashed_items) {
                             if !is_folder && item.id == temp_id {
                                 item.id = real_id.to_owned();
+                                if let Some(rev) = matched_rev {
+                                    item.revision_date = Some(rev.to_owned());
+                                }
                             }
                             if is_folder && item.folder_id.as_deref() == Some(temp_id) {
                                 item.folder_id = Some(real_id.to_owned());
@@ -2246,6 +2310,9 @@ impl VaultService {
                                 for c in &mut rec.encrypted_sync.ciphers {
                                     if c.id == temp_id {
                                         c.id = real_id.to_owned();
+                                        if let Some(rev) = matched_rev {
+                                            c.revision_date = Some(rev.to_owned());
+                                        }
                                     }
                                 }
                             }

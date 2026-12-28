@@ -97,10 +97,7 @@ impl EngineRuntime {
             .active_account_id()
             .map(list_unconfirmed_writes)
             .unwrap_or_default();
-        let unconfirmed_pending_ops = svc
-            .active_account_id()
-            .and_then(|id| asterwarden_core::outbox::list_unconfirmed_creates(id).ok())
-            .unwrap_or_default();
+        let unconfirmed_pending_ops = svc.unconfirmed_pending_ops();
         json!({
             "status": status,
             "account": svc.account(),
@@ -501,7 +498,19 @@ async fn main() -> anyhow::Result<()> {
                 }
                 let has_pending = {
                     let svc = engine_ref.vault.lock().await;
-                    svc.status() == VaultStatus::Unlocked && svc.sync_status().pending_count > 0
+                    if svc.status() != VaultStatus::Unlocked
+                        || svc.sync_status().pending_count == 0
+                    {
+                        false
+                    } else if let Some(account_id) = svc.active_account_id() {
+                        // B07: Skip periodic flush work while queue head awaits manual confirmation.
+                        !asterwarden_core::outbox::next(account_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|op| asterwarden_core::outbox::is_unconfirmed_create(&op))
+                    } else {
+                        false
+                    }
                 };
                 if !has_pending {
                     continue;
@@ -1940,22 +1949,47 @@ async fn dispatch_rpc(
             }))
         }
 
+        "inspect_unconfirmed_create" => {
+            let seq = params["seq"].as_i64().ok_or("Missing seq")?;
+            let result = VaultService::inspect_unconfirmed_create_shared(&engine.vault, seq)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+
         "resolve_unconfirmed_op" => {
             let seq = params["seq"].as_i64().ok_or("Missing seq")?;
             let discard = params["discard"].as_bool().unwrap_or(false);
             let matched_remote_id = params["matchedRemoteId"]
                 .as_str()
+                .or_else(|| params["matched_remote_id"].as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let matched_remote_revision = params["matchedRemoteRevision"]
+                .as_str()
+                .or_else(|| params["matched_remote_revision"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let expected_attempts = params["expectedAttempts"]
+                .as_i64()
+                .or_else(|| params["expected_attempts"].as_i64());
             let (should_flush, should_pull) = {
                 let mut svc = engine.vault.lock().await;
                 let account_id = params["accountId"]
                     .as_str()
+                    .or_else(|| params["account_id"].as_str())
                     .map(str::to_owned)
                     .or_else(|| svc.active_account_id().map(str::to_owned))
                     .ok_or("No active account")?;
-                svc.resolve_unconfirmed_pending_op(&account_id, seq, discard, matched_remote_id)
-                    .map_err(|e| e.to_string())?;
+                svc.resolve_unconfirmed_pending_op(
+                    &account_id,
+                    seq,
+                    discard,
+                    matched_remote_id,
+                    matched_remote_revision,
+                    expected_attempts,
+                )
+                .map_err(|e| e.to_string())?;
                 let active = svc.active_account_id() == Some(account_id.as_str());
                 let pending = svc.sync_status().pending_count;
                 let is_unlocked_non_demo = active

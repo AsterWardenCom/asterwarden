@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.1)'
+        description: 'Release tag version (e.g. v1.3.2)'
         required: true
-        default: 'v1.3.1'
+        default: 'v1.3.2'
       publish_release:
         description: 'Attach AppImage/deb/CLI to GitHub Release (uncheck for artifact-only build)'
         type: boolean
@@ -33,6 +33,8 @@ jobs:
   build-linux:
     name: Build Linux Rust Engine, CLI & Desktop
     runs-on: ubuntu-latest
+    outputs:
+      manifest_synced: ${{ steps.sync-manifest.outputs.manifest_synced }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,12 +79,16 @@ jobs:
           TAG: ${{ inputs.version }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
+          git fetch --force origin refs/heads/main:refs/remotes/origin/main
+          git show origin/main:apps/website/public/updates/latest.json > base-latest.json
+          rm -f release-artifacts/latest.json
           node scripts/generate-update-manifest.mjs \
             --version "${TAG}" \
             --artifacts-dir release-artifacts \
             --base-url "${REPO_URL}/releases/download/${TAG}" \
             --release-url "${REPO_URL}/releases/tag/${TAG}" \
-            --merge apps/website/public/updates/latest.json \
+            --merge base-latest.json \
+            --only-if-same-version \
             --out-manifest release-artifacts/latest.json
 
       - uses: actions/upload-artifact@v4
@@ -113,25 +119,80 @@ jobs:
           files: release-artifacts/*
 
       - name: Sync latest.json to website (stable releases only)
+        id: sync-manifest
         if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
         env:
           TAG: ${{ inputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          cp release-artifacts/latest.json apps/website/public/updates/latest.json
-          cp release-artifacts/latest.json site/updates/latest.json
+          if [ ! -f release-artifacts/latest.json ]; then
+            echo "Release assets were attached for ${TAG}, while production main latest.json was left untouched (version mismatch)."
+            echo "manifest_synced=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           git config user.name "AsterWardenCom"
           git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
-          if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
-            git add apps/website/public/updates/latest.json site/updates/latest.json
-            git commit -m "chore(release): update latest.json (linux-x64) for ${TAG}"
-            git pull --rebase origin main
-            git push origin HEAD:main
+
+          WORKTREE_DIR="$(mktemp -d /tmp/aw-main-XXXXXX)"
+          trap 'git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"' EXIT
+
+          PUSHED="false"
+          SYNCED="false"
+          for attempt in 1 2 3; do
+            git fetch --force origin refs/heads/main:refs/remotes/origin/main
+            git show origin/main:apps/website/public/updates/latest.json > base-latest.json
+
+            rm -f release-artifacts/latest.json
+            node scripts/generate-update-manifest.mjs \
+              --version "${TAG}" \
+              --artifacts-dir release-artifacts \
+              --base-url "${REPO_URL}/releases/download/${TAG}" \
+              --release-url "${REPO_URL}/releases/tag/${TAG}" \
+              --merge base-latest.json \
+              --only-if-same-version \
+              --out-manifest release-artifacts/latest.json
+
+            if [ ! -f release-artifacts/latest.json ]; then
+              echo "Release assets were attached for ${TAG}, while production main latest.json was left untouched (version mismatch)."
+              PUSHED="true"
+              SYNCED="false"
+              break
+            fi
+
+            git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"
+            git worktree add --detach "${WORKTREE_DIR}" origin/main
+            cp release-artifacts/latest.json "${WORKTREE_DIR}/apps/website/public/updates/latest.json"
+            cp release-artifacts/latest.json "${WORKTREE_DIR}/site/updates/latest.json"
+
+            if (
+              cd "${WORKTREE_DIR}"
+              if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
+                git add apps/website/public/updates/latest.json site/updates/latest.json \
+                  && git commit -m "chore(release): update latest.json (linux-x64) for ${TAG}" \
+                  && git push origin HEAD:main
+              else
+                echo "latest.json already up to date on main."
+              fi
+            ); then
+              PUSHED="true"
+              SYNCED="true"
+              break
+            fi
+            echo "Push attempt ${attempt} conflicted; re-merging against latest origin/main..."
+            sleep 3
+          done
+
+          if [ "${PUSHED}" != "true" ]; then
+            echo "Failed to push merged latest.json to main after 3 attempts."
+            exit 1
           fi
+          echo "manifest_synced=${SYNCED}" >> "$GITHUB_OUTPUT"
 
   deploy-pages:
     name: Redeploy GitHub Pages (latest.json)
     needs: [build-linux]
-    if: always() && needs.build-linux.result == 'success' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+    if: always() && needs.build-linux.result == 'success' && needs.build-linux.outputs.manifest_synced == 'true' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
     uses: ./.github/workflows/pages.yml
     with:
       custom_domain: 'www.asterwarden.com'

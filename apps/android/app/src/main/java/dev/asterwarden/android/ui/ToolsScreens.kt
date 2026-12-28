@@ -1534,31 +1534,133 @@ fun AccountSettingsScreen(
     var selectedExportFormat by remember { mutableStateOf("encrypted_json") }
     var exportPassword by remember { mutableStateOf("") }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var acknowledgeUnsyncedLoss by remember { mutableStateOf(false) }
 
+    val pendingSyncCount = maxOf(snapshot.syncStatus.pendingCount, snapshot.unconfirmedPendingOps.size)
     val supportsCxp = Build.VERSION.SDK_INT >= 34 // Android 14+ Credential Exchange Protocol
 
     if (showLogoutConfirm) {
+        val hasUnsynced = pendingSyncCount > 0
         AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
-            title = { Text(i18n.l("退出当前账号", "Sign Out"), fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-            text = {
+            onDismissRequest = {
+                showLogoutConfirm = false
+                acknowledgeUnsyncedLoss = false
+            },
+            title = {
                 Text(
-                    i18n.l("退出后将清除本机加密缓存与生物识别绑定，下次需重新登录验证。", "Local encrypted cache and biometric binding will be cleared. You will need to sign in again."),
-                    fontSize = 12.5.sp,
+                    if (hasUnsynced) {
+                        i18n.l("存在未同步更改，仍要退出？", "Unsynced Changes Will Be Lost")
+                    } else {
+                        i18n.l("退出当前账号", "Sign Out")
+                    },
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hasUnsynced) AsterRose else MaterialTheme.colorScheme.onSurface,
                 )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hasUnsynced) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AsterRose.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AsterRose.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = AsterRose,
+                                    modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                )
+                                Text(
+                                    i18n.l(
+                                        "当前有 {n} 项本地更改（可能包含离线保存的通行密钥或编辑）尚未同步到服务器。若在同步前退出登录，这些更改将被永久删除且无法恢复。",
+                                        "You have {n} unsynced local changes (including any offline-saved passkeys or edits) that have not been uploaded yet. Signing out before syncing will permanently erase them.",
+                                    ).replace("{n}", pendingSyncCount.toString()),
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        if (snapshot.unconfirmedPendingOps.isEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    showLogoutConfirm = false
+                                    acknowledgeUnsyncedLoss = false
+                                    onSync()
+                                },
+                                enabled = !syncing,
+                                modifier = Modifier.fillMaxWidth().height(36.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Icon(Icons.Default.Sync, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(i18n.l("先立即同步", "Sync Now First"), fontSize = 12.sp)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { acknowledgeUnsyncedLoss = !acknowledgeUnsyncedLoss }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Checkbox(
+                                checked = acknowledgeUnsyncedLoss,
+                                onCheckedChange = { acknowledgeUnsyncedLoss = it },
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                i18n.l(
+                                    "我已知晓退出将永久丢失 {n} 项未同步本地更改",
+                                    "I understand {n} unsynced local changes will be permanently lost",
+                                ).replace("{n}", pendingSyncCount.toString()),
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    } else {
+                        Text(
+                            i18n.l("退出后将清除本机加密缓存与生物识别绑定，下次需重新登录验证。", "Local encrypted cache and biometric binding will be cleared. You will need to sign in again."),
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showLogoutConfirm = false
+                        acknowledgeUnsyncedLoss = false
                         onLogout()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AsterRose),
+                    enabled = !hasUnsynced || acknowledgeUnsyncedLoss,
+                    colors = ButtonDefaults.buttonColors(containerColor = AsterRose, contentColor = Color.White),
                     shape = RoundedCornerShape(10.dp),
-                ) { Text(i18n.l("确认退出", "Sign Out"), fontSize = 12.5.sp) }
+                ) {
+                    Text(
+                        if (hasUnsynced) i18n.l("仍要退出并丢弃", "Sign Out & Lose Changes")
+                        else i18n.l("确认退出", "Sign Out"),
+                        fontSize = 12.5.sp,
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showLogoutConfirm = false }) {
+                TextButton(
+                    onClick = {
+                        showLogoutConfirm = false
+                        acknowledgeUnsyncedLoss = false
+                    },
+                ) {
                     Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
                 }
             },
@@ -1730,6 +1832,29 @@ fun AccountSettingsScreen(
                             Text(i18n.l("密码库条目", "Vault Items"), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("${snapshot.items.size}", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                         }
+                        val syncNeedsReview = snapshot.syncStatus.state == "needs_attention" || snapshot.unconfirmedPendingOps.isNotEmpty()
+                        val syncStateLabel = when {
+                            syncNeedsReview -> i18n.l("等待核对", "Needs Review")
+                            snapshot.syncStatus.state == "offline" && pendingSyncCount > 0 ->
+                                i18n.l("离线 · {n} 项待同步", "Offline · {n} pending").replace("{n}", pendingSyncCount.toString())
+                            snapshot.syncStatus.state == "offline" -> i18n.l("离线", "Offline")
+                            snapshot.syncStatus.state == "error" && pendingSyncCount > 0 ->
+                                i18n.l("同步失败 · {n} 项待同步", "Sync failed · {n} pending").replace("{n}", pendingSyncCount.toString())
+                            snapshot.syncStatus.state == "error" -> i18n.l("同步失败", "Sync Failed")
+                            pendingSyncCount > 0 ->
+                                i18n.l("{n} 项待同步", "{n} pending sync").replace("{n}", pendingSyncCount.toString())
+                            else -> i18n.l("已同步", "Synced")
+                        }
+                        val syncStateColor = when {
+                            syncNeedsReview -> AsterAmber
+                            snapshot.syncStatus.state == "error" -> AsterRose
+                            snapshot.syncStatus.state == "offline" || pendingSyncCount > 0 -> AsterAmber
+                            else -> AsterEmerald
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(i18n.l("同步状态", "Sync Status"), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(syncStateLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = syncStateColor)
+                        }
                         if (lastSyncStr != null) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(i18n.l("上次同步", "Last Sync"), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1838,8 +1963,36 @@ fun AccountSettingsScreen(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (pendingSyncCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AsterAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(Icons.Default.Warning, null, tint = AsterAmber, modifier = Modifier.size(15.dp))
+                                Text(
+                                    i18n.l(
+                                        "尚有 {n} 项本地更改（含离线通行密钥）未同步，建议先同步再退出。",
+                                        "{n} unsynced local changes (including offline passkeys). Sync before signing out.",
+                                    ).replace("{n}", pendingSyncCount.toString()),
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
                     OutlinedButton(
-                        onClick = { showLogoutConfirm = true },
+                        onClick = {
+                            acknowledgeUnsyncedLoss = false
+                            showLogoutConfirm = true
+                        },
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = AsterRose.copy(alpha = 0.08f),
                             contentColor = AsterRose,

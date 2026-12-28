@@ -1,7 +1,9 @@
 package dev.asterwarden.android.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 
 @Serializable
 data class ServerConfig(
@@ -245,15 +247,69 @@ data class UnconfirmedWriteMarker(
     val createdAt: Long = 0L,
 )
 
+private val modelJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+}
+
 @Serializable
 data class UnconfirmedPendingOp(
     val seq: Long = 0L,
     val opType: String = "",
     val targetId: String? = null,
+    val itemName: String? = null,
+    val dependentEditCount: Int = 0,
     val createdAt: Long = 0L,
     val attempts: Long = 0L,
     val lastError: String = "",
-)
+) {
+    companion object {
+        fun fromJson(raw: String): UnconfirmedPendingOp =
+            modelJson.decodeFromString(serializer(), raw)
+
+        fun fromJson(element: JsonElement): UnconfirmedPendingOp =
+            modelJson.decodeFromJsonElement(element)
+    }
+}
+
+@Serializable
+data class RemoteCreateCandidate(
+    val id: String = "",
+    val name: String = "",
+    val subtitle: String = "",
+    val revisionDate: String? = null,
+    val creationDate: String? = null,
+    val exactMatch: Boolean = false,
+) {
+    companion object {
+        fun fromJson(raw: String): RemoteCreateCandidate =
+            modelJson.decodeFromString(serializer(), raw)
+
+        fun fromJson(element: JsonElement): RemoteCreateCandidate =
+            modelJson.decodeFromJsonElement(element)
+    }
+}
+
+@Serializable
+data class UnconfirmedCreateCheckResult(
+    val seq: Long = 0L,
+    val attempts: Long = 0L,
+    val opType: String = "",
+    val targetId: String = "",
+    val localName: String = "",
+    val dependentEditCount: Int = 0,
+    val status: String = "not_found", // "not_found" | "matched" | "ambiguous"
+    val candidates: List<RemoteCreateCandidate> = emptyList(),
+) {
+    companion object {
+        fun fromJson(raw: String): UnconfirmedCreateCheckResult =
+            modelJson.decodeFromString(serializer(), raw)
+
+        fun fromJson(element: JsonElement): UnconfirmedCreateCheckResult =
+            modelJson.decodeFromJsonElement(element)
+    }
+}
 
 @Serializable
 data class VaultSnapshot(

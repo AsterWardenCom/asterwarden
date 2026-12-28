@@ -25,6 +25,7 @@ import {
   FolderPlus,
   Globe,
   Layers,
+  Link2,
   Pencil,
   KeyRound,
   LayoutGrid,
@@ -71,14 +72,16 @@ import type {
   CipherType,
   DesktopUpdateState,
   IncomingAuthRequest,
+  ResolveUnconfirmedOpOptions,
   SshSignApprovalRequest,
   ThemePreference,
+  UnconfirmedCreateCheckResult,
   UnconfirmedPendingOp,
   VaultItem,
   VaultItemSummary,
   VaultSnapshot,
 } from './types';
-import { itemSubtitle, MOD_SHORT } from './types';
+import { formatLocalTime, itemSubtitle, MOD_SHORT } from './types';
 import { playApprovalSound } from './lib/sound';
 import { AuthScreen } from './components/AuthScreen';
 import { AsterLogo, ItemAvatar, resolveIconBaseUrl } from './components/BrandMark';
@@ -488,8 +491,16 @@ export const App: React.FC = () => {
   const [localUnconfirmed, setLocalUnconfirmed] = useState<string | null>(null);
   const [clearingUnconfirmed, setClearingUnconfirmed] = useState(false);
   const [resolvingUnconfirmedSeq, setResolvingUnconfirmedSeq] = useState<number | null>(null);
+  const [confirmRetryUnconfirmedOp, setConfirmRetryUnconfirmedOp] =
+    useState<UnconfirmedPendingOp | null>(null);
   const [confirmDiscardUnconfirmedOp, setConfirmDiscardUnconfirmedOp] =
     useState<UnconfirmedPendingOp | null>(null);
+  const [inspectUnconfirmedModal, setInspectUnconfirmedModal] = useState<{
+    op: UnconfirmedPendingOp;
+    loading: boolean;
+    result: UnconfirmedCreateCheckResult | null;
+    error: string | null;
+  } | null>(null);
   const active = useRef(snapshot);
   active.current = snapshot;
   const [manualSync, setManualSync] = useState(false);
@@ -534,33 +545,94 @@ export const App: React.FC = () => {
     }
   }, [clearingUnconfirmed, L, localizeError, showToast]);
 
+  const getUnconfirmedOpDisplayName = useCallback(
+    (op: UnconfirmedPendingOp): string => {
+      const explicitName = op.itemName?.trim();
+      if (explicitName) return explicitName;
+      if (op.targetId) {
+        const localName =
+          snapshot.items.find((it) => it.id === op.targetId)?.name ??
+          snapshot.folders.find((f) => f.id === op.targetId)?.name;
+        if (localName?.trim()) return localName.trim();
+        return op.targetId;
+      }
+      return `#${op.seq}`;
+    },
+    [snapshot.items, snapshot.folders],
+  );
+
+  const handleInspectUnconfirmedCreate = useCallback(
+    async (op: UnconfirmedPendingOp) => {
+      setInspectUnconfirmedModal({
+        op,
+        loading: true,
+        result: null,
+        error: null,
+      });
+      try {
+        const result = await window.asterwarden.inspectUnconfirmedCreate(op.seq);
+        setInspectUnconfirmedModal((prev) =>
+          prev && prev.op.seq === op.seq
+            ? { ...prev, loading: false, result, error: null }
+            : prev,
+        );
+      } catch (e) {
+        setInspectUnconfirmedModal((prev) =>
+          prev && prev.op.seq === op.seq
+            ? { ...prev, loading: false, result: null, error: localizeError(e) }
+            : prev,
+        );
+      }
+    },
+    [localizeError],
+  );
+
   const handleResolveUnconfirmedOp = useCallback(
-    async (seq: number, discard: boolean) => {
+    async (seq: number, discard: boolean, options?: ResolveUnconfirmedOpOptions) => {
       if (resolvingUnconfirmedSeq !== null) return;
       setResolvingUnconfirmedSeq(seq);
       try {
-        const res = await window.asterwarden.invoke<VaultSnapshot | { snapshot?: VaultSnapshot }>(
-          'resolve_unconfirmed_op',
-          { seq, discard },
-        );
+        const res = await window.asterwarden.resolveUnconfirmedOp(seq, discard, options);
         if (res && typeof res === 'object' && 'status' in res && 'items' in res) {
-          setSnapshot(res as VaultSnapshot);
-        } else if (res && typeof res === 'object' && 'snapshot' in res && res.snapshot) {
-          setSnapshot(res.snapshot);
+          setSnapshot(res);
         } else {
           const fresh = await window.asterwarden.invoke<VaultSnapshot>('get_snapshot');
           setSnapshot(fresh);
         }
-        if (discard) {
-          showToast(L('已丢弃待确认的上传请求', 'Discarded pending upload request'));
+        setInspectUnconfirmedModal((prev) => (prev && prev.op.seq === seq ? null : prev));
+        if (discard && options?.matchedRemoteId) {
+          showToast(
+            L(
+              '已关联到服务器项目并保留本地修改',
+              'Linked to server item and kept local edits',
+            ),
+          );
+        } else if (discard) {
+          showToast(L('已永久丢弃本地新建项', 'Permanently discarded local item'));
         } else {
           showToast(L('已恢复队列，正在重新上传…', 'Queue resumed, retrying upload…'));
-          const synced = await window.asterwarden.invoke<VaultSnapshot>('sync');
-          setSnapshot(synced);
-          showToast(L('同步完成', 'Sync complete'));
         }
       } catch (e) {
-        showToast(localizeError(e));
+        const rawMsg = e instanceof Error ? e.message : String(e ?? '');
+        if (rawMsg.toLowerCase().includes('stale decision')) {
+          setInspectUnconfirmedModal(null);
+          setConfirmRetryUnconfirmedOp(null);
+          setConfirmDiscardUnconfirmedOp(null);
+          try {
+            const fresh = await window.asterwarden.invoke<VaultSnapshot>('get_snapshot');
+            setSnapshot(fresh);
+          } catch {
+            // ignore refresh failure
+          }
+          showToast(
+            L(
+              '该待确认项状态已更新，已刷新最新状态，请重新检查后再操作。',
+              'This item changed before your action was applied. Refreshed to the latest state—please review and try again.',
+            ),
+          );
+        } else {
+          showToast(localizeError(e));
+        }
       } finally {
         setResolvingUnconfirmedSeq(null);
       }
@@ -578,7 +650,9 @@ export const App: React.FC = () => {
       setRecentIds([]); setCopiedAction(''); setShowAccountMenu(false); setConfirmAppAction(null);
       setSearch(''); setInAppQuickQuery(''); setBatchSelected(new Set());
       uncertain.current = null; setLocalUnconfirmed(null);
+      setConfirmRetryUnconfirmedOp(null);
       setConfirmDiscardUnconfirmedOp(null);
+      setInspectUnconfirmedModal(null);
     }
   }, [snapshot.status]);
 
@@ -627,6 +701,18 @@ export const App: React.FC = () => {
         return;
       }
       if (e.key === 'Escape') {
+        if (confirmDiscardUnconfirmedOp && resolvingUnconfirmedSeq === null) {
+          setConfirmDiscardUnconfirmedOp(null);
+          return;
+        }
+        if (confirmRetryUnconfirmedOp && resolvingUnconfirmedSeq === null) {
+          setConfirmRetryUnconfirmedOp(null);
+          return;
+        }
+        if (inspectUnconfirmedModal && resolvingUnconfirmedSeq === null) {
+          setInspectUnconfirmedModal(null);
+          return;
+        }
         if (showCreateMenu) { setShowCreateMenu(false); return; }
         if (showInAppQuick) {
           setShowInAppQuick(false);
@@ -671,7 +757,24 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isQuickMode, snapshot.v2Create, snapshot.status, snapshot.readOnly, showInAppQuick, repromptModal.open, editorMode.open, handleLock, handleSync, showCreateMenu, discard, leaveEditor]);
+  }, [
+    isQuickMode,
+    snapshot.v2Create,
+    snapshot.status,
+    snapshot.readOnly,
+    showInAppQuick,
+    repromptModal.open,
+    editorMode.open,
+    handleLock,
+    handleSync,
+    showCreateMenu,
+    discard,
+    leaveEditor,
+    confirmDiscardUnconfirmedOp,
+    confirmRetryUnconfirmedOp,
+    inspectUnconfirmedModal,
+    resolvingUnconfirmedSeq,
+  ]);
 
   // Filtered vault list & Quick Access matches (MUST be called before any early returns per React Rules of Hooks!)
   const allTemplates = useMemo(() => getAllTemplates(snapshot.items), [snapshot.items]);
@@ -1472,18 +1575,14 @@ export const App: React.FC = () => {
     localUnconfirmed !== null && localUnconfirmed === snapshot.accountId ? 1 : 0,
   );
   const unconfirmedPendingOps = snapshot.unconfirmedPendingOps ?? [];
-  const firstUnconfirmedPendingOp = unconfirmedPendingOps[0] ?? null;
-  const firstUnconfirmedTargetName = firstUnconfirmedPendingOp?.targetId
-    ? (snapshot.items.find((it) => it.id === firstUnconfirmedPendingOp.targetId)?.name ??
-      snapshot.folders.find((f) => f.id === firstUnconfirmedPendingOp.targetId)?.name ??
-      null)
-    : null;
   const partialDecryptCount = snapshot.partialDecryptCount ?? 0;
   const webVault = isV2 && snapshot.account
     ? webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '') : null;
   const { state: syncState, pendingCount, realtimeConnected, lastError, lastSync } = snapshot.syncStatus;
+  const syncNeedsAttention = syncState === 'needs_attention';
   const syncFailed = syncState === 'offline' || syncState === 'error';
   const syncLabel = syncState === 'syncing' ? L('同步中…', 'Syncing…')
+    : syncNeedsAttention ? (pendingCount ? `${L('需要确认', 'Needs Review')} · ${pendingCount}` : L('需要确认', 'Needs Review'))
     : syncFailed ? (pendingCount ? `${L('同步失败', 'Sync failed')} · ${pendingCount} ${L('待上传', 'pending')}` : L('同步失败', 'Sync failed'))
     : pendingCount ? `${pendingCount} ${L('待同步', 'pending')}`
     : snapshot.account?.isDemo ? L('本地演示库', 'Local demo')
@@ -1638,50 +1737,88 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
-      {firstUnconfirmedPendingOp && (
+      {unconfirmedPendingOps.length > 0 && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs bg-amber-500/12 text-amber-800 dark:text-amber-200 border-b border-amber-500/25 shrink-0"
+          className="px-4 py-2.5 text-xs bg-amber-500/12 text-amber-900 dark:text-amber-100 border-b border-amber-500/25 shrink-0 space-y-2"
         >
-          <span
-            className="flex items-center gap-2 min-w-0"
-            title={firstUnconfirmedPendingOp.lastError || undefined}
-          >
+          <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-200">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="truncate">
+            <span>
               {L(
-                '同步队列已暂停：一条新建项目请求未收到服务器确认，为避免重复创建已停止自动重试。',
-                'Sync queue paused: a create request lost server confirmation and automatic retry is paused to prevent duplicates.',
+                '同步队列已暂停：存在未确认的新建项目请求，需要您核对以避免重复创建。',
+                'Sync queue paused: unconfirmed create request(s) require your review to prevent duplicates.',
               )}
-              {firstUnconfirmedTargetName ? ` · ${firstUnconfirmedTargetName}` : ''}
-              {` (${unconfirmedPendingOps.length})`}
+              {unconfirmedPendingOps.length > 1 ? ` (${unconfirmedPendingOps.length})` : ''}
             </span>
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={manualSync || syncState === 'syncing' || resolvingUnconfirmedSeq !== null}
-              onClick={() => void handleSync()}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
-            >
-              {L('检查服务器（同步）', 'Check Server (Sync)')}
-            </button>
-            <button
-              type="button"
-              disabled={resolvingUnconfirmedSeq !== null || manualSync || syncState === 'syncing'}
-              onClick={() => void handleResolveUnconfirmedOp(firstUnconfirmedPendingOp.seq, false)}
-              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-900 dark:text-amber-100 font-semibold transition cursor-pointer disabled:opacity-50"
-            >
-              {L('重试上传', 'Retry Upload')}
-            </button>
-            <button
-              type="button"
-              disabled={resolvingUnconfirmedSeq !== null}
-              onClick={() => setConfirmDiscardUnconfirmedOp(firstUnconfirmedPendingOp)}
-              className="px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-700 dark:text-rose-300 font-semibold transition cursor-pointer disabled:opacity-50"
-            >
-              {L('丢弃待上传项', 'Discard Pending')}
-            </button>
+          </div>
+          <div className="space-y-1.5 max-h-44 overflow-y-auto">
+            {unconfirmedPendingOps.map((op) => {
+              const displayName = getUnconfirmedOpDisplayName(op);
+              const createdLabel = new Date(op.createdAt * 1000).toLocaleString();
+              const isInspectingThis =
+                inspectUnconfirmedModal?.op.seq === op.seq && inspectUnconfirmedModal.loading;
+              const isResolvingThis = resolvingUnconfirmedSeq === op.seq;
+              const busy = resolvingUnconfirmedSeq !== null;
+
+              return (
+                <div
+                  key={op.seq}
+                  className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/65 dark:bg-slate-900/50 border border-amber-500/25"
+                  title={op.lastError || undefined}
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-semibold text-slate-900 dark:text-white truncate max-w-[260px]">
+                      {displayName}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                      {createdLabel}
+                    </span>
+                    {op.dependentEditCount > 0 && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
+                        {L('+{count} 项后续本地修改已排队', '+{count} local edits queued').replace(
+                          '{count}',
+                          String(op.dependentEditCount),
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busy || isInspectingThis}
+                      onClick={() => void handleInspectUnconfirmedCreate(op)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
+                    >
+                      <Search className="w-3 h-3" />
+                      {L('检查服务器', 'Check Server')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || isResolvingThis}
+                      onClick={() => setConfirmRetryUnconfirmedOp(op)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-900 dark:text-amber-100 font-semibold transition cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isResolvingThis ? 'animate-spin' : ''}`} />
+                      {L('重试上传', 'Retry Upload')}
+                    </button>
+                    <span
+                      className="w-px h-4 bg-amber-500/30 mx-0.5 hidden sm:inline-block"
+                      aria-hidden="true"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDiscardUnconfirmedOp(op)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-700 dark:text-rose-300 font-semibold transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {L('永久丢弃', 'Permanently Discard')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -2080,14 +2217,28 @@ export const App: React.FC = () => {
 
           {/* BOTTOM-LEFT QUICK TOOLBAR (Sync / Theme / Lock) ABOVE ACCOUNT STRIP */}
           <div className="p-2.5 border-t border-[var(--aw-border)] space-y-2 relative">
-            <div className={`px-2 py-1.5 rounded-lg flex items-center justify-between text-[11px] ${syncFailed ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-slate-200/50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
-              <span role="status" className="flex items-center gap-1.5" title={lastError || (lastSync ? new Date(lastSync*1000).toLocaleString() : '')}>
-                {syncFailed ? <CloudOff className="w-3.5 h-3.5"/> : <Cloud className={`w-3.5 h-3.5 ${pendingCount ? 'text-amber-500':'text-emerald-500'}`}/>}
-                {syncLabel}
+            <div
+              className={`px-2 py-1.5 rounded-lg flex items-center justify-between text-[11px] ${
+                syncNeedsAttention
+                  ? 'bg-amber-500/15 border border-amber-500/35 text-amber-800 dark:text-amber-200 font-medium'
+                  : syncFailed
+                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'bg-slate-200/50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <span role="status" className="flex items-center gap-1.5 min-w-0 truncate" title={lastError || (lastSync ? new Date(lastSync*1000).toLocaleString() : '')}>
+                {syncNeedsAttention ? (
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                ) : syncFailed ? (
+                  <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${pendingCount ? 'text-amber-500' : 'text-emerald-500'}`} />
+                )}
+                <span className="truncate">{syncLabel}</span>
               </span>
               {syncFailed && <button type="button" className="underline shrink-0 cursor-pointer" onClick={handleSync}>{L('重试','Retry')}</button>}
               {snapshot.sshAgent.enabled && (
-                <span className="text-amber-500 font-semibold" title={L('SSH Agent 运行中', 'SSH Agent running')}>
+                <span className="text-amber-500 font-semibold shrink-0" title={L('SSH Agent 运行中', 'SSH Agent running')}>
                   SSH
                 </span>
               )}
@@ -3369,20 +3520,303 @@ export const App: React.FC = () => {
           else if (act === 'logout') void handleLogout();
         }}
       />
+      {inspectUnconfirmedModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          onClick={() => resolvingUnconfirmedSeq === null && setInspectUnconfirmedModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={L('检查服务器状态（只读）', 'Check Server Status (Read-Only)')}
+            className="w-full max-w-lg rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[var(--aw-border)] flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Search className="w-4 h-4 text-amber-500 shrink-0" />
+                  {L('检查服务器状态（只读）', 'Check Server Status (Read-Only)')}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-[260px]">
+                    {inspectUnconfirmedModal.result?.localName ||
+                      getUnconfirmedOpDisplayName(inspectUnconfirmedModal.op)}
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    {new Date(inspectUnconfirmedModal.op.createdAt * 1000).toLocaleString()}
+                  </span>
+                  {(inspectUnconfirmedModal.result?.dependentEditCount ??
+                    inspectUnconfirmedModal.op.dependentEditCount) > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/25">
+                      {L('+{count} 项后续本地修改已排队', '+{count} local edits queued').replace(
+                        '{count}',
+                        String(
+                          inspectUnconfirmedModal.result?.dependentEditCount ??
+                            inspectUnconfirmedModal.op.dependentEditCount,
+                        ),
+                      )}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={resolvingUnconfirmedSeq !== null}
+                onClick={() => setInspectUnconfirmedModal(null)}
+                aria-label={L('关闭', 'Close')}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {inspectUnconfirmedModal.loading ? (
+                <div className="py-8 flex flex-col items-center justify-center gap-3 text-center">
+                  <RefreshCw className="w-6 h-6 text-amber-500 animate-spin" />
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
+                    {L(
+                      '正在只读查询服务器，不会修改本地队列或触发重复上传…',
+                      'Checking the server in read-only mode without modifying your local queue…',
+                    )}
+                  </p>
+                </div>
+              ) : inspectUnconfirmedModal.error ? (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-700 dark:text-rose-300 space-y-1">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      {L('服务器检查失败', 'Server check failed')}
+                    </div>
+                    <p className="leading-relaxed break-words">{inspectUnconfirmedModal.error}</p>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {L(
+                      '本次检查未修改本地数据或同步队列。请检查网络后重试。',
+                      'No local data or sync queue entries were modified. Check your connection and try again.',
+                    )}
+                  </p>
+                </div>
+              ) : inspectUnconfirmedModal.result &&
+                inspectUnconfirmedModal.result.status !== 'not_found' &&
+                inspectUnconfirmedModal.result.candidates.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-900 dark:text-amber-100 font-medium flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <span>
+                      {inspectUnconfirmedModal.result.status === 'matched'
+                        ? L('已在服务器上找到匹配项目', 'Matching item found on server')
+                        : L(
+                            '服务器上找到多个可能的匹配项，请核对后选择正确的一项',
+                            'Multiple possible matches found on server. Verify details before linking.',
+                          )}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
+                    {inspectUnconfirmedModal.result.dependentEditCount > 0
+                      ? L(
+                          '关联到已有服务器项目将保留创建后排队的全部 {count} 项本地密码/通行密钥修改，并在关联后同步到服务器。',
+                          'Linking to the server item preserves all {count} local password/passkey edits queued after creation and syncs them afterward.',
+                        ).replace('{count}', String(inspectUnconfirmedModal.result.dependentEditCount))
+                      : L(
+                          '关联到已有服务器项目可避免重复创建，并保留该项目的全部后续本地密码/通行密钥修改。',
+                          'Linking to the server item avoids duplicates and preserves any local password/passkey edits queued after creation.',
+                        )}
+                  </div>
+                  <div className="space-y-2">
+                    {inspectUnconfirmedModal.result.candidates.map((c) => {
+                      const timestampLabel = c.revisionDate
+                        ? `${L('更新于', 'Updated')} ${formatLocalTime(c.revisionDate)}`
+                        : c.creationDate
+                          ? `${L('创建于', 'Created')} ${formatLocalTime(c.creationDate)}`
+                          : null;
+                      const shortId = c.id.length > 12 ? `${c.id.slice(0, 8)}…` : c.id;
+                      const res = inspectUnconfirmedModal.result!;
+                      return (
+                        <div
+                          key={c.id}
+                          className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                            c.exactMatch
+                              ? 'border-emerald-500/40 bg-emerald-500/5'
+                              : 'border-[var(--aw-border)] bg-slate-50/70 dark:bg-slate-800/40'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                {c.name}
+                              </span>
+                              {c.exactMatch && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                  {L('精确匹配', 'Exact Match')}
+                                </span>
+                              )}
+                            </div>
+                            {c.subtitle && (
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                                {c.subtitle}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-slate-400 font-mono">
+                              {timestampLabel && <span>{timestampLabel}</span>}
+                              <span title={c.id}>ID: {shortId}</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={resolvingUnconfirmedSeq !== null}
+                            onClick={() =>
+                              void handleResolveUnconfirmedOp(res.seq, true, {
+                                matchedRemoteId: c.id,
+                                matchedRemoteRevision: c.revisionDate ?? undefined,
+                                expectedAttempts: res.attempts,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            {L('关联并保留本地修改', 'Link & Keep Local Edits')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-blue-500/8 border border-blue-500/20 space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {L('服务器上未找到匹配项目', 'No matching item found on server')}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {L(
+                      '未在服务器保险库中找到与此待确认新建项匹配的记录。您可以安全地重试上传；本地排队的后续修改将一并保留。',
+                      'No matching record was found in your server vault for this unconfirmed creation. You can safely retry uploading; any queued local edits will be preserved.',
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[var(--aw-border)] flex flex-wrap items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-900/40">
+              <div>
+                {!inspectUnconfirmedModal.loading &&
+                  inspectUnconfirmedModal.result &&
+                  inspectUnconfirmedModal.result.status !== 'not_found' &&
+                  inspectUnconfirmedModal.result.candidates.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={resolvingUnconfirmedSeq !== null}
+                      onClick={() => {
+                        const targetOp = inspectUnconfirmedModal.op;
+                        setInspectUnconfirmedModal(null);
+                        setConfirmRetryUnconfirmedOp(targetOp);
+                      }}
+                      className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 underline cursor-pointer disabled:opacity-50"
+                    >
+                      {L('都不是 — 重试上传', 'None of these — Retry Upload')}
+                    </button>
+                  )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={resolvingUnconfirmedSeq !== null}
+                  onClick={() => setInspectUnconfirmedModal(null)}
+                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  {L('关闭', 'Close')}
+                </button>
+                {inspectUnconfirmedModal.error && (
+                  <button
+                    type="button"
+                    disabled={resolvingUnconfirmedSeq !== null}
+                    onClick={() => void handleInspectUnconfirmedCreate(inspectUnconfirmedModal.op)}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {L('重新检查', 'Check Again')}
+                  </button>
+                )}
+                {!inspectUnconfirmedModal.loading &&
+                  inspectUnconfirmedModal.result &&
+                  (inspectUnconfirmedModal.result.status === 'not_found' ||
+                    inspectUnconfirmedModal.result.candidates.length === 0) && (
+                    <button
+                      type="button"
+                      disabled={resolvingUnconfirmedSeq !== null}
+                      onClick={() => {
+                        const res = inspectUnconfirmedModal.result!;
+                        void handleResolveUnconfirmedOp(res.seq, false, {
+                          expectedAttempts: res.attempts,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {L('重试上传', 'Retry Upload')}
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmRetryUnconfirmedOp !== null}
+        tone="warning"
+        title={L('确认重试上传？', 'Retry creating this item?')}
+        description={
+          confirmRetryUnconfirmedOp
+            ? L(
+                '将重新向服务器发送「{name}」的新建请求。如果服务器此前已成功保存，重试可能会导致出现重复项；如不确定，请先点击「检查服务器」。',
+                'This will resend the create request for "{name}". If the server already saved it, retrying may create a duplicate item. If unsure, use "Check Server" first.',
+              ).replace('{name}', getUnconfirmedOpDisplayName(confirmRetryUnconfirmedOp))
+            : ''
+        }
+        confirmLabel={L('重试上传', 'Retry Upload')}
+        busy={resolvingUnconfirmedSeq !== null}
+        onCancel={() => setConfirmRetryUnconfirmedOp(null)}
+        onConfirm={() => {
+          const op = confirmRetryUnconfirmedOp;
+          setConfirmRetryUnconfirmedOp(null);
+          if (op) {
+            void handleResolveUnconfirmedOp(op.seq, false, {
+              expectedAttempts: op.attempts,
+            });
+          }
+        }}
+      />
+
       <ConfirmDialog
         open={confirmDiscardUnconfirmedOp !== null}
-        title={L('丢弃待确认的上传请求？', 'Discard pending upload request?')}
-        description={L(
-          '仅当您已通过同步确认该项目已在服务器上存在，或不再需要此新建项时才执行丢弃。丢弃后同步队列将继续处理后续操作。',
-          'Discard only if you confirmed via sync that the item already exists on the server, or if you no longer need it. The sync queue will resume afterward.',
-        )}
-        confirmLabel={L('确认丢弃', 'Confirm Discard')}
+        title={L('永久丢弃本地新建项？', 'Permanently discard local item?')}
+        description={
+          confirmDiscardUnconfirmedOp
+            ? confirmDiscardUnconfirmedOp.dependentEditCount > 0
+              ? L(
+                  '永久丢弃「{name}」将删除该项目的本地副本以及之后排队的全部 {count} 项本地修改，且无法恢复。如果该项目已在服务器上存在，请先使用「检查服务器」→「关联并保留本地修改」。',
+                  'Permanently discarding "{name}" will delete the local copy and all {count} subsequent local edits queued after creation. This cannot be undone. If this item already exists on the server, use "Check Server" -> "Link & Keep Local Edits" instead.',
+                )
+                  .replace('{name}', getUnconfirmedOpDisplayName(confirmDiscardUnconfirmedOp))
+                  .replace('{count}', String(confirmDiscardUnconfirmedOp.dependentEditCount))
+              : L(
+                  '永久丢弃「{name}」将删除该项目的本地副本，且无法恢复。如果该项目已在服务器上存在，请先使用「检查服务器」→「关联并保留本地修改」。',
+                  'Permanently discarding "{name}" will delete the local copy and cannot be undone. If this item already exists on the server, use "Check Server" -> "Link & Keep Local Edits" instead.',
+                ).replace('{name}', getUnconfirmedOpDisplayName(confirmDiscardUnconfirmedOp))
+            : ''
+        }
+        confirmLabel={L('永久丢弃', 'Permanently Discard')}
         busy={resolvingUnconfirmedSeq !== null}
         onCancel={() => setConfirmDiscardUnconfirmedOp(null)}
         onConfirm={() => {
           const op = confirmDiscardUnconfirmedOp;
           setConfirmDiscardUnconfirmedOp(null);
-          if (op) void handleResolveUnconfirmedOp(op.seq, true);
+          if (op) {
+            void handleResolveUnconfirmedOp(op.seq, true, {
+              expectedAttempts: op.attempts,
+            });
+          }
         }}
       />
     </div>

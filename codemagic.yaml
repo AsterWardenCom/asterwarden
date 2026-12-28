@@ -161,22 +161,28 @@ workflows:
             git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
 
             WORKTREE_DIR="$(mktemp -d /tmp/aw-main-XXXXXX)"
-            trap 'git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || true' EXIT
+            trap 'git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"' EXIT
 
             PUSHED="false"
             for attempt in 1 2 3; do
-              git fetch "${AUTH_REMOTE}" main:refs/remotes/origin/main
+              git fetch --force "${AUTH_REMOTE}" refs/heads/main:refs/remotes/origin/main
               git show origin/main:apps/website/public/updates/latest.json > base-latest.json
 
+              rm -f release-artifacts/latest.json
               node scripts/generate-update-manifest.mjs \
                 --version "${TAG}" \
                 --artifacts-dir release-artifacts \
                 --base-url "https://github.com/${REPO}/releases/download/${TAG}" \
                 --release-url "https://github.com/${REPO}/releases/tag/${TAG}" \
                 --merge base-latest.json \
+                --only-if-same-version \
                 --out-manifest release-artifacts/latest.json
 
-              gh release upload "${TAG}" release-artifacts/latest.json --repo "${REPO}" --clobber
+              if [ ! -f release-artifacts/latest.json ]; then
+                echo "Release assets and SHA256SUMS.txt were updated for ${TAG}, while production main latest.json was left untouched (version mismatch)."
+                PUSHED="true"
+                break
+              fi
 
               git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"
               git worktree add --detach "${WORKTREE_DIR}" origin/main
@@ -193,6 +199,7 @@ workflows:
                   echo "latest.json already up to date on main."
                 fi
               ); then
+                gh release upload "${TAG}" release-artifacts/latest.json --repo "${REPO}" --clobber
                 PUSHED="true"
                 break
               fi

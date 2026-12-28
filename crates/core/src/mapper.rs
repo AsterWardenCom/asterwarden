@@ -659,10 +659,12 @@ pub fn encrypt_cipher_request(
             serde_json::Value::Array(password_history_entries)
         },
     });
-    if existing_raw.is_some() || item.revision_date.is_some() {
-        if let Some(rev) = &item.revision_date {
-            out["lastKnownRevisionDate"] = serde_json::Value::String(rev.clone());
-        }
+    if let Some(rev) = item
+        .revision_date
+        .as_ref()
+        .or_else(|| existing_raw.and_then(|r| r.revision_date.as_ref()))
+    {
+        out["lastKnownRevisionDate"] = serde_json::Value::String(rev.clone());
     }
     Ok(out)
 }

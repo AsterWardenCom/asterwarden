@@ -9,6 +9,19 @@ const api = {
   invoke: <T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
     ipcRenderer.invoke('engine:call', method, params),
 
+  inspectUnconfirmedCreate: (seq: number): Promise<unknown> =>
+    ipcRenderer.invoke('vault:inspect-unconfirmed-create', seq),
+
+  resolveUnconfirmedOp: (
+    seq: number,
+    discard: boolean,
+    options?: {
+      matchedRemoteId?: string;
+      matchedRemoteRevision?: string;
+      expectedAttempts?: number;
+    },
+  ): Promise<unknown> => ipcRenderer.invoke('vault:resolve-unconfirmed-op', seq, discard, options),
+
   onEngineEvent: (listener: (payload: EngineEventPayload) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: EngineEventPayload) =>
       listener(payload);

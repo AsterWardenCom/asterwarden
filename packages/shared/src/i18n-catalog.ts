@@ -8714,5 +8714,221 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Cola reanudada, reintentando subida…",
     "fr": "File reprise, nouvelle tentative d'envoi…",
     "de": "Warteschlange fortgesetzt, Upload wird wiederholt…"
+  },
+  "Needs Review": {
+    "zh-TW": "需要確認",
+    "ja": "要確認",
+    "ko": "확인 필요",
+    "es": "Requiere revisión",
+    "fr": "Vérification requise",
+    "de": "Prüfung erforderlich"
+  },
+  "+{count} local edits queued": {
+    "zh-TW": "+{count} 項後續本機修改已排隊",
+    "ja": "ローカル編集 +{count} 件待機中",
+    "ko": "후속 로컬 편집 +{count}건 대기 중",
+    "es": "+{count} ediciones locales en cola",
+    "fr": "+{count} modifications locales en file",
+    "de": "+{count} lokale Änderungen in Warteschlange"
+  },
+  "Sync queue paused: unconfirmed create request(s) require your review to prevent duplicates.": {
+    "zh-TW": "同步佇列已暫停：存在未確認的新建項目請求，需要您核對以避免重複建立。",
+    "ja": "同期キューを一時停止しました：重複作成を防ぐため、未確認の新規作成リクエストの確認が必要です。",
+    "ko": "동기화 대기열이 일시 중지되었습니다. 중복 생성을 방지하려면 미확인 생성 요청을 검토해야 합니다.",
+    "es": "Cola de sincronización pausada: hay solicitudes de creación sin confirmar que requieren tu revisión para evitar duplicados.",
+    "fr": "File de synchronisation en pause : des requêtes de création non confirmées nécessitent votre vérification pour éviter les doublons.",
+    "de": "Synchronisierungswarteschlange pausiert: Unbestätigte Erstellungsanfragen müssen zur Vermeidung von Duplikaten geprüft werden."
+  },
+  "Check Server": {
+    "zh-TW": "檢查伺服器",
+    "ja": "サーバーを確認",
+    "ko": "서버 확인",
+    "es": "Comprobar servidor",
+    "fr": "Vérifier le serveur",
+    "de": "Server prüfen"
+  },
+  "Permanently Discard": {
+    "zh-TW": "永久捨棄",
+    "ja": "完全に破棄",
+    "ko": "영구 폐기",
+    "es": "Descartar permanentemente",
+    "fr": "Supprimer définitivement",
+    "de": "Dauerhaft verwerfen"
+  },
+  "Check Server Status (Read-Only)": {
+    "zh-TW": "檢查伺服器狀態（唯讀）",
+    "ja": "サーバー状態を確認（読み取り専用）",
+    "ko": "서버 상태 확인(읽기 전용)",
+    "es": "Comprobar estado del servidor (Solo lectura)",
+    "fr": "Vérifier l'état du serveur (Lecture seule)",
+    "de": "Serverstatus prüfen (Schreibgeschützt)"
+  },
+  "Checking the server in read-only mode without modifying your local queue…": {
+    "zh-TW": "正在以唯讀模式查詢伺服器，不會修改本機佇列或觸發重複上傳…",
+    "ja": "ローカルキューを変更せず、読み取り専用でサーバーを確認しています…",
+    "ko": "로컬 대기열을 변경하지 않고 읽기 전용으로 서버를 확인하는 중…",
+    "es": "Comprobando el servidor en modo de solo lectura sin modificar tu cola local…",
+    "fr": "Vérification du serveur en lecture seule sans modifier votre file locale…",
+    "de": "Server wird schreibgeschützt geprüft, ohne die lokale Warteschlange zu ändern…"
+  },
+  "Server check failed": {
+    "zh-TW": "伺服器檢查失敗",
+    "ja": "サーバー確認に失敗しました",
+    "ko": "서버 확인 실패",
+    "es": "Error al comprobar el servidor",
+    "fr": "Échec de la vérification du serveur",
+    "de": "Serverprüfung fehlgeschlagen"
+  },
+  "No local data or sync queue entries were modified. Check your connection and try again.": {
+    "zh-TW": "本次檢查未修改任何本機資料或同步佇列。請檢查網路後重試。",
+    "ja": "ローカルデータや同期キューは変更されていません。接続を確認して再試行してください。",
+    "ko": "로컬 데이터나 동기화 대기열은 변경되지 않았습니다. 연결을 확인한 후 다시 시도하세요.",
+    "es": "No se modificaron datos locales ni entradas de la cola de sincronización. Comprueba tu conexión e inténtalo de nuevo.",
+    "fr": "Aucune donnée locale ni entrée de la file de synchronisation n'a été modifiée. Vérifiez votre connexion et réessayez.",
+    "de": "Es wurden keine lokalen Daten oder Warteschlangeneinträge geändert. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
+  },
+  "Check Again": {
+    "zh-TW": "重新檢查",
+    "ja": "もう一度確認",
+    "ko": "다시 확인",
+    "es": "Comprobar de nuevo",
+    "fr": "Vérifier à nouveau",
+    "de": "Erneut prüfen"
+  },
+  "No matching item found on server": {
+    "zh-TW": "伺服器上未找到相符項目",
+    "ja": "サーバー上に一致する項目が見つかりませんでした",
+    "ko": "서버에서 일치하는 항목을 찾지 못했습니다",
+    "es": "No se encontró ningún elemento coincidente en el servidor",
+    "fr": "Aucun élément correspondant trouvé sur le serveur",
+    "de": "Kein passender Eintrag auf dem Server gefunden"
+  },
+  "No matching record was found in your server vault for this unconfirmed creation. You can safely retry uploading; any queued local edits will be preserved.": {
+    "zh-TW": "未在伺服器密碼庫中找到與此待確認新建項相符的記錄。您可以安全地重試上傳，本機排隊的後續修改將一併保留。",
+    "ja": "この未確認の作成項目に一致するレコードがサーバー保管庫に見つかりませんでした。安全にアップロードを再試行でき、待機中のローカル編集も保持されます。",
+    "ko": "이 미확인 생성 항목과 일치하는 레코드가 서버 보관함에 없습니다. 안전하게 업로드를 다시 시도할 수 있으며 대기 중인 로컬 편집도 모두 보존됩니다.",
+    "es": "No se encontró ningún registro coincidente en la bóveda del servidor para esta creación sin confirmar. Puedes reintentar la subida de forma segura; se conservarán las ediciones locales en cola.",
+    "fr": "Aucun enregistrement correspondant n'a été trouvé dans votre coffre serveur pour cette création non confirmée. Vous pouvez réessayer l'envoi en toute sécurité ; toutes les modifications locales en file seront conservées.",
+    "de": "In Ihrem Server-Tresor wurde kein passender Eintrag für diese unbestätigte Erstellung gefunden. Sie können den Upload sicher wiederholen; alle lokalen Änderungen in der Warteschlange bleiben erhalten."
+  },
+  "Matching item found on server": {
+    "zh-TW": "已在伺服器上找到相符項目",
+    "ja": "サーバー上で一致する項目が見つかりました",
+    "ko": "서버에서 일치하는 항목을 찾았습니다",
+    "es": "Elemento coincidente encontrado en el servidor",
+    "fr": "Élément correspondant trouvé sur le serveur",
+    "de": "Passender Eintrag auf dem Server gefunden"
+  },
+  "Multiple possible matches found on server. Verify details before linking.": {
+    "zh-TW": "伺服器上找到多個可能的相符項，請核對詳細資訊後再進行關聯。",
+    "ja": "サーバー上で複数の一致候補が見つかりました。詳細を確認してから関連付けてください。",
+    "ko": "서버에서 일치 가능성이 있는 항목이 여러 개 발견되었습니다. 연결하기 전에 세부 정보를 확인하세요.",
+    "es": "Se encontraron varias posibles coincidencias en el servidor. Verifica los detalles antes de vincular.",
+    "fr": "Plusieurs correspondances possibles ont été trouvées sur le serveur. Vérifiez les détails avant de lier.",
+    "de": "Mehrere mögliche Treffer auf dem Server gefunden. Prüfen Sie die Details vor dem Verknüpfen."
+  },
+  "Linking to the server item preserves all {count} local password/passkey edits queued after creation and syncs them afterward.": {
+    "zh-TW": "關聯到已有伺服器項目將保留建立後排隊的全部 {count} 項本機密碼/通行金鑰修改，並在關聯後同步到伺服器。",
+    "ja": "サーバー項目に関連付けると、作成後に待機中のローカルのパスワード／パスキー編集 {count} 件をすべて保持し、その後同期します。",
+    "ko": "서버 항목에 연결하면 생성 후 대기 중인 로컬 비밀번호/패스키 편집 {count}건이 모두 보존되며 이후 서버와 동기화됩니다.",
+    "es": "Vincular con el elemento del servidor conserva las {count} ediciones locales de contraseña/clave de acceso en cola tras la creación y las sincroniza después.",
+    "fr": "La liaison à l'élément du serveur conserve les {count} modifications locales de mot de passe/clé d'accès mises en file après la création et les synchronise ensuite.",
+    "de": "Durch das Verknüpfen mit dem Server-Eintrag bleiben alle {count} nach der Erstellung eingereihten lokalen Passwort-/Passkey-Änderungen erhalten und werden anschließend synchronisiert."
+  },
+  "Linking to the server item avoids duplicates and preserves any local password/passkey edits queued after creation.": {
+    "zh-TW": "關聯到已有伺服器項目可避免重複建立，並保留該項目的全部後續本機密碼/通行金鑰修改。",
+    "ja": "サーバー項目に関連付けることで重複作成を防ぎ、作成後のローカルのパスワード／パスキー編集をすべて保持します。",
+    "ko": "서버 항목에 연결하면 중복 생성을 방지하고 생성 후 대기 중인 모든 로컬 비밀번호/패스키 편집을 보존합니다.",
+    "es": "Vincular con el elemento del servidor evita duplicados y conserva cualquier edición local de contraseña/clave de acceso en cola tras la creación.",
+    "fr": "La liaison à l'élément du serveur évite les doublons et conserve toute modification locale de mot de passe/clé d'accès en file après la création.",
+    "de": "Durch das Verknüpfen mit dem Server-Eintrag werden Duplikate vermieden und alle nach der Erstellung eingereihten lokalen Passwort-/Passkey-Änderungen erhalten."
+  },
+  "Exact Match": {
+    "zh-TW": "精確相符",
+    "ja": "完全一致",
+    "ko": "정확히 일치",
+    "es": "Coincidencia exacta",
+    "fr": "Correspondance exacte",
+    "de": "Exakte Übereinstimmung"
+  },
+  "Link & Keep Local Edits": {
+    "zh-TW": "關聯並保留本機修改",
+    "ja": "関連付けてローカル編集を保持",
+    "ko": "연결하고 로컬 편집 유지",
+    "es": "Vincular y conservar ediciones locales",
+    "fr": "Lier et conserver les modifications locales",
+    "de": "Verknüpfen & lokale Änderungen behalten"
+  },
+  "None of these — Retry Upload": {
+    "zh-TW": "都不是 — 重試上傳",
+    "ja": "いずれでもない — アップロードを再試行",
+    "ko": "해당 없음 — 업로드 다시 시도",
+    "es": "Ninguno de estos — Reintentar subida",
+    "fr": "Aucun de ceux-ci — Réessayer l'envoi",
+    "de": "Keiner davon — Upload wiederholen"
+  },
+  "Linked to server item and kept local edits": {
+    "zh-TW": "已關聯到伺服器項目並保留本機修改",
+    "ja": "サーバー項目に関連付け、ローカル編集を保持しました",
+    "ko": "서버 항목에 연결하고 로컬 편집을 유지했습니다",
+    "es": "Vinculado al elemento del servidor y ediciones locales conservadas",
+    "fr": "Lié à l'élément du serveur et modifications locales conservées",
+    "de": "Mit Server-Eintrag verknüpft und lokale Änderungen behalten"
+  },
+  "Permanently discarded local item": {
+    "zh-TW": "已永久捨棄本機新建項",
+    "ja": "ローカルの新規項目を完全に破棄しました",
+    "ko": "로컬 항목을 영구 폐기했습니다",
+    "es": "Elemento local descartado permanentemente",
+    "fr": "Élément local supprimé définitivement",
+    "de": "Lokalen Eintrag dauerhaft verworfen"
+  },
+  "Retry creating this item?": {
+    "zh-TW": "確認重試上傳？",
+    "ja": "この項目のアップロードを再試行しますか？",
+    "ko": "이 항목의 업로드를 다시 시도하시겠습니까?",
+    "es": "¿Reintentar la creación de este elemento?",
+    "fr": "Réessayer de créer cet élément ?",
+    "de": "Erstellung dieses Eintrags wiederholen?"
+  },
+  "This will resend the create request for \"{name}\". If the server already saved it, retrying may create a duplicate item. If unsure, use \"Check Server\" first.": {
+    "zh-TW": "將重新向伺服器傳送「{name}」的新建請求。如果伺服器先前已成功儲存，重試可能會導致出現重複項；如不確定，請先點擊「檢查伺服器」。",
+    "ja": "「{name}」の作成リクエストをサーバーへ再送信します。すでにサーバーに保存されている場合、再試行すると重複項目が作成される可能性があります。不明な場合は先に「サーバーを確認」をご利用ください。",
+    "ko": "\"{name}\"의 생성 요청을 서버에 다시 전송합니다. 서버에 이미 저장된 경우 다시 시도하면 중복 항목이 생성될 수 있습니다. 확실하지 않으면 먼저 \"서버 확인\"을 사용하세요.",
+    "es": "Esto volverá a enviar la solicitud de creación de \"{name}\". Si el servidor ya lo guardó, reintentar puede crear un elemento duplicado. Si no estás seguro, usa primero \"Comprobar servidor\".",
+    "fr": "Cela renverra la requête de création pour « {name} ». Si le serveur l'a déjà enregistré, une nouvelle tentative peut créer un doublon. En cas de doute, utilisez d'abord « Vérifier le serveur ».",
+    "de": "Dadurch wird die Erstellungsanfrage für „{name}“ erneut gesendet. Falls der Server den Eintrag bereits gespeichert hat, kann ein Duplikat entstehen. Verwenden Sie im Zweifel zuerst „Server prüfen“."
+  },
+  "Permanently discard local item?": {
+    "zh-TW": "永久捨棄本機新建項？",
+    "ja": "ローカル項目を完全に破棄しますか？",
+    "ko": "로컬 항목을 영구 폐기하시겠습니까?",
+    "es": "¿Descartar permanentemente el elemento local?",
+    "fr": "Supprimer définitivement l'élément local ?",
+    "de": "Lokalen Eintrag dauerhaft verwerfen?"
+  },
+  "Permanently discarding \"{name}\" will delete the local copy and all {count} subsequent local edits queued after creation. This cannot be undone. If this item already exists on the server, use \"Check Server\" -> \"Link & Keep Local Edits\" instead.": {
+    "zh-TW": "永久捨棄「{name}」將刪除該項目的本機副本以及之後排隊的全部 {count} 項本機修改，且無法復原。如果該項目已在伺服器上存在，請先使用「檢查伺服器」→「關聯並保留本機修改」。",
+    "ja": "「{name}」を完全に破棄すると、ローカルコピーと作成後に待機中の {count} 件の後続ローカル編集がすべて削除され、元に戻せません。すでにサーバー上に存在する場合は、代わりに「サーバーを確認」→「関連付けてローカル編集を保持」を使用してください。",
+    "ko": "\"{name}\"을(를) 영구 폐기하면 로컬 사본과 생성 후 대기 중인 후속 로컬 편집 {count}건이 모두 삭제되며 되돌릴 수 없습니다. 이 항목이 이미 서버에 있다면 대신 \"서버 확인\" → \"연결하고 로컬 편집 유지\"를 사용하세요.",
+    "es": "Descartar permanentemente \"{name}\" eliminará la copia local y las {count} ediciones locales posteriores en cola. Esta acción no se puede deshacer. Si este elemento ya existe en el servidor, usa en su lugar \"Comprobar servidor\" -> \"Vincular y conservar ediciones locales\".",
+    "fr": "La suppression définitive de « {name} » effacera la copie locale ainsi que les {count} modifications locales ultérieures en file. Cette action est irréversible. Si cet élément existe déjà sur le serveur, utilisez plutôt « Vérifier le serveur » -> « Lier et conserver les modifications locales ».",
+    "de": "Durch das dauerhafte Verwerfen von „{name}“ werden die lokale Kopie und alle {count} nachfolgenden lokalen Änderungen in der Warteschlange unwiderruflich gelöscht. Falls der Eintrag bereits auf dem Server existiert, verwenden Sie stattdessen „Server prüfen“ -> „Verknüpfen & lokale Änderungen behalten“."
+  },
+  "Permanently discarding \"{name}\" will delete the local copy and cannot be undone. If this item already exists on the server, use \"Check Server\" -> \"Link & Keep Local Edits\" instead.": {
+    "zh-TW": "永久捨棄「{name}」將刪除該項目的本機副本，且無法復原。如果該項目已在伺服器上存在，請先使用「檢查伺服器」→「關聯並保留本機修改」。",
+    "ja": "「{name}」を完全に破棄するとローカルコピーが削除され、元に戻せません。すでにサーバー上に存在する場合は、代わりに「サーバーを確認」→「関連付けてローカル編集を保持」を使用してください。",
+    "ko": "\"{name}\"을(를) 영구 폐기하면 로컬 사본이 삭제되며 되돌릴 수 없습니다. 이 항목이 이미 서버에 있다면 대신 \"서버 확인\" → \"연결하고 로컬 편집 유지\"를 사용하세요.",
+    "es": "Descartar permanentemente \"{name}\" eliminará la copia local y no se puede deshacer. Si este elemento ya existe en el servidor, usa en su lugar \"Comprobar servidor\" -> \"Vincular y conservar ediciones locales\".",
+    "fr": "La suppression définitive de « {name} » effacera la copie locale de façon irréversible. Si cet élément existe déjà sur le serveur, utilisez plutôt « Vérifier le serveur » -> « Lier et conserver les modifications locales ».",
+    "de": "Durch das dauerhafte Verwerfen von „{name}“ wird die lokale Kopie unwiderruflich gelöscht. Falls der Eintrag bereits auf dem Server existiert, verwenden Sie stattdessen „Server prüfen“ -> „Verknüpfen & lokale Änderungen behalten“."
+  },
+  "This item changed before your action was applied. Refreshed to the latest state—please review and try again.": {
+    "zh-TW": "該待確認項狀態已更新，已重新整理最新狀態，請重新檢查後再操作。",
+    "ja": "操作を適用する前にこの項目の状態が変更されました。最新状態に更新したため、再確認してからお試しください。",
+    "ko": "작업을 적용하기 전에 이 항목의 상태가 변경되었습니다. 최신 상태로 새로 고쳤으니 다시 확인한 후 시도하세요.",
+    "es": "Este elemento cambió antes de aplicar tu acción. Se actualizó al estado más reciente; revísalo e inténtalo de nuevo.",
+    "fr": "Cet élément a changé avant l'application de votre action. L'état le plus récent a été actualisé ; veuillez vérifier et réessayer.",
+    "de": "Dieser Eintrag hat sich geändert, bevor Ihre Aktion angewendet wurde. Der neueste Stand wurde geladen – bitte erneut prüfen und versuchen."
   }
 };

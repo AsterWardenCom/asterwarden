@@ -300,9 +300,18 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Flush after returning the local save to the UI. Retry while the vault is open.
-            LaunchedEffect(snapshot.status, snapshot.account?.email, snapshot.syncStatus.pendingCount) {
-                while (snapshot.status == "unlocked" && snapshot.syncStatus.pendingCount > 0) {
+            // Flush after returning the local save to the UI. Pause while unconfirmed creates await review (B07).
+            LaunchedEffect(
+                snapshot.status,
+                snapshot.account?.email,
+                snapshot.syncStatus.pendingCount,
+                snapshot.unconfirmedPendingOps.isNotEmpty(),
+            ) {
+                while (
+                    snapshot.status == "unlocked" &&
+                    snapshot.syncStatus.pendingCount > 0 &&
+                    snapshot.unconfirmedPendingOps.isEmpty()
+                ) {
                     if (!syncing) {
                         val before = snapshot
                         runCatching { NativeBridge.flushPending() }.onSuccess { latest ->
@@ -1029,28 +1038,66 @@ class MainActivity : FragmentActivity() {
                                                                         .onFailure { toast(i18n.localizeError(it.message)) }
                                                                 }
                                                             },
-                                                            onResolveUnconfirmedOp = { seq, discard ->
+                                                            onInspectUnconfirmedCreate = { seq ->
+                                                                withContext(Dispatchers.IO) {
+                                                                    NativeBridge.inspectUnconfirmedCreate(seq)
+                                                                }
+                                                            },
+                                                            onResolveUnconfirmedOp = { seq, discard, matchedRemoteId, matchedRemoteRevision, expectedAttempts ->
                                                                 scope.launch {
                                                                     syncing = true
-                                                                    runCatching { NativeBridge.resolveUnconfirmedOp(seq, discard) }
+                                                                    runCatching {
+                                                                        NativeBridge.resolveUnconfirmedOp(
+                                                                            seq = seq,
+                                                                            discard = discard,
+                                                                            matchedRemoteId = matchedRemoteId,
+                                                                            matchedRemoteRevision = matchedRemoteRevision,
+                                                                            expectedAttempts = expectedAttempts,
+                                                                        )
+                                                                    }
                                                                         .onSuccess { snap ->
                                                                             snapshot = snap
-                                                                            if (discard) {
-                                                                                toast(i18n.l("已丢弃待确认操作", "Discarded pending operation"))
-                                                                            } else {
-                                                                                runCatching { NativeBridge.sync() }
-                                                                                    .onSuccess { synced ->
-                                                                                        snapshot = synced
-                                                                                        toast(i18n.l("已重试并同步", "Retried and synced"))
+                                                                            when {
+                                                                                discard && !matchedRemoteId.isNullOrBlank() -> {
+                                                                                    if (snap.syncStatus.pendingCount == 0) {
+                                                                                        toast(i18n.l("已关联服务器项目并同步本地修改", "Linked to server item and synced local edits"))
+                                                                                    } else {
+                                                                                        toast(i18n.l("已关联服务器项目，本地修改等待同步", "Linked to server item. Local edits pending sync."))
                                                                                     }
-                                                                                    .onFailure { err ->
-                                                                                        val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
-                                                                                        if (latest != null) snapshot = latest
-                                                                                        toast(i18n.localizeError(err.message))
+                                                                                }
+                                                                                discard -> {
+                                                                                    toast(i18n.l("已永久丢弃待确认操作", "Permanently discarded pending operation"))
+                                                                                }
+                                                                                else -> {
+                                                                                    if (snap.unconfirmedPendingOps.any { it.seq == seq }) {
+                                                                                        toast(i18n.l("重试结果仍未确认，请再次检查服务器", "Retry result still unconfirmed. Please check the server again."))
+                                                                                    } else if (snap.unconfirmedPendingOps.isEmpty()) {
+                                                                                        runCatching { NativeBridge.sync() }
+                                                                                            .onSuccess { synced ->
+                                                                                                snapshot = synced
+                                                                                                toast(i18n.l("已重试并同步", "Retried and synced"))
+                                                                                            }
+                                                                                            .onFailure { err ->
+                                                                                                val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                                                                                                if (latest != null) snapshot = latest
+                                                                                                toast(i18n.localizeError(err.message))
+                                                                                            }
+                                                                                    } else {
+                                                                                        toast(i18n.l("已重新上传，仍有其他项目等待核对", "Retried upload. Other items still need review."))
                                                                                     }
+                                                                                }
                                                                             }
                                                                         }
-                                                                        .onFailure { toast(i18n.localizeError(it.message)) }
+                                                                        .onFailure { err ->
+                                                                            val isStale = err.message?.contains("Stale decision", ignoreCase = true) == true
+                                                                            if (isStale) {
+                                                                                val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                                                                                if (latest != null) snapshot = latest
+                                                                                toast(i18n.l("该待确认操作状态已变化，已自动刷新最新状态", "This operation has already changed. Status refreshed."))
+                                                                            } else {
+                                                                                toast(i18n.localizeError(err.message))
+                                                                            }
+                                                                        }
                                                                     syncing = false
                                                                 }
                                                             },

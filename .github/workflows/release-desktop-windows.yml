@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.1)'
+        description: 'Release tag version (e.g. v1.3.2)'
         required: true
-        default: 'v1.3.1'
+        default: 'v1.3.2'
       publish_release:
         description: 'Attach Windows installers & CLI to GitHub Release'
         type: boolean
@@ -33,6 +33,8 @@ jobs:
   build-windows:
     name: Build Windows Desktop & CLI
     runs-on: windows-latest
+    outputs:
+      manifest_synced: ${{ steps.sync-manifest.outputs.manifest_synced }}
     steps:
       - uses: actions/checkout@v4
 
@@ -82,12 +84,18 @@ jobs:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
+          git fetch --force origin refs/heads/main:refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e "const cp=require('child_process'),fs=require('fs'); fs.writeFileSync('base-latest.json', cp.execFileSync('git',['show','origin/main:apps/website/public/updates/latest.json']));"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force -ErrorAction SilentlyContinue release-artifacts/latest.json
           node scripts/generate-update-manifest.mjs `
             --version "$env:TAG" `
             --artifacts-dir release-artifacts `
             --base-url "$env:REPO_URL/releases/download/$env:TAG" `
             --release-url "$env:REPO_URL/releases/tag/$env:TAG" `
-            --merge apps/website/public/updates/latest.json `
+            --merge base-latest.json `
+            --only-if-same-version `
             --out-manifest release-artifacts/latest.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -122,28 +130,101 @@ jobs:
           files: release-artifacts/*
 
       - name: Sync latest.json to website (stable releases only)
+        id: sync-manifest
         if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
         shell: pwsh
         env:
           TAG: ${{ inputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          Copy-Item release-artifacts/latest.json apps/website/public/updates/latest.json -Force
-          Copy-Item release-artifacts/latest.json site/updates/latest.json -Force
+          if (-not (Test-Path release-artifacts/latest.json)) {
+            Write-Host "Release assets were attached for $env:TAG, while production main latest.json was left untouched (version mismatch)."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "manifest_synced=false"
+            exit 0
+          }
           git config user.name "AsterWardenCom"
           git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
-          git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json
-          if ($LASTEXITCODE -ne 0) {
-            git add apps/website/public/updates/latest.json site/updates/latest.json
-            git commit -m "chore(release): update latest.json (win-x64) for $env:TAG"
-            git pull --rebase origin main
-            git push origin HEAD:main
+          $worktreeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("aw-main-" + [System.Guid]::NewGuid().ToString("N"))
+          $pushed = $false
+          $synced = $false
+          try {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              git fetch --force origin refs/heads/main:refs/remotes/origin/main
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              node -e "const cp=require('child_process'),fs=require('fs'); fs.writeFileSync('base-latest.json', cp.execFileSync('git',['show','origin/main:apps/website/public/updates/latest.json']));"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              Remove-Item -Force -ErrorAction SilentlyContinue release-artifacts/latest.json
+              node scripts/generate-update-manifest.mjs `
+                --version "$env:TAG" `
+                --artifacts-dir release-artifacts `
+                --base-url "$env:REPO_URL/releases/download/$env:TAG" `
+                --release-url "$env:REPO_URL/releases/tag/$env:TAG" `
+                --merge base-latest.json `
+                --only-if-same-version `
+                --out-manifest release-artifacts/latest.json
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+              if (-not (Test-Path release-artifacts/latest.json)) {
+                Write-Host "Release assets were attached for $env:TAG, while production main latest.json was left untouched (version mismatch)."
+                $pushed = $true
+                $synced = $false
+                break
+              }
+
+              if (Test-Path $worktreeDir) {
+                git worktree remove --force $worktreeDir 2>$null
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $worktreeDir
+              }
+              git worktree add --detach $worktreeDir origin/main
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Copy-Item release-artifacts/latest.json (Join-Path $worktreeDir "apps/website/public/updates/latest.json") -Force
+              Copy-Item release-artifacts/latest.json (Join-Path $worktreeDir "site/updates/latest.json") -Force
+
+              Push-Location $worktreeDir
+              try {
+                git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json
+                if ($LASTEXITCODE -ne 0) {
+                  git add apps/website/public/updates/latest.json site/updates/latest.json
+                  if ($LASTEXITCODE -ne 0) { throw "git add failed" }
+                  git commit -m "chore(release): update latest.json (win-x64) for $env:TAG"
+                  if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
+                  git push origin HEAD:main
+                  if ($LASTEXITCODE -eq 0) {
+                    $pushed = $true
+                    $synced = $true
+                    break
+                  }
+                } else {
+                  Write-Host "latest.json already up to date on main."
+                  $pushed = $true
+                  $synced = $true
+                  break
+                }
+              } finally {
+                Pop-Location
+              }
+              Write-Host "Push attempt $attempt conflicted; re-merging against latest origin/main..."
+              Start-Sleep -Seconds 3
+            }
+          } finally {
+            if (Test-Path $worktreeDir) {
+              git worktree remove --force $worktreeDir 2>$null
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $worktreeDir
+            }
           }
+          if (-not $pushed) {
+            Write-Error "Failed to push merged latest.json to main after 3 attempts."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ("manifest_synced=" + $(if ($synced) { "true" } else { "false" }))
+          exit 0
 
   deploy-pages:
     name: Redeploy GitHub Pages (latest.json)
     needs: [build-windows]
-    if: always() && needs.build-windows.result == 'success' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+    if: always() && needs.build-windows.result == 'success' && needs.build-windows.outputs.manifest_synced == 'true' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
     uses: ./.github/workflows/pages.yml
     with:
       custom_domain: 'www.asterwarden.com'

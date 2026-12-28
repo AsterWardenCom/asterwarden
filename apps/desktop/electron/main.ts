@@ -1098,6 +1098,55 @@ app.whenReady().then(async () => {
     return res;
   });
 
+  ipcMain.handle('vault:inspect-unconfirmed-create', async (_ev, seq: number) => {
+    if (_ev.sender !== mainWindow?.webContents || _ev.senderFrame !== _ev.sender.mainFrame) {
+      throw new Error('Unsupported engine caller');
+    }
+    return callEngine('inspect_unconfirmed_create', { seq });
+  });
+
+  ipcMain.handle(
+    'vault:resolve-unconfirmed-op',
+    async (
+      _ev,
+      seq: number,
+      discard: boolean,
+      options?: {
+        matchedRemoteId?: string;
+        matchedRemoteRevision?: string;
+        expectedAttempts?: number;
+      },
+    ) => {
+      if (_ev.sender !== mainWindow?.webContents || _ev.senderFrame !== _ev.sender.mainFrame) {
+        throw new Error('Unsupported engine caller');
+      }
+      const params: Record<string, unknown> = { seq, discard };
+      if (options?.matchedRemoteId !== undefined) {
+        params.matchedRemoteId = options.matchedRemoteId;
+      }
+      if (options?.matchedRemoteRevision !== undefined) {
+        params.matchedRemoteRevision = options.matchedRemoteRevision;
+      }
+      if (options?.expectedAttempts !== undefined) {
+        params.expectedAttempts = options.expectedAttempts;
+      }
+      const res = await callEngine<Record<string, unknown>>('resolve_unconfirmed_op', params);
+      if (res && typeof res === 'object') {
+        const maybeSnap =
+          'snapshot' in res && res.snapshot && typeof res.snapshot === 'object'
+            ? res.snapshot
+            : 'status' in res && 'items' in res
+              ? res
+              : null;
+        if (maybeSnap) {
+          broadcastEvent({ event: 'vault_updated', data: maybeSnap });
+          return maybeSnap;
+        }
+      }
+      return res;
+    },
+  );
+
   ipcMain.handle('system:get-theme', () => nativeTheme.shouldUseDarkColors);
 
   ipcMain.handle('system:set-theme', (_ev, mode: 'system' | 'dark' | 'light') => {

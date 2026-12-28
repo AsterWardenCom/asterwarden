@@ -104,6 +104,9 @@ pub fn open_db() -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS idx_pending_ops_account
              ON pending_ops(account_id, seq);
 
+         CREATE INDEX IF NOT EXISTS idx_pending_ops_account_target_type_seq
+             ON pending_ops(account_id, target_id, op_type, seq);
+
          CREATE TABLE IF NOT EXISTS account_cipher_deltas (
              account_id TEXT NOT NULL,
              cipher_id TEXT NOT NULL,
@@ -510,13 +513,18 @@ pub fn count_pending_ops(account_id: &str) -> usize {
     .unwrap_or(0) as usize
 }
 
-pub fn mark_pending_op_error(seq: i64, err: &str) {
-    if let Ok(conn) = open_db() {
-        let _ = conn.execute(
+pub fn mark_pending_op_error(seq: i64, err: &str) -> std::io::Result<()> {
+    let conn = open_db().map_err(std::io::Error::other)?;
+    let changed = conn
+        .execute(
             "UPDATE pending_ops SET last_error = ?2 WHERE seq = ?1",
             params![seq, err],
-        );
+        )
+        .map_err(std::io::Error::other)?;
+    if changed != 1 {
+        return Err(std::io::Error::other("Pending operation not found"));
     }
+    Ok(())
 }
 
 // --- App Settings KV ---
@@ -595,6 +603,15 @@ pub fn clear_unconfirmed_writes(account_id: &str) -> std::io::Result<()> {
     let remaining: Vec<UnconfirmedWriteMarker> = load_all_unconfirmed_writes()
         .into_iter()
         .filter(|m| m.account_id != account_id)
+        .collect();
+    let json = serde_json::to_string(&remaining).map_err(std::io::Error::other)?;
+    set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)
+}
+
+pub fn remove_unconfirmed_write(marker_id: &str) -> std::io::Result<()> {
+    let remaining: Vec<UnconfirmedWriteMarker> = load_all_unconfirmed_writes()
+        .into_iter()
+        .filter(|m| m.id != marker_id)
         .collect();
     let json = serde_json::to_string(&remaining).map_err(std::io::Error::other)?;
     set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)

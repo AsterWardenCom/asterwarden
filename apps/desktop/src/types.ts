@@ -169,7 +169,7 @@ export interface AccountSummary {
 }
 
 export interface SyncStatus {
-  state: 'synced' | 'syncing' | 'pending' | 'offline' | 'error';
+  state: 'synced' | 'syncing' | 'pending' | 'needs_attention' | 'offline' | 'error';
   pendingCount: number;
   realtimeConnected: boolean;
   lastSync?: number | null;
@@ -198,9 +198,37 @@ export interface UnconfirmedPendingOp {
   seq: number;
   opType: string;
   targetId?: string | null;
+  itemName?: string | null;
+  dependentEditCount: number;
   createdAt: number;
   attempts: number;
   lastError: string;
+}
+
+export interface RemoteCreateCandidate {
+  id: string;
+  name: string;
+  subtitle: string;
+  revisionDate?: string | null;
+  creationDate?: string | null;
+  exactMatch: boolean;
+}
+
+export interface UnconfirmedCreateCheckResult {
+  seq: number;
+  attempts: number;
+  opType: string;
+  targetId: string;
+  localName: string;
+  dependentEditCount: number;
+  status: 'not_found' | 'matched' | 'ambiguous';
+  candidates: RemoteCreateCandidate[];
+}
+
+export interface ResolveUnconfirmedOpOptions {
+  matchedRemoteId?: string;
+  matchedRemoteRevision?: string;
+  expectedAttempts?: number;
 }
 
 export interface VaultSnapshot {
@@ -371,6 +399,12 @@ declare global {
   interface Window {
     asterwarden: {
       invoke: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
+      inspectUnconfirmedCreate: (seq: number) => Promise<UnconfirmedCreateCheckResult>;
+      resolveUnconfirmedOp: (
+        seq: number,
+        discard: boolean,
+        options?: ResolveUnconfirmedOpOptions,
+      ) => Promise<VaultSnapshot>;
       onEngineEvent: (listener: (payload: { event: string; data: unknown }) => void) => () => void;
       onSystemThemeChange: (listener: (isDark: boolean) => void) => () => void;
       onLanguageChange: (

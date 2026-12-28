@@ -48,6 +48,34 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.asterwarden.android.core.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatUnconfirmedTimestamp(ts: Long): String? {
+    if (ts <= 0L) return null
+    return runCatching {
+        val ms = if (ts > 1_000_000_000_000L) ts else ts * 1000L
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
+    }.getOrNull()
+}
+
+private fun formatIsoTimestampShort(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val noFrac = trimmed.substringBefore('.').removeSuffix("Z")
+    return if (noFrac.length >= 16) noFrac.take(16).replace('T', ' ') else noFrac.replace('T', ' ')
+}
+
+private fun resolveUnconfirmedDisplayName(op: UnconfirmedPendingOp, snapshot: VaultSnapshot): String {
+    op.itemName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    op.targetId?.let { tid ->
+        snapshot.items.firstOrNull { it.id == tid }?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        snapshot.folders.firstOrNull { it.id == tid }?.name?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (tid.isNotBlank()) return tid
+    }
+    return "#${op.seq}"
+}
 
 sealed class VaultBucket {
     data object Favorites : VaultBucket()
@@ -71,7 +99,16 @@ fun VaultListScreen(
     syncing: Boolean,
     onSync: () -> Unit,
     onClearUnconfirmedWrites: () -> Unit = {},
-    onResolveUnconfirmedOp: (Long, Boolean) -> Unit = { _, _ -> },
+    onInspectUnconfirmedCreate: suspend (Long) -> Result<UnconfirmedCreateCheckResult> = {
+        Result.failure(UnsupportedOperationException("Not configured"))
+    },
+    onResolveUnconfirmedOp: (
+        seq: Long,
+        discard: Boolean,
+        matchedRemoteId: String?,
+        matchedRemoteRevision: String?,
+        expectedAttempts: Long?,
+    ) -> Unit = { _, _, _, _, _ -> },
     onLock: () -> Unit,
     onOpenBucket: (VaultBucket) -> Unit,
     onSelectItem: (VaultItem) -> Unit,
@@ -81,6 +118,34 @@ fun VaultListScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var inspectTargetOp by remember { mutableStateOf<UnconfirmedPendingOp?>(null) }
+    var inspectingServer by remember { mutableStateOf(false) }
+    var inspectResult by remember { mutableStateOf<UnconfirmedCreateCheckResult?>(null) }
+    var inspectError by remember { mutableStateOf<String?>(null) }
+    var pendingRetryDialog by remember { mutableStateOf<Pair<UnconfirmedPendingOp, Long>?>(null) }
+    var pendingDiscardOp by remember { mutableStateOf<UnconfirmedPendingOp?>(null) }
+
+    fun runInspectServer(op: UnconfirmedPendingOp) {
+        inspectTargetOp = op
+        inspectingServer = true
+        inspectResult = null
+        inspectError = null
+        coroutineScope.launch {
+            val res = onInspectUnconfirmedCreate(op.seq)
+            if (inspectTargetOp?.seq == op.seq) {
+                res.onSuccess { check ->
+                    inspectResult = check
+                    inspectError = null
+                }.onFailure { err ->
+                    inspectResult = null
+                    inspectError = i18n.localizeError(err.message)
+                }
+                inspectingServer = false
+            }
+        }
+    }
 
     var isSearchMode by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -381,15 +446,71 @@ fun VaultListScreen(
             }
 
             val pending = snapshot.syncStatus.pendingCount
-            val syncError = snapshot.syncStatus.state in listOf("error", "offline")
-            if (!isSearchMode && (pending > 0 || syncError)) {
-                TextButton(onClick = onSync, enabled = !syncing, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (syncError) i18n.l("同步失败，点击重试", "Sync failed. Tap to retry")
-                        else i18n.l("本地已保存，待同步 $pending 项", "Saved locally · $pending pending"),
-                        color = if (syncError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
+            val needsAttention = snapshot.syncStatus.state == "needs_attention" || snapshot.unconfirmedPendingOps.isNotEmpty()
+            val isOffline = !needsAttention && snapshot.syncStatus.state == "offline"
+            val isError = !needsAttention && snapshot.syncStatus.state == "error"
+            if (!isSearchMode && (needsAttention || pending > 0 || isOffline || isError)) {
+                val pillBg = when {
+                    needsAttention -> AsterAmber.copy(alpha = 0.14f)
+                    isError -> AsterRose.copy(alpha = 0.12f)
+                    isOffline -> AsterAmber.copy(alpha = 0.12f)
+                    else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                 }
+                val pillBorder = when {
+                    needsAttention -> AsterAmber.copy(alpha = 0.45f)
+                    isError -> AsterRose.copy(alpha = 0.4f)
+                    isOffline -> AsterAmber.copy(alpha = 0.4f)
+                    else -> AsterBlue.copy(alpha = 0.28f)
+                }
+                val pillTint = when {
+                    needsAttention -> AsterAmber
+                    isError -> AsterRose
+                    isOffline -> AsterAmber
+                    else -> AsterBlue
+                }
+                val pillIcon = when {
+                    needsAttention -> Icons.Default.Warning
+                    isError -> Icons.Default.SyncProblem
+                    isOffline -> Icons.Default.CloudOff
+                    else -> Icons.Default.CloudUpload
+                }
+                val pillText = when {
+                    needsAttention -> "${i18n.l("等待核对", "Needs Review")} · ${i18n.l("队列已暂停，请在下方核对服务器", "Queue paused · Review pending creates below")}"
+                    isError && pending > 0 -> i18n.l("同步失败 · {n} 项本地更改待同步，点击重试", "Sync failed · {n} local changes pending, tap to retry").replace("{n}", pending.toString())
+                    isError -> i18n.l("同步失败，点击重试", "Sync failed. Tap to retry")
+                    isOffline && pending > 0 -> i18n.l("离线 · {n} 项本地更改待同步（点击重试）", "Offline · {n} local changes waiting to sync (tap to retry)").replace("{n}", pending.toString())
+                    isOffline -> i18n.l("离线模式 · 点击重试同步", "Offline · Tap to retry sync")
+                    else -> i18n.l("本地已保存 · {n} 项更改待同步", "Saved locally · {n} changes waiting to sync").replace("{n}", pending.toString())
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = pillBg,
+                    border = BorderStroke(1.dp, pillBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .let { mod ->
+                            if (!needsAttention && !syncing) mod.clickable { onSync() } else mod
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(pillIcon, contentDescription = null, tint = pillTint, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = pillText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
             }
 
             LazyColumn(
@@ -510,61 +631,99 @@ fun VaultListScreen(
                                             "create_folder" -> i18n.l("新建文件夹", "Create Folder")
                                             else -> op.opType.ifBlank { i18n.l("新建操作", "Create Operation") }
                                         }
-                                        val itemName = op.targetId?.let { tid ->
-                                            snapshot.items.firstOrNull { it.id == tid }?.name
-                                                ?: snapshot.folders.firstOrNull { it.id == tid }?.name
-                                        }
+                                        val displayName = resolveUnconfirmedDisplayName(op, snapshot)
+                                        val createdStr = formatUnconfirmedTimestamp(op.createdAt)
                                         HorizontalDivider(color = AsterAmber.copy(alpha = 0.25f))
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = if (!itemName.isNullOrBlank()) "$opLabel · $itemName" else "$opLabel #${op.seq}",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "$opLabel · $displayName",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    if (createdStr != null) {
+                                                        Text(
+                                                            text = i18n.l("创建于 {t}", "Created {t}").replace("{t}", createdStr),
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    if (op.dependentEditCount > 0) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = AsterAmber.copy(alpha = 0.22f),
+                                                        ) {
+                                                            Text(
+                                                                text = i18n.l("含 {n} 项后续本地修改", "Includes {n} subsequent local edits")
+                                                                    .replace("{n}", op.dependentEditCount.toString()),
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { runInspectServer(op) },
+                                                    enabled = !syncing,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.65f)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(32.dp),
+                                                ) {
+                                                    Icon(Icons.Default.Search, null, tint = AsterAmber, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        i18n.l("检查服务器", "Check Server"),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { pendingRetryDialog = op to op.attempts },
+                                                    enabled = !syncing,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(32.dp),
+                                                ) {
+                                                    Text(
+                                                        i18n.l("重新上传", "Retry Upload"),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.End,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 TextButton(
-                                                    onClick = onSync,
+                                                    onClick = { pendingDiscardOp = op },
                                                     enabled = !syncing,
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(30.dp),
+                                                    modifier = Modifier.height(28.dp),
                                                 ) {
                                                     Text(
-                                                        i18n.l("检查服务器", "Check Server"),
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = AsterAmber,
-                                                    )
-                                                }
-                                                TextButton(
-                                                    onClick = { onResolveUnconfirmedOp(op.seq, false) },
-                                                    enabled = !syncing,
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(30.dp),
-                                                ) {
-                                                    Text(
-                                                        i18n.l("重试", "Retry"),
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                }
-                                                TextButton(
-                                                    onClick = { onResolveUnconfirmedOp(op.seq, true) },
-                                                    enabled = !syncing,
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(30.dp),
-                                                ) {
-                                                    Text(
-                                                        i18n.l("丢弃", "Discard"),
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
+                                                        i18n.l("永久丢弃", "Permanently Discard"),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = MaterialTheme.colorScheme.error,
                                                     )
                                                 }
@@ -1031,6 +1190,441 @@ fun VaultListScreen(
                 }
             }
         }
+    }
+
+    inspectTargetOp?.let { targetOp ->
+        val localTitle = inspectResult?.localName?.takeIf { it.isNotBlank() }
+            ?: resolveUnconfirmedDisplayName(targetOp, snapshot)
+        AlertDialog(
+            onDismissRequest = {
+                if (!inspectingServer) {
+                    inspectTargetOp = null
+                    inspectResult = null
+                    inspectError = null
+                }
+            },
+            title = {
+                Text(
+                    i18n.l("检查服务器", "Check Server"),
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = i18n.l("本地项目：{name}", "Local item: {name}").replace("{name}", localTitle),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    when {
+                        inspectingServer -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text(
+                                    i18n.l(
+                                        "正在只读查询服务器，不会修改本地数据或同步队列...",
+                                        "Checking server (read-only). Local items and sync queue will not be modified...",
+                                    ),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        inspectError != null -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AsterRose.copy(alpha = 0.1f),
+                                border = BorderStroke(1.dp, AsterRose.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        inspectError!!,
+                                        fontSize = 12.sp,
+                                        color = AsterRose,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        i18n.l(
+                                            "本地项目与同步队列未被修改。",
+                                            "Your local item and sync queue were not modified.",
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        inspectResult != null -> {
+                            val result = inspectResult!!
+                            if (result.dependentEditCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AsterAmber.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = i18n.l(
+                                            "此项目有 {n} 项后续本地修改。关联服务器项目后将自动保留并上传。",
+                                            "This item has {n} subsequent local edits. Linking keeps and syncs them.",
+                                        ).replace("{n}", result.dependentEditCount.toString()),
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+
+                            if (result.candidates.isNotEmpty()) {
+                                Text(
+                                    text = if (result.status == "matched") {
+                                        i18n.l(
+                                            "在服务器找到匹配项目。请确认后点击「关联并保留本地修改」。",
+                                            "Found a matching item on the server. Confirm and choose \"Link & Keep Local Edits\".",
+                                        )
+                                    } else {
+                                        i18n.l(
+                                            "在服务器找到多个可能匹配的项目，请核对名称、副标题和时间后再选择要关联的项目。",
+                                            "Multiple possible matches found on the server. Verify name, subtitle, and timestamps before linking.",
+                                        )
+                                    },
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+
+                                result.candidates.forEach { candidate ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (candidate.exactMatch) AsterEmerald.copy(alpha = 0.55f)
+                                            else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = candidate.name.ifBlank { i18n.l("未命名项目", "Untitled") },
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (candidate.exactMatch) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(5.dp),
+                                                        color = AsterEmerald.copy(alpha = 0.18f),
+                                                    ) {
+                                                        Text(
+                                                            i18n.l("精确匹配", "Exact Match"),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = AsterEmerald,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (candidate.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = candidate.subtitle,
+                                                    fontSize = 11.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            val revShort = formatIsoTimestampShort(candidate.revisionDate)
+                                            val creShort = formatIsoTimestampShort(candidate.creationDate)
+                                            val tsText = buildString {
+                                                if (revShort != null) {
+                                                    append(i18n.l("更新：{t}", "Updated: {t}").replace("{t}", revShort))
+                                                } else if (creShort != null) {
+                                                    append(i18n.l("创建：{t}", "Created: {t}").replace("{t}", creShort))
+                                                }
+                                                if (candidate.id.isNotBlank()) {
+                                                    if (isNotEmpty()) append(" · ")
+                                                    append("ID: ${candidate.id.take(8)}")
+                                                }
+                                            }
+                                            if (tsText.isNotEmpty()) {
+                                                Text(
+                                                    text = tsText,
+                                                    fontSize = 10.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val seq = targetOp.seq
+                                                    val attempts = result.attempts
+                                                    inspectTargetOp = null
+                                                    inspectResult = null
+                                                    inspectError = null
+                                                    onResolveUnconfirmedOp(
+                                                        seq,
+                                                        true,
+                                                        candidate.id,
+                                                        candidate.revisionDate,
+                                                        attempts,
+                                                    )
+                                                },
+                                                enabled = !syncing,
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(34.dp),
+                                            ) {
+                                                Text(
+                                                    i18n.l("关联并保留本地修改", "Link & Keep Local Edits"),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = i18n.l(
+                                            "未在服务器找到对应项目。您可以重新上传此新建项目以继续同步。",
+                                            "No matching item was found on the server. You can retry uploading this item to resume sync.",
+                                        ),
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when {
+                    inspectingServer -> {}
+                    inspectError != null -> {
+                        Button(
+                            onClick = { runInspectServer(targetOp) },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(i18n.l("重新检查", "Check Again"), fontSize = 12.5.sp)
+                        }
+                    }
+                    inspectResult != null && inspectResult!!.candidates.isEmpty() -> {
+                        Button(
+                            onClick = {
+                                val attempts = inspectResult!!.attempts
+                                inspectTargetOp = null
+                                inspectResult = null
+                                inspectError = null
+                                pendingRetryDialog = targetOp to attempts
+                            },
+                            enabled = !syncing,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(i18n.l("重新上传", "Retry Upload"), fontSize = 12.5.sp)
+                        }
+                    }
+                    inspectResult != null && inspectResult!!.candidates.isNotEmpty() -> {
+                        TextButton(
+                            onClick = {
+                                val attempts = inspectResult!!.attempts
+                                inspectTargetOp = null
+                                inspectResult = null
+                                inspectError = null
+                                pendingRetryDialog = targetOp to attempts
+                            },
+                            enabled = !syncing,
+                        ) {
+                            Text(i18n.l("均不匹配，重新上传", "None Match — Retry Upload"), fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        inspectTargetOp = null
+                        inspectResult = null
+                        inspectError = null
+                    },
+                    enabled = !inspectingServer,
+                ) {
+                    Text(i18n.l("关闭", "Close"), fontSize = 12.5.sp)
+                }
+            },
+        )
+    }
+
+    pendingRetryDialog?.let { (retryOp, expectedAttempts) ->
+        val displayName = resolveUnconfirmedDisplayName(retryOp, snapshot)
+        AlertDialog(
+            onDismissRequest = { pendingRetryDialog = null },
+            title = {
+                Text(
+                    i18n.l("确认重新上传", "Confirm Retry Upload"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = i18n.l(
+                        "如果服务器其实已创建「{name}」，重新上传可能会产生重复项目。若尚未核对，建议先使用「检查服务器」。",
+                        "If \"{name}\" already exists on the server, retrying upload may create a duplicate item. Use \"Check Server\" first if you have not verified yet.",
+                    ).replace("{name}", displayName),
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRetryDialog = null
+                        onResolveUnconfirmedOp(retryOp.seq, false, null, null, expectedAttempts)
+                    },
+                    enabled = !syncing,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(i18n.l("重新上传", "Retry Upload"), fontSize = 12.5.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRetryDialog = null }) {
+                    Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                }
+            },
+        )
+    }
+
+    pendingDiscardOp?.let { discardOp ->
+        val displayName = resolveUnconfirmedDisplayName(discardOp, snapshot)
+        AlertDialog(
+            onDismissRequest = { pendingDiscardOp = null },
+            title = {
+                Text(
+                    i18n.l("永久丢弃本地项目？", "Permanently Discard Local Item?"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AsterRose,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = i18n.l("项目：{name}", "Item: {name}").replace("{name}", displayName),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (discardOp.dependentEditCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AsterRose.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AsterRose.copy(alpha = 0.38f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = i18n.l(
+                                    "警告：此操作还将永久删除该项目上的 {n} 项后续本地修改（不可撤销）。",
+                                    "Warning: This will also permanently delete {n} subsequent local edits on this item (cannot be undone).",
+                                ).replace("{n}", discardOp.dependentEditCount.toString()),
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = AsterRose,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = i18n.l(
+                                "此本地未确认的新建项目将被永久删除且无法恢复。",
+                                "This local unconfirmed item will be permanently deleted and cannot be undone.",
+                            ),
+                            fontSize = 12.sp,
+                            lineHeight = 16.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AsterAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = i18n.l(
+                                "如果该项目已存在于服务器，请勿丢弃！请先使用「检查服务器」→「关联并保留本地修改」。",
+                                "If this item already exists on the server, do NOT discard! Use \"Check Server\" → \"Link & Keep Local Edits\" instead.",
+                            ),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(9.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDiscardOp = null
+                        onResolveUnconfirmedOp(discardOp.seq, true, null, null, discardOp.attempts)
+                    },
+                    enabled = !syncing,
+                    colors = ButtonDefaults.buttonColors(containerColor = AsterRose, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(i18n.l("永久丢弃", "Permanently Discard"), fontSize = 12.5.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscardOp = null }) {
+                    Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                }
+            },
+        )
     }
 }
 

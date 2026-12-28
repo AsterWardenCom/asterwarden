@@ -11,6 +11,7 @@ export const ConfirmDialog: React.FC<{
   description: string;
   confirmLabel: string;
   cancelLabel?: string;
+  tone?: 'danger' | 'warning';
   busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -20,12 +21,14 @@ export const ConfirmDialog: React.FC<{
   description,
   confirmLabel,
   cancelLabel,
+  tone = 'danger',
   busy = false,
   onConfirm,
   onCancel,
 }) => {
   const { L } = useI18n();
   if (!open) return null;
+  const isWarning = tone === 'warning';
 
   return (
     <div
@@ -40,7 +43,13 @@ export const ConfirmDialog: React.FC<{
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 mt-0.5">
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+              isWarning
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                : 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+            }`}
+          >
             <AlertTriangle className="w-4.5 h-4.5" />
           </div>
           <div className="min-w-0">
@@ -64,7 +73,9 @@ export const ConfirmDialog: React.FC<{
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            className={`px-4 py-1.5 rounded-xl text-white text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+              isWarning ? 'bg-amber-600 hover:bg-amber-500' : 'bg-rose-600 hover:bg-rose-500'
+            }`}
           >
             {confirmLabel}
           </button>

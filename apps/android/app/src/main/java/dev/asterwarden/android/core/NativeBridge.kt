@@ -274,12 +274,35 @@ object NativeBridge {
             json.decodeFromJsonElement(snapElem)
         }
 
-    suspend fun resolveUnconfirmedOp(seq: Long, discard: Boolean): VaultSnapshot =
+    suspend fun inspectUnconfirmedCreate(seq: Long): Result<UnconfirmedCreateCheckResult> =
+        try {
+            Result.success(
+                invoke(
+                    "inspect_unconfirmed_create",
+                    buildJsonObject { put("seq", seq) },
+                ) { json.decodeFromJsonElement(it) },
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+
+    suspend fun resolveUnconfirmedOp(
+        seq: Long,
+        discard: Boolean,
+        matchedRemoteId: String? = null,
+        matchedRemoteRevision: String? = null,
+        expectedAttempts: Long? = null,
+    ): VaultSnapshot =
         invoke(
             "resolve_unconfirmed_op",
             buildJsonObject {
                 put("seq", seq)
                 put("discard", discard)
+                if (!matchedRemoteId.isNullOrBlank()) put("matchedRemoteId", matchedRemoteId)
+                if (!matchedRemoteRevision.isNullOrBlank()) put("matchedRemoteRevision", matchedRemoteRevision)
+                if (expectedAttempts != null) put("expectedAttempts", expectedAttempts)
             },
         ) { elem ->
             val snapElem = elem.jsonObject["snapshot"] ?: elem

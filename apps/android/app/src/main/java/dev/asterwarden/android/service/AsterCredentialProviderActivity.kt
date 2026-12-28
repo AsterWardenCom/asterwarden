@@ -598,13 +598,15 @@ class AsterCredentialProviderActivity : FragmentActivity() {
                 }
 
                 val savedSnapshot = NativeBridge.saveItem(toSave)
-                val persisted = savedSnapshot.status == "unlocked" &&
-                    savedSnapshot.items.any { item ->
-                        item.deletedDate.isNullOrBlank() &&
-                            (existing == null || existing.id.isBlank() || existing.id.startsWith("local-") || item.id == existing.id) &&
-                            item.login?.fido2Credentials?.any { it.credentialId == newCred.credentialId } == true
-                    }
-                if (!persisted) {
+                val persistedInSave = snapshotContainsPasskey(savedSnapshot, existing, newCred.credentialId)
+                val reloadedSnapshot = if (persistedInSave) {
+                    runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                } else {
+                    null
+                }
+                val persistedOnReload = reloadedSnapshot != null &&
+                    snapshotContainsPasskey(reloadedSnapshot, existing, newCred.credentialId)
+                if (!persistedInSave || !persistedOnReload) {
                     finishWithError("Failed to verify passkey persistence")
                     return
                 }
@@ -629,6 +631,17 @@ class AsterCredentialProviderActivity : FragmentActivity() {
             }
         }
     }
+
+    private fun snapshotContainsPasskey(
+        snap: VaultSnapshot,
+        existing: VaultItem?,
+        credentialId: String,
+    ): Boolean = snap.status == "unlocked" &&
+        snap.items.any { item ->
+            item.deletedDate.isNullOrBlank() &&
+                (existing == null || existing.id.isBlank() || existing.id.startsWith("local-") || item.id == existing.id) &&
+                item.login?.fido2Credentials?.any { it.credentialId == credentialId } == true
+        }
 
     private fun loginMatchesRpId(login: DecryptedLogin, rpIdLower: String): Boolean {
         if (login.fido2Credentials.any { it.rpId.equals(rpIdLower, ignoreCase = true) }) {

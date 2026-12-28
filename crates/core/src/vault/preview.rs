@@ -211,6 +211,7 @@ impl VaultService {
             svc.generation() == epoch && svc.active_account_id() == Some(expected_account)
         };
         let mut posted = false;
+        let mut persisted_marker_id: Option<String> = None;
         let result = async {
             // A password change or rotation between login and creation must stop the POST.
             let fresh = api.read_snapshot(&server, &token, true).await?;
@@ -273,6 +274,17 @@ impl VaultService {
                     return Err(VaultError::Locked);
                 }
             }
+            // B04: Persist non-secret unconfirmed write intent BEFORE sending the mutating HTTP
+            // request so an abrupt crash mid-flight still leaves a durable warning on restart.
+            let marker_id = uuid::Uuid::new_v4().to_string();
+            crate::db::record_unconfirmed_write(crate::db::UnconfirmedWriteMarker {
+                id: marker_id.clone(),
+                account_id: expected_account.to_owned(),
+                op_kind: op_kind.to_owned(),
+                target_id: target_id.clone(),
+                created_at: Utc::now().timestamp(),
+            })?;
+            persisted_marker_id = Some(marker_id);
             posted = true;
             let response = api.send_project_change(&server, &token, &plan).await?;
             let id = plan.response_id(response.as_deref(), &fresh)?;
@@ -296,14 +308,10 @@ impl VaultService {
         .await;
         let mut svc = vault.lock().await;
         svc.sync_in_flight = false;
-        let record_marker = || {
-            let _ = crate::db::record_unconfirmed_write(crate::db::UnconfirmedWriteMarker {
-                id: uuid::Uuid::new_v4().to_string(),
-                account_id: expected_account.to_owned(),
-                op_kind: op_kind.to_owned(),
-                target_id: target_id.clone(),
-                created_at: Utc::now().timestamp(),
-            });
+        let clear_marker = || {
+            if let Some(mid) = persisted_marker_id.as_deref() {
+                let _ = crate::db::remove_unconfirmed_write(mid);
+            }
         };
         if !current(&svc) {
             if let Ok((_, _, mut view)) = result {
@@ -314,8 +322,8 @@ impl VaultService {
                     item.zeroize_secrets();
                 }
             }
-            if posted {
-                record_marker();
+            if !posted {
+                clear_marker();
             }
             return Err(VaultError::Locked);
         }
@@ -324,18 +332,28 @@ impl VaultService {
             Ok(id)
         });
         match result {
+            Ok(id) => {
+                clear_marker();
+                svc.last_sync_error = None;
+                Ok(id)
+            }
             Err(VaultError::Api(ApiError::Unauthorized)) => {
-                if posted {
-                    record_marker();
+                if !posted {
+                    clear_marker();
                 }
                 svc.expire_session();
                 Err(ApiError::Unauthorized.into())
             }
             Err(_) if posted => {
-                record_marker();
+                svc.last_sync_error = Some(
+                    "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying.".into(),
+                );
                 Err(VaultError::Custom("V2_WRITE_UNCONFIRMED".into()))
             }
-            other => other,
+            other => {
+                clear_marker();
+                other
+            }
         }
     }
 }

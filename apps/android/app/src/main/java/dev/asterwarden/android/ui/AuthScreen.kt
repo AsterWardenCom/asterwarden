@@ -5,7 +5,9 @@ import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -1170,14 +1172,84 @@ fun AuthScreen(
         }
 
         if (showLogoutConfirm) {
+            val pendingSyncCount = maxOf(snapshot.syncStatus.pendingCount, snapshot.unconfirmedPendingOps.size)
+            val hasUnsynced = pendingSyncCount > 0
+            var acknowledgeUnsyncedLoss by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { showLogoutConfirm = false },
-                title = { Text(i18n.l("退出当前账号", "Sign Out"), fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                text = {
+                title = {
                     Text(
-                        i18n.l("退出后将清除本机加密缓存与生物识别绑定，下次需重新登录验证。", "Local encrypted cache and biometric binding will be cleared. You will need to sign in again."),
-                        fontSize = 12.5.sp,
+                        if (hasUnsynced) {
+                            i18n.l("存在未同步更改，仍要退出？", "Unsynced Changes Will Be Lost")
+                        } else {
+                            i18n.l("退出当前账号", "Sign Out")
+                        },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (hasUnsynced) AsterRose else MaterialTheme.colorScheme.onSurface,
                     )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (hasUnsynced) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AsterRose.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, AsterRose.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = AsterRose,
+                                        modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                    )
+                                    Text(
+                                        i18n.l(
+                                            "当前有 {n} 项本地更改（可能包含离线保存的通行密钥或编辑）尚未同步到服务器。建议先解锁并同步，若直接退出这些更改将被永久删除。",
+                                            "You have {n} unsynced local changes (including any offline-saved passkeys or edits) not yet uploaded. Unlock and sync first, or signing out will permanently erase them.",
+                                        ).replace("{n}", pendingSyncCount.toString()),
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { acknowledgeUnsyncedLoss = !acknowledgeUnsyncedLoss }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Checkbox(
+                                    checked = acknowledgeUnsyncedLoss,
+                                    onCheckedChange = { acknowledgeUnsyncedLoss = it },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    i18n.l(
+                                        "我已知晓退出将永久丢失 {n} 项未同步本地更改",
+                                        "I understand {n} unsynced local changes will be permanently lost",
+                                    ).replace("{n}", pendingSyncCount.toString()),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        } else {
+                            Text(
+                                i18n.l("退出后将清除本机加密缓存与生物识别绑定，下次需重新登录验证。", "Local encrypted cache and biometric binding will be cleared. You will need to sign in again."),
+                                fontSize = 12.5.sp,
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(
@@ -1188,9 +1260,16 @@ fun AuthScreen(
                                 runCatching { NativeBridge.logout() }.onSuccess(onSnapshotUpdated)
                             }
                         },
+                        enabled = !hasUnsynced || acknowledgeUnsyncedLoss,
                         colors = ButtonDefaults.buttonColors(containerColor = AsterRose, contentColor = Color.White),
                         shape = RoundedCornerShape(10.dp),
-                    ) { Text(i18n.l("确认退出", "Sign Out"), fontSize = 12.5.sp) }
+                    ) {
+                        Text(
+                            if (hasUnsynced) i18n.l("仍要退出并丢弃", "Sign Out & Lose Changes")
+                            else i18n.l("确认退出", "Sign Out"),
+                            fontSize = 12.5.sp,
+                        )
+                    }
                 },
                 dismissButton = {
                     TextButton(onClick = { showLogoutConfirm = false }) {

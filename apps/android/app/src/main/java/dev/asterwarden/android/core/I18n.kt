@@ -283,6 +283,10 @@ class AppI18n(val pref: String) {
 
         val lower = "$str $extracted".lowercase()
         return when {
+            "stale decision" in lower ->
+                l("该待确认操作状态已变化，已自动刷新最新状态", "This operation has already changed. Status refreshed.")
+            "unconfirmed_create" in lower ->
+                l("存在待核对的新建操作，请先检查服务器", "A pending create needs review. Please check the server first.")
             "v2_write_unconfirmed" in lower ->
                 l("写入结果未确认，请先同步并检查项目，避免重复提交", "Write unconfirmed. Sync and check the vault before retrying.")
             "v2_conflict" in lower ->

@@ -2,6 +2,23 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.2] - 2026-12-28
+
+### Added
+- **Read-Only Server Reconciliation for Unconfirmed Creates**: Added `inspect_unconfirmed_create` across Rust Core, Engine, Mobile FFI, Desktop, and Android so users can inspect remote server candidates without flushing or overwriting local queues, then link to a verified remote ID while preserving all subsequent local password and passkey edits.
+- **Automated macOS Apple Silicon Builds via Codemagic**: Added `codemagic.yaml` (`mac_mini_m2`) triggered automatically on `v*` tags to build, upload, checksum-merge, and sync macOS arm64 desktop & CLI releases.
+- **Unified Master App Icons**: Standardized all Desktop (macOS/Linux native 1024×1024 full-bleed PNG, Windows multi-size `.ico`, tray PNGs), Extension, and Website icons directly from the 1024×1024 master square artwork, resolving macOS `electron-builder` packaging icon size requirements.
+
+### Fixed
+- **Protected Subsequent Local Edits & Stale Decision Guard**: Separated "Link & Keep Local Edits" from "Permanently Discard" across Core, Desktop, and Android, added item name + dependent edit count warnings, required explicit discard confirmation on both Desktop and Android, and rejected stale resolution requests inside SQLite transactions if queue state or attempt count changed.
+- **Server-Confirmed Revision Propagation on V1 Updates**: Captured server-returned `revisionDate` on V1 `update_cipher` and `create_*` responses, atomically propagated it to subsequent queued updates and local deltas, and stopped writing local wall-clock timestamps into `revisionDate` so consecutive/interleaved edits always send the true server revision baseline.
+- **Crash-Safe Create Intent Persistence**: Marked V1 create operations as `UNCONFIRMED_CREATE` atomically inside `outbox::claim` before network dispatch, propagated SQLite error-marking failures instead of swallowing them, persisted V2 unconfirmed write markers before dispatch, and cleared unconfirmed status on explicit 4xx rejections.
+- **Android Offline Passkey Verification & Unsynced Logout Warning**: Verified persisted encrypted snapshot reload after Android Credential Manager passkey creation while keeping offline creation working, and added unsynced-change warnings before sign-out.
+- **Out-of-Order Update Manifest Protection**: Added strict semver comparison, baseline integrity validation, downgrade refusal, and `--only-if-same-version` guards in `generate-update-manifest.mjs`, `codemagic.yaml`, and standalone desktop release workflows so older single-platform builds can never overwrite or drop production `latest.json` entries.
+
+### Performance
+- **Paused Background Sync Polling During Manual Review**: Skipped 15-second background flush loops in Engine and Android when the queue head is awaiting manual confirmation, surfaced a dedicated `Needs Review` sync status instead of `Offline`, and added a composite SQLite index on `pending_ops(account_id, target_id, op_type, seq)`.
+
 ## [1.3.1] - 2026-12-28
 
 ### Added

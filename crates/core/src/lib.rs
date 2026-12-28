@@ -24,5 +24,9 @@ pub mod vault;
 pub mod wallet;
 pub mod watchtower;
 
+pub use outbox::{
+    RemoteCreateCandidate, ResolvedUnconfirmedOp, UnconfirmedCreateCheckResult,
+    UnconfirmedPendingOp,
+};
 pub use types::*;
 pub use vault::{DevicePollOutcome, VaultError, VaultLoginOutcome, VaultService, VaultStatus};
