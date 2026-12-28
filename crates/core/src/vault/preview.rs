@@ -109,6 +109,37 @@ impl VaultService {
             .unwrap_or_default()
     }
 
+    pub fn split_v2_batch_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<(Vec<String>, Vec<String>), VaultError> {
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let v2_ciphers = rec
+            .encrypted_sync
+            .v2
+            .as_ref()
+            .map(|v| v.ciphers.as_slice())
+            .unwrap_or(&[]);
+        let org_ciphers = rec.encrypted_sync.ciphers.as_slice();
+        let mut seen = std::collections::HashSet::new();
+        let mut personal_ids = Vec::new();
+        let mut org_ids = Vec::new();
+        for raw_id in ids {
+            let id = raw_id.trim();
+            if id.is_empty() || !seen.insert(id.to_owned()) {
+                continue;
+            }
+            if v2_ciphers.iter().any(|c| c.id == id) {
+                personal_ids.push(id.to_owned());
+            } else if org_ciphers.iter().any(|c| c.id == id) {
+                org_ids.push(id.to_owned());
+            } else {
+                return Err(VaultError::Custom("V2_CONFLICT".into()));
+            }
+        }
+        Ok((personal_ids, org_ids))
+    }
+
     pub(super) fn commit_remote_v2(
         &mut self,
         sync: SyncResponse,
@@ -374,6 +405,155 @@ impl VaultService {
             }
             Err(_) if write_sent => {
                 svc.last_sync_error = Some(
+                    "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying.".into(),
+                );
+                Err(VaultError::Custom("V2_WRITE_UNCONFIRMED".into()))
+            }
+            other => {
+                clear_marker();
+                other
+            }
+        }
+    }
+
+    pub(super) async fn change_project_self(
+        &mut self,
+        change: crate::ProjectChange,
+    ) -> Result<String, VaultError> {
+        let expected_account = self
+            .active_account_id()
+            .ok_or(VaultError::LoggedOut)?
+            .to_owned();
+        if !self.can_create_personal() {
+            return Err(VaultError::Locked);
+        }
+        if self.sync_in_flight || crate::outbox::next(&expected_account)?.is_some() {
+            return Err(VaultError::Custom("请等待同步完成后再新建。".into()));
+        }
+        let op_kind = change.op_kind();
+        let target_id = change.target_id();
+        let (
+            plan,
+            session,
+            web_base,
+            expected_user_id,
+            expected_email,
+            expected_key,
+            old_user_key_id,
+            old_sync,
+        ) = {
+            let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+            let session =
+                std::sync::Arc::clone(self.v2_session.as_ref().ok_or(VaultError::Locked)?);
+            let plan = session.plan(change, &rec.encrypted_sync)?;
+            let old_user_key_id = rec
+                .encrypted_sync
+                .v2
+                .as_ref()
+                .ok_or(VaultError::Locked)?
+                .user_key_id
+                .clone();
+            (
+                plan,
+                session,
+                self.web_vault_base(),
+                rec.account.user_id.clone(),
+                rec.account.email.clone(),
+                rec.protected_user_key.clone(),
+                old_user_key_id,
+                rec.encrypted_sync.clone(),
+            )
+        };
+        let (server, token) = match self.valid_access_token().await {
+            Err(VaultError::Api(ApiError::Unauthorized)) => {
+                self.expire_session();
+                return Err(ApiError::Unauthorized.into());
+            }
+            result => result?,
+        };
+        let api = self.api.clone();
+        self.sync_in_flight = true;
+        let mut write_sent = false;
+        let mut write_accepted = false;
+        let mut persisted_marker_id: Option<String> = None;
+        let result = async {
+            let fresh = api.read_snapshot(&server, &token, true).await?;
+            if fresh.profile.id != expected_user_id
+                || fresh.profile.key != expected_key
+                || fresh.profile.email.trim().to_lowercase() != expected_email
+                || fresh.v2.is_none()
+            {
+                return Err(ApiError::Unauthorized.into());
+            }
+            plan.preflight(&old_sync, &fresh)?;
+            session.verify(&fresh)?;
+            let mut fresh_view = session.read(&fresh, &web_base)?;
+            for item in &mut fresh_view.items {
+                item.zeroize_secrets();
+            }
+            for item in &mut fresh_view.trash {
+                item.zeroize_secrets();
+            }
+            let marker_id = uuid::Uuid::new_v4().to_string();
+            crate::db::record_unconfirmed_write(crate::db::UnconfirmedWriteMarker {
+                id: marker_id.clone(),
+                account_id: expected_account.clone(),
+                op_kind: op_kind.to_owned(),
+                target_id: target_id.clone(),
+                created_at: Utc::now().timestamp(),
+            })?;
+            persisted_marker_id = Some(marker_id);
+            write_sent = true;
+            let response = api.send_project_change(&server, &token, &plan).await?;
+            write_accepted = true;
+            let id = plan.response_id(response.as_deref(), &fresh)?;
+            let mut sync = api.read_snapshot(&server, &token, true).await?;
+            plan.confirm(&id, &fresh, &sync)?;
+            {
+                let incoming = sync.v2.as_mut().ok_or(ApiError::Unauthorized)?;
+                if sync.profile.id != expected_user_id
+                    || sync.profile.email.trim().to_lowercase() != expected_email
+                    || sync.profile.key != expected_key
+                {
+                    return Err(ApiError::Unauthorized.into());
+                }
+                incoming.user_key_id = old_user_key_id;
+            }
+            session.verify(&sync)?;
+            let view = session.read(&sync, &web_base)?;
+            Ok((id, sync, view))
+        }
+        .await;
+        self.sync_in_flight = false;
+        let clear_marker = || {
+            if let Some(mid) = persisted_marker_id.as_deref() {
+                let _ = crate::db::remove_unconfirmed_write(mid);
+            }
+        };
+        let result = result.and_then(|(id, sync, view)| {
+            self.commit_remote_v2(sync, view)?;
+            Ok(id)
+        });
+        match result {
+            Ok(id) => {
+                clear_marker();
+                self.last_sync_error = None;
+                Ok(id)
+            }
+            Err(VaultError::Api(ApiError::Unauthorized)) => {
+                if !write_accepted {
+                    clear_marker();
+                }
+                self.expire_session();
+                Err(ApiError::Unauthorized.into())
+            }
+            Err(e) if write_sent && !write_accepted && is_explicit_v2_write_rejection(&e) => {
+                clear_marker();
+                self.last_sync_error = Some(e.to_string());
+                Err(e)
+            }
+            Err(_) if write_sent => {
+                self.last_sync_error = Some(
                     "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying.".into(),
                 );
                 Err(VaultError::Custom("V2_WRITE_UNCONFIRMED".into()))

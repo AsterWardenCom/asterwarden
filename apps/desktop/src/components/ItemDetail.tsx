@@ -51,7 +51,7 @@ import { TemplateDetailSection, TemplateIcon } from './TemplatePanels';
 
 interface ItemDetailProps {
   readOnly?: boolean;
-  personalV2?: boolean;
+  hasPremium?: boolean;
   item: VaultItem;
   iconBaseUrl: string;
   isTrashed: boolean;
@@ -97,7 +97,7 @@ function evalStrength(
 export const ItemDetail: React.FC<ItemDetailProps> = ({
   item,
   readOnly,
-  personalV2,
+  hasPremium = true,
   iconBaseUrl,
   isTrashed,
   folders,
@@ -130,7 +130,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
     4: L('正则表达式', 'RegEx'),
     5: L('永不匹配', 'Never'),
   };
-  const templateSpec = findTemplateSpec(resolveTemplateId(item), templates);
+  const templateId = resolveTemplateId(item);
+  const templateSpec = findTemplateSpec(templateId, templates);
+  const isCodeSigning = templateId === 'code_signing';
+  const canUploadAttachment = Boolean(hasPremium || item.organizationId);
   const [revealPwd, setRevealPwd] = useState(false);
   const [revealTotp, setRevealTotp] = useState(false);
   const [revealCardNum, setRevealCardNum] = useState(false);
@@ -368,14 +371,29 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     <button type="button" className="aw-option" onClick={() => { setMore(false); guarded(onArchive); }}>
                       {item.archivedDate ? L('取消归档','Unarchive') : L('归档','Archive')}
                     </button>
-                    {!personalV2 && <>
                     <button onClick={() => { setMore(false); guarded(onDuplicate); }} className="aw-option">
                       <Copy className="w-4 h-4"/>{L('创建副本','Duplicate')}
                     </button>
-                    <button onClick={() => { setMore(false); guarded(onUploadAttachment); }} className="aw-option">
+                    <button
+                      type="button"
+                      disabled={!canUploadAttachment}
+                      title={
+                        !canUploadAttachment
+                          ? L(
+                              '非 Bitwarden Premium 用户无法使用此功能',
+                              'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                            )
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (!canUploadAttachment) return;
+                        setMore(false);
+                        guarded(onUploadAttachment);
+                      }}
+                      className={`aw-option ${!canUploadAttachment ? 'opacity-45 cursor-not-allowed' : ''}`}
+                    >
                       <Upload className="w-4 h-4"/>{L('上传附件','Attach file')}
                     </button>
-                    </>}
                     <button onClick={() => { setMore(false); setConfirmDeleteMode('trash'); }} className="aw-option text-rose-500">
                       <Trash2 className="w-4 h-4"/>{L('移入回收站', 'Move to Trash')}
                     </button>
@@ -886,21 +904,64 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         )}
 
         {/* ENCRYPTED ATTACHMENTS (Upload + Download + Delete) */}
-        {!isTrashed && item.attachments.length > 0 && (
+        {!isTrashed && (
           <div className="p-4 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
                 <Paperclip className="w-3.5 h-3.5 text-blue-500" />
                 <span>{L('加密附件', 'Encrypted Attachments')} ({item.attachments.length})</span>
               </div>
-              <button
-                onClick={onUploadAttachment}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/10 hover:bg-blue-600/15 text-blue-600 dark:text-blue-400 text-xs font-medium transition cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {L('上传附件', 'Attach File')}
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  disabled={!canUploadAttachment}
+                  title={
+                    !canUploadAttachment
+                      ? L(
+                          '非 Bitwarden Premium 用户无法使用此功能',
+                          'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                        )
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (!canUploadAttachment) return;
+                    guarded(onUploadAttachment);
+                  }}
+                  className={
+                    canUploadAttachment
+                      ? 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/10 hover:bg-blue-600/15 text-blue-600 dark:text-blue-400 text-xs font-medium transition cursor-pointer'
+                      : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 text-xs font-medium cursor-not-allowed'
+                  }
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {L('上传附件', 'Attach File')}
+                </button>
+              )}
             </div>
+            {!canUploadAttachment && !readOnly && (
+              <div className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {L(
+                    '非 Bitwarden Premium 用户无法使用此功能',
+                    'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                  )}
+                </span>
+              </div>
+            )}
+            {item.attachments.length === 0 && canUploadAttachment && (
+              <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                {isCodeSigning
+                  ? L(
+                      '支持加密上传签名证书文件（.jks / .p12 / .p8 / .pfx / .mobileprovision）',
+                      'Upload encrypted signing files (.jks, .p12, .p8, .pfx, .mobileprovision)',
+                    )
+                  : L(
+                      '支持端到端加密存储证书、密钥等文件',
+                      'End-to-end encrypted file storage for certificates, keys, and documents',
+                    )}
+              </div>
+            )}
             {item.attachments.length > 0 && (
               <div className="space-y-1.5">
                 {item.attachments.map((att) => (
@@ -923,13 +984,15 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                       >
                         <Download className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        onClick={() => onDeleteAttachment(att.id)}
-                        title={L('删除附件', 'Delete Attachment')}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {!readOnly && (
+                        <button
+                          onClick={() => onDeleteAttachment(att.id)}
+                          title={L('删除附件', 'Delete Attachment')}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

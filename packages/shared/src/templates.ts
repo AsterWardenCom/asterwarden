@@ -306,18 +306,6 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     ],
   },
   {
-    id: 'recovery_codes',
-    nameZh: '2FA 恢复码',
-    nameEn: '2FA Recovery Codes',
-    icon: 'shield-check',
-    accent: '#10b981',
-    fields: [
-      { name: 'Service', labelZh: '所属服务', labelEn: 'Service', fieldType: 0, placeholderZh: 'GitHub / Cloudflare / Google', placeholderEn: 'GitHub / Cloudflare / Google' },
-      { name: 'Account', labelZh: '关联账号', labelEn: 'Account', fieldType: 0, placeholderZh: 'you@example.com', placeholderEn: 'you@example.com' },
-      { name: 'Recovery Codes', labelZh: '恢复码列表（每行一个）', labelEn: 'Recovery Codes (one per line)', fieldType: 1, multiline: true, kind: 'recovery', placeholderZh: '每行一条恢复码，已使用项会自动标注', placeholderEn: 'One recovery code per line' },
-    ],
-  },
-  {
     id: 'wifi',
     nameZh: 'Wi-Fi 路由器',
     nameEn: 'Wi-Fi / Router',

@@ -44,6 +44,9 @@ import {
   V2ContentBlob,
   V2Session,
   bindV2Login,
+  decryptV2Attachment,
+  encapsulateUserKeyForAuthRequest,
+  encryptV2Attachment,
   isV2SyncResponse,
   mergeItemIntoV2Content,
 } from '../core/v2-crypto';
@@ -489,6 +492,11 @@ export class VaultEngine {
     const accounts = await this.listStoredAccounts();
     const settings = await this.getSettings();
     const isV2 = Boolean(account?.isV2 || this.v2Session);
+    const hasPremium = Boolean(
+      this.encryptedSync?.profile?.premium ||
+        this.encryptedSync?.profile?.premiumFromOrganization ||
+        account?.isDemo
+    );
 
     let iconBaseUrl = 'https://icons.bitwarden.net';
     if (account && !account.isDemo) {
@@ -512,6 +520,7 @@ export class VaultEngine {
         sends: [],
         settings,
         iconBaseUrl,
+        hasPremium: false,
         isV2: false,
         encryptionVersion: 1,
         serverVersion: null,
@@ -533,6 +542,7 @@ export class VaultEngine {
         sends: [],
         settings,
         iconBaseUrl,
+        hasPremium,
         isV2,
         encryptionVersion: isV2 ? 2 : 1,
         serverVersion: account.serverVersion ?? null,
@@ -555,6 +565,7 @@ export class VaultEngine {
       sends: this.sends,
       settings,
       iconBaseUrl,
+      hasPremium,
       isV2,
       encryptionVersion: isV2 ? 2 : 1,
       serverVersion: account.serverVersion ?? null,
@@ -1675,8 +1686,9 @@ export class VaultEngine {
   private async resolveExistingCipherKey(existingRaw: RawCipher): Promise<SymmetricCryptoKey> {
     if (!this.keyRing) throw new Error('密码库已锁定');
     const baseKey = existingRaw.organizationId
-      ? this.keyRing.orgKeys.get(existingRaw.organizationId) ?? this.keyRing.userKey
+      ? this.keyRing.orgKeys.get(existingRaw.organizationId)
       : this.keyRing.userKey;
+    if (!baseKey) throw new Error('未找到目标组织的加密密钥');
     if (existingRaw.key) {
       const rawBytes = await decryptToBytes(existingRaw.key, baseKey);
       return makeSymmetricKeyFromBytes(rawBytes);
@@ -1690,7 +1702,7 @@ export class VaultEngine {
     fileBase64: string
   ): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
-    if (!this.userKey || !this.keyRing || !this.encryptedSync) throw new Error('密码库已锁定');
+    if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
 
@@ -1702,16 +1714,72 @@ export class VaultEngine {
       throw new Error('浏览器插件附件上限为 25 MB，更大文件请使用桌面端或 App');
     }
 
-    const cipherKey = await this.resolveExistingCipherKey(existingRaw);
-    const attKey = generateSymmetricKey();
-    const encAttKey = await encryptBytes(attKey.raw, cipherKey);
-    const encFileName = await encryptString(fileName || 'attachment.bin', cipherKey);
-    const encBlob = await encryptBinaryBuffer(fileBytes, attKey);
-    zeroize(attKey.raw);
+    let encFileName: string;
+    let encAttKey: string;
+    let encBlob: Uint8Array;
+
+    if (this.v2Session && !existingRaw.organizationId) {
+      const encrypted = await encryptV2Attachment(
+        this.v2Session,
+        existingRaw,
+        fileName || 'attachment.bin',
+        fileBytes
+      );
+      encFileName = encrypted.encryptedFileName;
+      encAttKey = encrypted.encryptedKey;
+      encBlob = encrypted.encryptedBlob;
+    } else {
+      if (!this.keyRing) throw new Error('缺少加密密钥，无法加密附件');
+      const cipherKey = await this.resolveExistingCipherKey(existingRaw);
+      const attKey = generateSymmetricKey();
+      try {
+        encAttKey = await encryptBytes(attKey.raw, cipherKey);
+        encFileName = await encryptString(fileName || 'attachment.bin', cipherKey);
+        encBlob = await encryptBinaryBuffer(fileBytes, attKey);
+      } finally {
+        zeroize(attKey.raw);
+        zeroize(attKey.encKey);
+        zeroize(attKey.macKey);
+      }
+    }
 
     const updatedRaw = await this.withValidToken((token, server) =>
       uploadAttachmentApi(server, token, cipherId, encFileName, encAttKey, encBlob)
     );
+
+    if (this.v2Session) {
+      if (updatedRaw && updatedRaw.id === cipherId) {
+        this.encryptedSync = {
+          ...this.encryptedSync,
+          ciphers: this.encryptedSync.ciphers.map((c) =>
+            c.id === cipherId
+              ? {
+                  ...c,
+                  ...updatedRaw,
+                  key: updatedRaw.key ?? c.key,
+                  data: updatedRaw.data ?? c.data,
+                }
+              : c
+          ),
+        };
+        await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      }
+      try {
+        return await this.sync();
+      } catch {
+        const decrypted = await this.v2Session.decryptVault(this.encryptedSync);
+        this.items = decrypted.items;
+        this.trashedItems = decrypted.trashedItems;
+        this.folders = decrypted.folders;
+        this.organizations = decrypted.organizations;
+        this.collections = decrypted.collections;
+        this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+        this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+        this.syncPartialDecryptState();
+        this.notifyVaultStateChanged();
+        return this.getState();
+      }
+    }
 
     this.encryptedSync = {
       ...this.encryptedSync,
@@ -1720,12 +1788,14 @@ export class VaultEngine {
     await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
-      this.userKey,
+      this.userKey!,
       this.getWebVaultBase(account)
     );
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.organizations = decrypted.organizations;
+    this.collections = decrypted.collections;
     this.notifyVaultStateChanged();
     return this.getState();
   }
@@ -1735,31 +1805,51 @@ export class VaultEngine {
     attachmentId: string
   ): Promise<{ fileName: string; dataBase64: string }> {
     await this.ensureHydrated();
-    if (!this.userKey || !this.keyRing || !this.encryptedSync) throw new Error('密码库已锁定');
+    if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
     const existingRaw = this.encryptedSync.ciphers.find((c) => c.id === cipherId);
     if (!existingRaw) throw new Error('未找到目标项目');
 
-    const cipherKey = await this.resolveExistingCipherKey(existingRaw);
     const info = await this.withValidToken((token, server) =>
       getAttachmentDownloadInfoApi(server, token, cipherId, attachmentId)
     );
     const url = typeof info.url === 'string' ? info.url : '';
     if (!url) throw new Error('服务器未返回附件下载地址');
 
-    const encName = typeof info.fileName === 'string' ? info.fileName : null;
-    const fileName = (await decryptToString(encName, cipherKey)) || 'attachment.bin';
+    const encName =
+      (typeof info.fileName === 'string' ? info.fileName : null) ??
+      existingRaw.attachments?.find((a) => a.id === attachmentId)?.fileName ??
+      null;
     const attKeyEnc =
       (typeof info.key === 'string' ? info.key : null) ??
       existingRaw.attachments?.find((a) => a.id === attachmentId)?.key ??
       null;
-
-    let decryptKey = cipherKey;
-    if (attKeyEnc) {
-      const kb = await decryptToBytes(attKeyEnc, cipherKey);
-      decryptKey = makeSymmetricKeyFromBytes(kb);
-    }
     const encBlob = await downloadBinaryUrlApi(url);
-    const plain = await decryptBinaryBuffer(encBlob, decryptKey);
+
+    let fileName: string;
+    let plain: Uint8Array;
+
+    if (this.v2Session && !existingRaw.organizationId) {
+      const decrypted = await decryptV2Attachment(
+        this.v2Session,
+        existingRaw,
+        encName,
+        attKeyEnc,
+        encBlob
+      );
+      fileName = decrypted.fileName;
+      plain = decrypted.bytes;
+    } else {
+      if (!this.keyRing) throw new Error('缺少加密密钥，无法解密附件');
+      const cipherKey = await this.resolveExistingCipherKey(existingRaw);
+      fileName = (await decryptToString(encName, cipherKey)) || 'attachment.bin';
+      let decryptKey = cipherKey;
+      if (attKeyEnc) {
+        const kb = await decryptToBytes(attKeyEnc, cipherKey);
+        decryptKey = makeSymmetricKeyFromBytes(kb);
+      }
+      plain = await decryptBinaryBuffer(encBlob, decryptKey);
+    }
+
     const settings = await this.getSettings();
     this.storage.onActivity?.(settings.autoLockMinutes);
     return { fileName, dataBase64: toBase64(plain) };
@@ -1767,7 +1857,7 @@ export class VaultEngine {
 
   async deleteAttachment(cipherId: string, attachmentId: string): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
-    if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
+    if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
 
@@ -1784,14 +1874,35 @@ export class VaultEngine {
       ),
     };
     await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+
+    if (this.v2Session) {
+      try {
+        return await this.sync();
+      } catch {
+        const decrypted = await this.v2Session.decryptVault(this.encryptedSync);
+        this.items = decrypted.items;
+        this.trashedItems = decrypted.trashedItems;
+        this.folders = decrypted.folders;
+        this.organizations = decrypted.organizations;
+        this.collections = decrypted.collections;
+        this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+        this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+        this.syncPartialDecryptState();
+        this.notifyVaultStateChanged();
+        return this.getState();
+      }
+    }
+
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
-      this.userKey,
+      this.userKey!,
       this.getWebVaultBase(account)
     );
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.organizations = decrypted.organizations;
+    this.collections = decrypted.collections;
     this.notifyVaultStateChanged();
     return this.getState();
   }
@@ -2199,8 +2310,7 @@ export class VaultEngine {
 
   async listPendingAuthRequests(): Promise<IncomingAuthRequest[]> {
     await this.ensureHydrated();
-    if (this.v2Session) return [];
-    if (!this.userKey) throw new Error('密码库已锁定');
+    if (!this.isUnlocked()) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account || account.isDemo) return [];
 
@@ -2245,11 +2355,18 @@ export class VaultEngine {
     approved: boolean
   ): Promise<{ ok: boolean; approved: boolean }> {
     await this.ensureHydrated();
-    if (!this.userKey) throw new Error('密码库已锁定');
+    if (!this.isUnlocked()) throw new Error('密码库已锁定');
     const fallbackDeviceId = await this.getOrCreateDeviceId();
-    const encryptedKey = approved
-      ? await rsaOaepSha1Encrypt(publicKey, this.userKey.raw)
-      : '';
+    let encryptedKey = '';
+    if (approved) {
+      if (this.v2Session) {
+        encryptedKey = await encapsulateUserKeyForAuthRequest(this.v2Session, publicKey);
+      } else if (this.userKey) {
+        encryptedKey = await rsaOaepSha1Encrypt(publicKey.trim(), this.userKey.raw);
+      } else {
+        throw new Error('密码库已锁定');
+      }
+    }
     await this.withValidToken((token, server) => {
       let deviceId = fallbackDeviceId;
       try {

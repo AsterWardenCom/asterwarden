@@ -97,14 +97,10 @@ export function SettingsView({
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
 
   useEffect(() => {
-    if (isV2) {
-      setPendingRequestCount(0);
-      return;
-    }
     vaultClient.listPendingAuthRequests().then((res) => {
       if (res.ok) setPendingRequestCount(res.data.length);
     });
-  }, [isV2]);
+  }, []);
 
   useEffect(() => {
     if (subPage === 'root') return;
@@ -316,8 +312,8 @@ export function SettingsView({
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {L(
-                    '加密附件与账号加密版本迁移可在服务器网页保险库中处理。',
-                    'Encrypted attachments and account encryption migration can be managed in the Web Vault.',
+                    '账号加密版本迁移及高级设置可在服务器网页保险库中处理。',
+                    'Account encryption migration and advanced vault settings can be managed in the Web Vault.',
                   )}
                 </p>
                 <a
@@ -851,37 +847,35 @@ export function SettingsView({
 
       {/* 2. Push & Security Health Group */}
       <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 shadow-2xs divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
-        {!isV2 && (
-          <button
-            type="button"
-            onClick={onOpenDeviceRequests}
-            className="w-full p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 flex items-center justify-between gap-3 transition text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400 flex items-center justify-center shrink-0">
-                <BellRing className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                    {L('设备登录推送', 'Device Login Requests')}
+        <button
+          type="button"
+          onClick={onOpenDeviceRequests}
+          className="w-full p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 flex items-center justify-between gap-3 transition text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <BellRing className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {L('设备登录推送', 'Device Login Requests')}
+                </span>
+                {pendingRequestCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold leading-none">
+                    {pendingRequestCount}
                   </span>
-                  {pendingRequestCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold leading-none">
-                      {pendingRequestCount}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                  {pendingRequestCount > 0
-                    ? L(`${pendingRequestCount} 条待批准请求`, `${pendingRequestCount} pending approval`)
-                    : L('查看并批准其他设备的登录请求', 'Review & approve login requests')}
-                </div>
+                )}
+              </div>
+              <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                {pendingRequestCount > 0
+                  ? L(`${pendingRequestCount} 条待批准请求`, `${pendingRequestCount} pending approval`)
+                  : L('查看并批准其他设备的登录请求', 'Review & approve login requests')}
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-          </button>
-        )}
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
 
         <button
           type="button"

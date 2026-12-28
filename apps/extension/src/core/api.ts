@@ -536,6 +536,38 @@ export async function uploadAttachmentApi(
     });
   }
 
+  if (initRes.status === 401) {
+    const err = new Error('UNAUTHORIZED');
+    (err as Error & { status?: number }).status = 401;
+    throw err;
+  }
+
+  if (initRes.status === 400 || initRes.status === 403) {
+    const rawErrText = await initRes.text().catch(() => '');
+    let serverMsg = rawErrText.trim();
+    try {
+      const parsed = JSON.parse(rawErrText) as {
+        message?: string;
+        Message?: string;
+        ErrorModel?: { Message?: string };
+        errorModel?: { message?: string };
+      };
+      serverMsg =
+        parsed.message ||
+        parsed.Message ||
+        parsed.ErrorModel?.Message ||
+        parsed.errorModel?.message ||
+        serverMsg;
+    } catch {
+      // non-JSON response body
+    }
+    if (/premium/i.test(serverMsg)) {
+      const err = new Error(serverMsg || 'Premium status is required to use this feature.');
+      (err as Error & { status?: number }).status = initRes.status;
+      throw err;
+    }
+  }
+
   // Fallback to legacy v1 multipart POST (older Vaultwarden)
   const form = new FormData();
   form.append('key', encryptedKey);
@@ -545,8 +577,17 @@ export async function uploadAttachmentApi(
     headers: { Authorization: `Bearer ${accessToken}` },
     body: form,
   });
+  if (v1Res.status === 401) {
+    const err = new Error('UNAUTHORIZED');
+    (err as Error & { status?: number }).status = 401;
+    throw err;
+  }
   if (!v1Res.ok) {
-    throw new Error(`附件上传失败 (HTTP ${v1Res.status})`);
+    const body = await v1Res.json().catch(() => ({}));
+    const msg = body.message || body.Message || `附件上传失败 (HTTP ${v1Res.status})`;
+    const err = new Error(msg);
+    (err as Error & { status?: number }).status = v1Res.status;
+    throw err;
   }
   return (await v1Res.json()) as RawCipher;
 }

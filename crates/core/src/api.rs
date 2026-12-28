@@ -1085,6 +1085,7 @@ impl BitwardenClient {
         let resp = self
             .http
             .get(format!("{}/ciphers/{cipher_id}/attachment/{attachment_id}", ep.api))
+            .header("Bitwarden-Client-Version", Self::password_version())
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .send()
             .await?;
@@ -1099,7 +1100,7 @@ impl BitwardenClient {
         Ok(resp.bytes().await?.to_vec())
     }
 
-    pub async fn upload_attachment(
+    pub async fn upload_attachment_raw(
         &self,
         server: &ServerConfig,
         access_token: &str,
@@ -1107,12 +1108,13 @@ impl BitwardenClient {
         encrypted_file_name: &str,
         encrypted_key: &str,
         encrypted_blob: Vec<u8>,
-    ) -> Result<RawCipher, ApiError> {
+    ) -> Result<serde_json::Value, ApiError> {
         let ep = resolve_endpoints(server)?;
         // Try Bitwarden v2 attachment protocol first
         let init_resp = self
             .http
             .post(format!("{}/ciphers/{cipher_id}/attachment/v2", ep.api))
+            .header("Bitwarden-Client-Version", Self::password_version())
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .header(CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({
@@ -1123,7 +1125,8 @@ impl BitwardenClient {
             .send()
             .await?;
 
-        if init_resp.status().is_success() {
+        let init_status = init_resp.status();
+        if init_status.is_success() {
             let init_val: serde_json::Value = Self::parse_json_response(init_resp).await?;
             let att_id = init_val
                 .get("attachmentId")
@@ -1164,6 +1167,7 @@ impl BitwardenClient {
                     let up_resp = self
                         .http
                         .post(target)
+                        .header("Bitwarden-Client-Version", Self::password_version())
                         .header(AUTHORIZATION, format!("Bearer {access_token}"))
                         .multipart(form)
                         .send()
@@ -1173,18 +1177,24 @@ impl BitwardenClient {
             }
 
             if let Some(cipher_val) = init_val.get("cipherResponse").cloned() {
-                if let Ok(c) = serde_json::from_value::<RawCipher>(cipher_val) {
-                    return Ok(c);
+                if !cipher_val.is_null() {
+                    return Ok(cipher_val);
                 }
             }
-            // Fetch updated cipher
-            let get_resp = self
-                .http
-                .get(format!("{}/ciphers/{cipher_id}", ep.api))
-                .header(AUTHORIZATION, format!("Bearer {access_token}"))
-                .send()
-                .await?;
-            return Self::parse_json_response(get_resp).await;
+            return Ok(init_val);
+        }
+
+        if init_status.as_u16() == 401 {
+            return Err(ApiError::Unauthorized);
+        }
+        if matches!(init_status.as_u16(), 400 | 403) {
+            let body = init_resp.text().await.unwrap_or_default();
+            if body.contains("Premium") || body.to_lowercase().contains("premium") {
+                return Err(ApiError::Http {
+                    status: init_status.as_u16(),
+                    body,
+                });
+            }
         }
 
         // Legacy multipart fallback
@@ -1196,11 +1206,44 @@ impl BitwardenClient {
         let resp = self
             .http
             .post(format!("{}/ciphers/{cipher_id}/attachment", ep.api))
+            .header("Bitwarden-Client-Version", Self::password_version())
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .multipart(form)
             .send()
             .await?;
         Self::parse_json_response(resp).await
+    }
+
+    pub async fn upload_attachment(
+        &self,
+        server: &ServerConfig,
+        access_token: &str,
+        cipher_id: &str,
+        encrypted_file_name: &str,
+        encrypted_key: &str,
+        encrypted_blob: Vec<u8>,
+    ) -> Result<RawCipher, ApiError> {
+        let val = self
+            .upload_attachment_raw(
+                server,
+                access_token,
+                cipher_id,
+                encrypted_file_name,
+                encrypted_key,
+                encrypted_blob,
+            )
+            .await?;
+        if let Ok(c) = serde_json::from_value::<RawCipher>(val) {
+            return Ok(c);
+        }
+        let ep = resolve_endpoints(server)?;
+        let get_resp = self
+            .http
+            .get(format!("{}/ciphers/{cipher_id}", ep.api))
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .send()
+            .await?;
+        Self::parse_json_response(get_resp).await
     }
 
     pub async fn delete_attachment(
@@ -1217,6 +1260,7 @@ impl BitwardenClient {
                 "{}/ciphers/{cipher_id}/attachment/{attachment_id}",
                 ep.api
             ))
+            .header("Bitwarden-Client-Version", Self::password_version())
             .header(AUTHORIZATION, format!("Bearer {access_token}"))
             .send()
             .await?;

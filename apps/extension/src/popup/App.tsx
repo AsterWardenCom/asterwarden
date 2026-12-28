@@ -517,65 +517,54 @@ export function App() {
                   showToast(res.error, 'err');
                 }
               }}
-              onUploadAttachment={
-                state.isV2
-                  ? undefined
-                  : async (file) => {
-                      if (file.size > 25 * 1024 * 1024) {
-                        showToast(L('浏览器插件附件上限为 25 MB', 'Max 25 MB in browser extension'), 'err');
-                        return;
-                      }
-                      const buf = new Uint8Array(await file.arrayBuffer());
-                      let bin = '';
-                      for (let i = 0; i < buf.length; i += 0x8000) {
-                        bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-                      }
-                      const res = await vaultClient.uploadAttachment(selectedItem.id, file.name, btoa(bin));
-                      if (res.ok) {
-                        setState(res.data);
-                        showToast(`${L('已加密上传附件', 'Encrypted attachment uploaded')}: ${file.name}`);
-                      } else {
-                        showToast(res.error, 'err');
-                      }
-                    }
-              }
-              onDownloadAttachment={
-                state.isV2
-                  ? undefined
-                  : async (att) => {
-                      const res = await vaultClient.downloadAttachment(selectedItem.id, att.id);
-                      if (!res.ok) {
-                        showToast(res.error, 'err');
-                        return;
-                      }
-                      const bin = atob(res.data.dataBase64);
-                      const bytes = new Uint8Array(bin.length);
-                      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                      const blob = new Blob([bytes], { type: 'application/octet-stream' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = res.data.fileName || att.fileName || 'attachment.bin';
-                      document.body.appendChild(a);
-                      a.click();
-                      a.remove();
-                      setTimeout(() => URL.revokeObjectURL(url), 5000);
-                      showToast(`${L('已解密下载', 'Decrypted & downloaded')}: ${a.download}`);
-                    }
-              }
-              onDeleteAttachment={
-                state.isV2
-                  ? undefined
-                  : async (attachmentId) => {
-                      const res = await vaultClient.deleteAttachment(selectedItem.id, attachmentId);
-                      if (res.ok) {
-                        setState(res.data);
-                        showToast(L('附件已删除', 'Attachment deleted'));
-                      } else {
-                        showToast(res.error, 'err');
-                      }
-                    }
-              }
+              hasPremium={state.hasPremium ?? true}
+              onUploadAttachment={async (file) => {
+                if (file.size > 25 * 1024 * 1024) {
+                  showToast(L('浏览器插件附件上限为 25 MB', 'Max 25 MB in browser extension'), 'err');
+                  return;
+                }
+                const buf = new Uint8Array(await file.arrayBuffer());
+                let bin = '';
+                for (let i = 0; i < buf.length; i += 0x8000) {
+                  bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+                }
+                const res = await vaultClient.uploadAttachment(selectedItem.id, file.name, btoa(bin));
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(`${L('已加密上传附件', 'Encrypted attachment uploaded')}: ${file.name}`);
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
+              onDownloadAttachment={async (att) => {
+                const res = await vaultClient.downloadAttachment(selectedItem.id, att.id);
+                if (!res.ok) {
+                  showToast(res.error, 'err');
+                  return;
+                }
+                const bin = atob(res.data.dataBase64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const blob = new Blob([bytes], { type: 'application/octet-stream' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = res.data.fileName || att.fileName || 'attachment.bin';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+                showToast(`${L('已解密下载', 'Decrypted & downloaded')}: ${a.download}`);
+              }}
+              onDeleteAttachment={async (attachmentId) => {
+                const res = await vaultClient.deleteAttachment(selectedItem.id, attachmentId);
+                if (res.ok) {
+                  setState(res.data);
+                  showToast(L('附件已删除', 'Attachment deleted'));
+                } else {
+                  showToast(res.error, 'err');
+                }
+              }}
             />
           ) : activeTab === 'vault' ? null : activeTab === 'generator' ? (
             <GeneratorView defaultEmail={state.account?.email || ''} onCopy={handleCopy} />

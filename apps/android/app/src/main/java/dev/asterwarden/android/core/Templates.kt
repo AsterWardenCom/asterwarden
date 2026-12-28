@@ -187,18 +187,6 @@ object VaultTemplates {
             ),
         ),
         VaultTemplateBlueprint(
-            id = "recovery_codes",
-            nameZh = "2FA 恢复码",
-            nameEn = "2FA Recovery Codes",
-            icon = "shield-check",
-            accentHex = 0xFF10B981,
-            fields = listOf(
-                TemplateFieldBlueprint("Service", "所属服务", "Service", 0),
-                TemplateFieldBlueprint("Account", "关联账号", "Account", 0),
-                TemplateFieldBlueprint("Recovery Codes", "恢复码列表（每行一个）", "Recovery Codes", 1, multiline = true),
-            ),
-        ),
-        VaultTemplateBlueprint(
             id = "wifi",
             nameZh = "Wi-Fi 路由器",
             nameEn = "Wi-Fi / Router",

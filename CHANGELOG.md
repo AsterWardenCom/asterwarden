@@ -2,6 +2,20 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.6] - 2026-12-29
+
+### Added
+- **Native Account Encryption V2 Encrypted Attachments**: Implemented end-to-end encrypted V2 attachment decryption, upload, download, and deletion across Rust Core (Desktop & Android via official `bitwarden-crypto` `COSE_Encrypt0` buffers) and Browser Extension (pure TypeScript V2 crypto), and enabled editing V2 items that have attachments while preserving attachment integrity.
+- **Full V1/V2 Feature Parity**:
+  - **V2 Login with Device Approval**: Implemented official `UnsignedSharedKey` / RSA-OAEP V2 user-key encapsulation in Rust Core and Browser Extension, enabling pending device login request polling and approval across Desktop, Extension, and Android for V2 accounts.
+  - **V2 Batch Operations**: Added `BatchMoveFolder`, `BatchSoftDelete`, and `BatchPermanentDelete` for V2 personal and mixed organization selections with preflight & post-write confirmation, enabling multi-select batch actions on Desktop.
+  - **V2 Duplicate Item**: Added one-click item duplication for V2 personal and organization ciphers (safely clearing cloned passkey private keys and history).
+  - **V2 Passkey & Password History Org Share**: Enabled sharing personal V2 items containing Passkeys and password history to organizations losslessly (retaining a safety prompt only for items with binary attachments).
+- **Premium Detection & Prominent Attachments UI**: Exposed `hasPremium` (`profile.premium || profile.premiumFromOrganization`) across all platforms, displayed the Encrypted Attachments card directly on Desktop item details, and added clear 8-language non-Premium guidance when uploading attachments on Bitwarden Free accounts (self-hosted Vaultwarden remains fully supported).
+
+### Changed
+- **Streamlined Built-in Templates**: Removed the redundant standalone `2FA Recovery Codes` built-in template from New Item pickers across Desktop, Extension, Android, and Website (existing items remain fully readable as standard Bitwarden Secure Notes), keeping a crisp set of 10 built-in templates.
+
 ## [1.3.5] - 2026-12-29
 
 ### Added

@@ -690,9 +690,11 @@ class MainActivity : FragmentActivity() {
                                     val latest = snapshot.items.find { it.id == route.item.id }
                                         ?: snapshot.trashedItems.find { it.id == route.item.id }
                                         ?: route.item
+                                    val isV2ReadOnly = snapshot.readOnly || (snapshot.encryptionVersion == 2 && !snapshot.v2Write)
                                     ItemDetailScreen(
                                         item = latest,
-                                        isV2 = snapshot.encryptionVersion == 2,
+                                        readOnly = isV2ReadOnly,
+                                        hasPremium = snapshot.hasPremium,
                                         folders = snapshot.folders,
                                         organizations = snapshot.organizations,
                                         collections = snapshot.collections,

@@ -2103,7 +2103,8 @@ fun VaultBucketScreen(
                                     IconButton(onClick = { onRestoreItem(item.id) }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Default.RestoreFromTrash, i18n.l("恢复", "Restore"), tint = AsterBlue, modifier = Modifier.size(18.dp))
                                     }
-                                    if (!snapshot.readOnly) {
+                                    val isReadOnly = snapshot.readOnly || (snapshot.encryptionVersion == 2 && !snapshot.v2Write)
+                                    if (!isReadOnly) {
                                         IconButton(onClick = { confirmPermDelete = item }, modifier = Modifier.size(34.dp)) {
                                             Icon(Icons.Default.DeleteForever, i18n.l("彻底删除", "Delete"), tint = AsterRose, modifier = Modifier.size(18.dp))
                                         }
@@ -2222,7 +2223,8 @@ fun ItemDetailScreen(
     onDownloadAttachment: (DecryptedAttachment) -> Unit,
     onDeleteAttachment: (String) -> Unit,
     onCopySecret: (String, String) -> Unit,
-    isV2: Boolean = false,
+    readOnly: Boolean = false,
+    hasPremium: Boolean = true,
     organizations: List<VaultOrganization> = emptyList(),
     collections: List<VaultCollection> = emptyList(),
     onShareToOrg: ((String, List<String>) -> Unit)? = null,
@@ -2405,6 +2407,7 @@ fun ItemDetailScreen(
                     }
                 },
                 actions = {
+                    if (!readOnly) {
                     IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
                         Icon(
                             if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder,
@@ -2474,6 +2477,7 @@ fun ItemDetailScreen(
                                 )
                             }
                         }
+                    }
                     }
                 },
             )
@@ -2970,7 +2974,9 @@ fun ItemDetailScreen(
             }
 
             // ENCRYPTED ATTACHMENTS (Upload + Decrypt Download + Delete — Desktop Parity!)
-            if (!isV2 && item.deletedDate.isNullOrBlank()) {
+            if (item.deletedDate.isNullOrBlank() && (!readOnly || item.attachments.isNotEmpty())) {
+                val canUploadAttachment = !readOnly && (hasPremium || !item.organizationId.isNullOrBlank())
+                val uploadTint = if (canUploadAttachment) AsterBlue else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                 CompactCard {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -2986,15 +2992,46 @@ fun ItemDetailScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                            TextButton(
-                                onClick = onUploadAttachment,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                modifier = Modifier.height(30.dp),
-                            ) {
-                                Icon(Icons.Default.Upload, null, modifier = Modifier.size(15.dp), tint = AsterBlue)
-                                Spacer(Modifier.width(4.dp))
-                                Text(i18n.l("上传附件", "Upload"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AsterBlue)
+                            if (!readOnly) {
+                                TextButton(
+                                    onClick = onUploadAttachment,
+                                    enabled = canUploadAttachment,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp),
+                                ) {
+                                    Icon(Icons.Default.Upload, null, modifier = Modifier.size(15.dp), tint = uploadTint)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(i18n.l("上传附件", "Upload"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = uploadTint)
+                                }
                             }
+                        }
+
+                        if (!readOnly && !canUploadAttachment) {
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = AsterAmber.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Default.Lock, null, tint = AsterAmber, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        i18n.l("非 Bitwarden Premium 用户无法使用此功能", "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments"),
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else if (!readOnly && item.attachments.isEmpty() && resolvedTplId == "code_signing") {
+                            Text(
+                                i18n.l("支持加密上传签名证书文件（.jks / .p12 / .p8 / .pfx / .mobileprovision）", "Upload encrypted signing files (.jks, .p12, .p8, .pfx, .mobileprovision)"),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         if (item.attachments.isNotEmpty()) {
@@ -3019,8 +3056,10 @@ fun ItemDetailScreen(
                                         IconButton(onClick = { onDownloadAttachment(att) }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Download, i18n.l("下载", "Download"), tint = AsterBlue, modifier = Modifier.size(17.dp))
                                         }
-                                        IconButton(onClick = { confirmDeleteAtt = att }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.DeleteOutline, i18n.l("删除", "Delete"), tint = AsterRose, modifier = Modifier.size(17.dp))
+                                        if (!readOnly) {
+                                            IconButton(onClick = { confirmDeleteAtt = att }, modifier = Modifier.size(32.dp)) {
+                                                Icon(Icons.Default.DeleteOutline, i18n.l("删除", "Delete"), tint = AsterRose, modifier = Modifier.size(17.dp))
+                                            }
                                         }
                                     }
                                 }

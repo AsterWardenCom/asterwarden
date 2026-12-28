@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { cborDecode, cborEncode, CborTag } from '../src/core/cbor';
+import { fromBase64, toBase64 } from '../src/core/crypto';
 import { CipherType, type SyncResponse } from '../src/core/types';
 import {
   V2Session,
+  decryptV2Attachment,
+  encapsulateUserKeyForAuthRequest,
+  encryptV2Attachment,
   xaes256GcmDecrypt,
   xaes256GcmEncrypt,
   bytesToKeyIdHex,
@@ -153,5 +157,166 @@ describe('CBOR & XAES-256-GCM (Bitwarden V2 Crypto)', () => {
     expect(joinedWarnings).not.toContain('SecretOrgCipherName');
     expect(joinedWarnings).not.toContain('SuperSecretPassword!123');
     expect(joinedWarnings).not.toContain('cipher-corrupted');
+  });
+
+  it('round-trips V2 encrypted attachments with COSE_Encrypt0 type-7 buffer and decrypts attachment list in decryptVault', async () => {
+    const session = new V2Session({
+      alg: -70010,
+      keyId: hexToBytes('0102030405060708090a0b0c0d0e0f10'),
+      keyBytes: new Uint8Array(32).fill(0x55),
+      keyOps: [3, 4, 5, 6],
+    });
+
+    const sealed = await session.sealCipherContent({
+      name: 'V2 Attachment Item',
+      notes: null,
+      typeData: {
+        type: 'login',
+        username: 'bob@example.com',
+        password: 'SecretPassword!456',
+        totp: '',
+        uris: [],
+      },
+      fields: [],
+      extra: {},
+    });
+
+    const rawCipher = {
+      id: 'cipher-att-1',
+      type: CipherType.Login,
+      name: '',
+      favorite: false,
+      key: sealed.key,
+      data: sealed.data,
+    };
+
+    const fileName = '恢复密钥-recovery.bin';
+    const fileBytes = new Uint8Array([0, 1, 2, 3, 255, 128, 64, 42, 13, 37, 99, 200]);
+
+    const enc = await encryptV2Attachment(session, rawCipher, fileName, fileBytes);
+
+    // Format assertions matching official bitwarden-crypto EncString::to_buffer & COSE_Encrypt0
+    expect(enc.encryptedKey.startsWith('7.')).toBe(true);
+    expect(enc.encryptedFileName.startsWith('7.')).toBe(true);
+    expect(enc.encryptedBlob[0]).toBe(7);
+
+    // Verify COSE_Encrypt0 structure inside buffer[1..] (untagged 3-element CBOR array)
+    const coseDecoded = cborDecode(enc.encryptedBlob.subarray(1));
+    expect(Array.isArray(coseDecoded)).toBe(true);
+    expect((coseDecoded as unknown[]).length).toBe(3);
+
+    // Round-trip decrypt with explicit attachment key
+    const dec = await decryptV2Attachment(
+      session,
+      rawCipher,
+      enc.encryptedFileName,
+      enc.encryptedKey,
+      enc.encryptedBlob,
+    );
+    expect(dec.fileName).toBe(fileName);
+    expect(dec.bytes).toEqual(fileBytes);
+
+    // Verify decryptVault populates item.attachments with decrypted filename
+    const sync: SyncResponse = {
+      profile: {
+        id: 'user-2',
+        email: 'bob@example.com',
+        key: '7.placeholder',
+      },
+      folders: [],
+      ciphers: [
+        {
+          ...rawCipher,
+          attachments: [
+            {
+              id: 'att-1',
+              fileName: enc.encryptedFileName,
+              key: enc.encryptedKey,
+              size: enc.encryptedBlob.length,
+              sizeName: `${enc.encryptedBlob.length} B`,
+            },
+          ],
+        },
+      ],
+    };
+
+    const vault = await session.decryptVault(sync);
+    expect(vault.items).toHaveLength(1);
+    expect(vault.items[0].attachments).toHaveLength(1);
+    expect(vault.items[0].attachments![0]).toEqual({
+      id: 'att-1',
+      fileName,
+      sizeName: `${enc.encryptedBlob.length} B`,
+      sizeBytes: enc.encryptedBlob.length,
+      hasKey: true,
+    });
+
+    // Verify tampered ciphertext fails AEAD authentication
+    const tampered = new Uint8Array(enc.encryptedBlob);
+    tampered[tampered.length - 1] ^= 0xff;
+    await expect(
+      decryptV2Attachment(session, rawCipher, enc.encryptedFileName, enc.encryptedKey, tampered),
+    ).rejects.toThrow();
+  });
+
+  it('encapsulates V2 COSE_Key user key for Login-with-Device auth request via RSA-OAEP-SHA1 round-trip', async () => {
+    const session = new V2Session({
+      alg: -70010,
+      keyId: hexToBytes('a1b2c3d4e5f647898011223344556677'),
+      keyBytes: new Uint8Array(32).map((_, i) => (i * 7 + 13) & 0xff),
+      keyOps: [3, 4, 5, 6],
+    });
+    const expectedCoseBytes = session.exportUserKeyCoseBytes();
+
+    const keyPair = await crypto.subtle.generateKey(
+      {
+        name: 'RSA-OAEP',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-1',
+      },
+      true,
+      ['encrypt', 'decrypt'],
+    );
+    const spkiDer = new Uint8Array(await crypto.subtle.exportKey('spki', keyPair.publicKey));
+    const publicKeySpkiB64 = toBase64(spkiDer);
+
+    const encKey = await encapsulateUserKeyForAuthRequest(session, publicKeySpkiB64);
+    expect(encKey.startsWith('4.')).toBe(true);
+
+    const ctBytes = fromBase64(encKey.slice(2));
+    const decryptedBuf = await crypto.subtle.decrypt(
+      { name: 'RSA-OAEP' },
+      keyPair.privateKey,
+      new Uint8Array(ctBytes),
+    );
+    const decryptedCoseBytes = new Uint8Array(decryptedBuf);
+    expect(decryptedCoseBytes).toEqual(expectedCoseBytes);
+
+    // Reconstructed V2Session from decrypted COSE_Key bytes must match keyId and decrypt sealed content
+    const restored = V2Session.fromSerializedKey(decryptedCoseBytes);
+    expect(restored.userKeyIdHex).toBe(session.userKeyIdHex);
+    const sealed = await session.sealCipherContent({
+      name: 'Device Login Parity',
+      notes: 'Verified round-trip',
+      typeData: {
+        type: 'login',
+        username: 'carol@example.com',
+        password: 'RoundTripPassword!789',
+        totp: '',
+        uris: [],
+      },
+      fields: [],
+      extra: {},
+    });
+    const opened = await restored.openCipherContent({
+      id: 'cipher-auth-req',
+      type: CipherType.Login,
+      favorite: false,
+      key: sealed.key,
+      data: sealed.data,
+    });
+    expect(opened.name).toBe('Device Login Parity');
+    expect(opened.typeData.type === 'login' && opened.typeData.password).toBe('RoundTripPassword!789');
   });
 });

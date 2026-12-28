@@ -302,6 +302,14 @@ impl VaultService {
             .is_some()
     }
 
+    pub fn has_premium(&self) -> bool {
+        self.active_record.as_ref().is_some_and(|r| {
+            r.account.is_demo
+                || r.encrypted_sync.profile.premium
+                || r.encrypted_sync.profile.premium_from_organization
+        })
+    }
+
     pub fn unconfirmed_pending_ops(&self) -> Vec<crate::outbox::UnconfirmedPendingOp> {
         let Some(account_id) = self.active_account_id() else {
             return Vec::new();
@@ -963,7 +971,7 @@ impl VaultService {
 
     /// List pending Login-with-Device requests awaiting approval on this trusted unlocked device.
     pub async fn list_pending_auth_requests(&mut self) -> Result<Vec<IncomingAuthRequest>, VaultError> {
-        if self.is_v2_session() || self.status() != VaultStatus::Unlocked {
+        if self.status() != VaultStatus::Unlocked {
             return Ok(vec![]);
         }
         let email = self
@@ -1075,13 +1083,52 @@ impl VaultService {
         public_key_b64: &str,
         approved: bool,
     ) -> Result<(), VaultError> {
-        self.require_v1()?;
-        let user_key_bytes = self
-            .key_ring
-            .as_ref()
-            .ok_or(VaultError::Locked)?
-            .user_key
-            .to_bytes();
+        let v2_encrypted: Option<String> = {
+            #[cfg(feature = "v2-preview")]
+            {
+                if self.is_v2_session() {
+                    let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                    Some(if approved {
+                        session.approve_auth_request(public_key_b64)?
+                    } else {
+                        String::new()
+                    })
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(feature = "v2-preview"))]
+            {
+                None
+            }
+        };
+        let encrypted_key = match v2_encrypted {
+            Some(k) => k,
+            None => {
+                self.require_v1()?;
+                let user_key_bytes = self
+                    .key_ring
+                    .as_ref()
+                    .ok_or(VaultError::Locked)?
+                    .user_key
+                    .to_bytes();
+                if approved {
+                    let pub_der = B64
+                        .decode(public_key_b64.trim())
+                        .map_err(|_| VaultError::Custom("无效的请求端公钥".into()))?;
+                    let pub_key = RsaPublicKey::from_public_key_der(&pub_der)
+                        .map_err(|e| VaultError::Custom(format!("解析请求端 RSA 公钥失败: {e}")))?;
+                    let mut rng = rand::rngs::OsRng;
+                    let ct = pub_key
+                        .encrypt(&mut rng, Oaep::new::<Sha1>(), &user_key_bytes)
+                        .map_err(|e| VaultError::Custom(format!("RSA-OAEP 加密授权密钥失败: {e}")))?;
+                    format!("4.{}", B64.encode(&ct))
+                } else {
+                    String::new()
+                }
+            }
+        };
+
         let (server, token) = self.valid_access_token().await?;
         // Vaultwarden verifies `headers.device.uuid == data.deviceIdentifier` against the JWT `device` claim.
         // Extract the exact `device` UUID from the active JWT if available so approval never fails device verification.
@@ -1103,21 +1150,6 @@ impl VaultService {
                     .filter(|d| !d.is_empty())
             })
             .unwrap_or_else(stable_device_id);
-
-        let encrypted_key = if approved {
-            let pub_der = B64
-                .decode(public_key_b64.trim())
-                .map_err(|_| VaultError::Custom("无效的请求端公钥".into()))?;
-            let pub_key = RsaPublicKey::from_public_key_der(&pub_der)
-                .map_err(|e| VaultError::Custom(format!("解析请求端 RSA 公钥失败: {e}")))?;
-            let mut rng = rand::rngs::OsRng;
-            let ct = pub_key
-                .encrypt(&mut rng, Oaep::new::<Sha1>(), &user_key_bytes)
-                .map_err(|e| VaultError::Custom(format!("RSA-OAEP 加密授权密钥失败: {e}")))?;
-            format!("4.{}", B64.encode(&ct))
-        } else {
-            String::new()
-        };
 
         match self
             .api
@@ -1953,6 +1985,108 @@ impl VaultService {
         file_name: &str,
         file_bytes: &[u8],
     ) -> Result<VaultItem, VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if self.is_v2_session() {
+            self.require_writable()?;
+            let (v2_personal, org_raw) = {
+                let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+                let v2_personal = rec
+                    .encrypted_sync
+                    .v2
+                    .as_ref()
+                    .and_then(|v2| v2.ciphers.iter().find(|c| c.id == cipher_id))
+                    .cloned();
+                let org_raw = if v2_personal.is_none() {
+                    rec.encrypted_sync
+                        .ciphers
+                        .iter()
+                        .find(|c| c.id == cipher_id)
+                        .cloned()
+                } else {
+                    None
+                };
+                (v2_personal, org_raw)
+            };
+
+            if let Some(raw_v2) = v2_personal {
+                let (enc_file_name, enc_att_key, enc_blob) = {
+                    let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                    session.encrypt_attachment(&raw_v2, file_name, file_bytes)?
+                };
+                let (server, token) = self.valid_access_token().await?;
+                self.api
+                    .upload_attachment_raw(
+                        &server,
+                        &token,
+                        cipher_id,
+                        &enc_file_name,
+                        &enc_att_key,
+                        enc_blob,
+                    )
+                    .await?;
+                self.sync().await?;
+                return self
+                    .items
+                    .iter()
+                    .chain(self.trashed_items.iter())
+                    .find(|i| i.id == cipher_id)
+                    .cloned()
+                    .ok_or_else(|| VaultError::Custom("同步后未找到更新后的项目".into()));
+            } else if let Some(existing_raw) = org_raw {
+                let cipher_key = {
+                    let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+                    let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                    let org_keys = session.unwrap_org_keys(&rec.encrypted_sync);
+                    let org_key = existing_raw
+                        .organization_id
+                        .as_deref()
+                        .and_then(|oid| org_keys.get(oid).cloned())
+                        .ok_or_else(|| VaultError::Custom("未找到目标组织的加密密钥".into()))?;
+                    existing_raw
+                        .key
+                        .as_deref()
+                        .and_then(|ek| {
+                            let mut b = decrypt_bytes(ek, &org_key).ok()?;
+                            let sk = SymmetricKey::from_bytes(&b).ok();
+                            b.zeroize();
+                            sk
+                        })
+                        .unwrap_or(org_key)
+                };
+                let att_key = SymmetricKey::generate();
+                let mut att_key_raw = [0u8; 64];
+                att_key_raw[..32].copy_from_slice(&att_key.enc_key);
+                att_key_raw[32..].copy_from_slice(&att_key.mac_key);
+                let enc_att_key = encrypt_bytes(&att_key_raw, &cipher_key)?;
+                att_key_raw.zeroize();
+
+                let enc_file_name = encrypt_string(file_name, &cipher_key)?;
+                let enc_blob = encrypt_binary_buffer(file_bytes, &att_key)?;
+
+                let (server, token) = self.valid_access_token().await?;
+                self.api
+                    .upload_attachment(
+                        &server,
+                        &token,
+                        cipher_id,
+                        &enc_file_name,
+                        &enc_att_key,
+                        enc_blob,
+                    )
+                    .await?;
+                self.sync().await?;
+                return self
+                    .items
+                    .iter()
+                    .chain(self.trashed_items.iter())
+                    .find(|i| i.id == cipher_id)
+                    .cloned()
+                    .ok_or_else(|| VaultError::Custom("同步后未找到更新后的组织项目".into()));
+            } else {
+                return Err(VaultError::Api(ApiError::NotFound));
+            }
+        }
+
         self.require_v1()?;
         let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?.clone();
         let existing_raw = self
@@ -2007,6 +2141,126 @@ impl VaultService {
         cipher_id: &str,
         attachment_id: &str,
     ) -> Result<(String, Vec<u8>), VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if self.is_v2_session() {
+            let (v2_personal, org_raw) = {
+                let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+                let v2_personal = rec
+                    .encrypted_sync
+                    .v2
+                    .as_ref()
+                    .and_then(|v2| v2.ciphers.iter().find(|c| c.id == cipher_id))
+                    .cloned();
+                let org_raw = if v2_personal.is_none() {
+                    rec.encrypted_sync
+                        .ciphers
+                        .iter()
+                        .find(|c| c.id == cipher_id)
+                        .cloned()
+                } else {
+                    None
+                };
+                (v2_personal, org_raw)
+            };
+
+            if let Some(raw_v2) = v2_personal {
+                if self.v2_session.is_none() {
+                    return Err(VaultError::Locked);
+                }
+                let (server, token) = self.valid_access_token().await?;
+                let info = self
+                    .api
+                    .get_attachment_download_info(&server, &token, cipher_id, attachment_id)
+                    .await?;
+                let url = info
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| VaultError::Custom("服务器未返回附件下载地址".into()))?;
+                let cached_att = raw_v2
+                    .attachments
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        arr.iter().find(|a| {
+                            a.get("id").and_then(|id| id.as_str()) == Some(attachment_id)
+                        })
+                    });
+                let enc_file_name = info
+                    .get("fileName")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| {
+                        cached_att.and_then(|a| a.get("fileName").and_then(|v| v.as_str()))
+                    });
+                let enc_att_key = info
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| cached_att.and_then(|a| a.get("key").and_then(|v| v.as_str())));
+
+                let enc_blob = self.api.download_binary_url(url).await?;
+                let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                return session.decrypt_attachment(&raw_v2, enc_file_name, enc_att_key, &enc_blob);
+            } else if let Some(existing_raw) = org_raw {
+                let cipher_key = {
+                    let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+                    let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
+                    let org_keys = session.unwrap_org_keys(&rec.encrypted_sync);
+                    let org_key = existing_raw
+                        .organization_id
+                        .as_deref()
+                        .and_then(|oid| org_keys.get(oid).cloned())
+                        .ok_or_else(|| VaultError::Custom("未找到目标组织的加密密钥".into()))?;
+                    existing_raw
+                        .key
+                        .as_deref()
+                        .and_then(|ek| {
+                            let mut b = decrypt_bytes(ek, &org_key).ok()?;
+                            let sk = SymmetricKey::from_bytes(&b).ok();
+                            b.zeroize();
+                            sk
+                        })
+                        .unwrap_or(org_key)
+                };
+                let (server, token) = self.valid_access_token().await?;
+                let info = self
+                    .api
+                    .get_attachment_download_info(&server, &token, cipher_id, attachment_id)
+                    .await?;
+                let url = info
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| VaultError::Custom("服务器未返回附件下载地址".into()))?;
+                let enc_file_name = info.get("fileName").and_then(|v| v.as_str()).or_else(|| {
+                    existing_raw
+                        .attachments
+                        .as_ref()
+                        .and_then(|atts| atts.iter().find(|a| a.id == attachment_id))
+                        .and_then(|a| a.file_name.as_deref())
+                });
+                let file_name = crate::crypto::decrypt_string(enc_file_name, &cipher_key)
+                    .unwrap_or_else(|_| "attachment.bin".into());
+                let att_key_enc = info.get("key").and_then(|v| v.as_str()).or_else(|| {
+                    existing_raw
+                        .attachments
+                        .as_ref()
+                        .and_then(|atts| atts.iter().find(|a| a.id == attachment_id))
+                        .and_then(|a| a.key.as_deref())
+                });
+                let decrypt_key = if let Some(ke) = att_key_enc {
+                    let mut kb = decrypt_bytes(ke, &cipher_key)?;
+                    let k = SymmetricKey::from_bytes(&kb)?;
+                    kb.zeroize();
+                    k
+                } else {
+                    cipher_key
+                };
+                let enc_blob = self.api.download_binary_url(url).await?;
+                let plain = decrypt_binary_buffer(&enc_blob, &decrypt_key)?;
+                return Ok((file_name, plain));
+            } else {
+                return Err(VaultError::Api(ApiError::NotFound));
+            }
+        }
+
         self.require_v1()?;
         let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?.clone();
         let existing_raw = self
@@ -2073,6 +2327,20 @@ impl VaultService {
         cipher_id: &str,
         attachment_id: &str,
     ) -> Result<(), VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if self.is_v2_session() {
+            self.require_writable()?;
+            if self.v2_session.is_none() {
+                return Err(VaultError::Locked);
+            }
+            let (server, token) = self.valid_access_token().await?;
+            self.api
+                .delete_attachment(&server, &token, cipher_id, attachment_id)
+                .await?;
+            self.sync().await?;
+            return Ok(());
+        }
+
         self.require_v1()?;
         let (server, token) = self.valid_access_token().await?;
         self.api
@@ -2529,20 +2797,68 @@ impl VaultService {
         Ok(resolved)
     }
 
+    pub fn prepare_duplicate_item(orig: &VaultItem) -> VaultItem {
+        let mut copy = orig.clone();
+        copy.id.clear();
+        copy.name = format!("{} (副本)", copy.name);
+        copy.favorite = false;
+        copy.creation_date = None;
+        copy.revision_date = None;
+        copy.deleted_date = None;
+        copy.archived_date = None;
+        copy.attachments.clear();
+        copy.password_history.clear();
+        copy.local_version = None;
+        if let Some(login) = copy.login.as_mut() {
+            login.fido2_credentials.clear();
+            login.has_passkey = false;
+            login.fido2_credentials_modified = false;
+            login.password_revision_date = None;
+        }
+        copy
+    }
+
     pub async fn duplicate_item(&mut self, id: &str) -> Result<VaultItem, VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if self.is_v2_session() {
+            self.require_writable()?;
+            let orig = self
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .ok_or(VaultError::Api(ApiError::NotFound))?;
+            let copy = Self::prepare_duplicate_item(orig);
+            if copy.organization_id.is_some() {
+                return self.save_org_item_v2(copy).await;
+            }
+            #[cfg(feature = "v2-create")]
+            {
+                let new_id = self
+                    .change_project_self(crate::ProjectChange::Save {
+                        item: Box::new(copy),
+                    })
+                    .await?;
+                return self
+                    .items
+                    .iter()
+                    .find(|i| i.id == new_id)
+                    .cloned()
+                    .ok_or_else(|| VaultError::Custom("复制后未找到项目".into()));
+            }
+            #[cfg(not(feature = "v2-create"))]
+            {
+                return Err(VaultError::Custom(
+                    "This build is read-only for V2 accounts.".into(),
+                ));
+            }
+        }
         self.require_v1()?;
-        let mut copy = self
+        let orig = self
             .items
             .iter()
             .find(|i| i.id == id)
-            .cloned()
             .ok_or(VaultError::Api(ApiError::NotFound))?;
-        copy.id = String::new();
-        copy.name = format!("{} (副本)", copy.name);
-        copy.favorite = false;
-        copy.deleted_date = None;
-        copy.revision_date = None;
-        copy.local_version = None;
+        let copy = Self::prepare_duplicate_item(orig);
         self.save_item_optimistic(copy)
     }
 
@@ -2894,12 +3210,12 @@ impl VaultService {
     }
 
     #[cfg(feature = "v2-preview")]
-    pub async fn share_item_to_org_v2(
-        &mut self,
+    fn build_org_share_payload_v2(
+        &self,
         item_id: &str,
         organization_id: &str,
-        collection_ids: Vec<String>,
-    ) -> Result<VaultItem, VaultError> {
+        collection_ids: &[String],
+    ) -> Result<serde_json::Value, VaultError> {
         self.require_writable()?;
         let mut item = self
             .items
@@ -2914,17 +3230,9 @@ impl VaultService {
             .and_then(|v2| v2.ciphers.iter().find(|c| c.id == item_id))
             .and_then(|c| c.attachments.as_ref())
             .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
-        let has_passkey = item
-            .login
-            .as_ref()
-            .is_some_and(|l| l.has_passkey || !l.fido2_credentials.is_empty());
-        if has_raw_attachments
-            || !item.attachments.is_empty()
-            || !item.password_history.is_empty()
-            || has_passkey
-        {
+        if has_raw_attachments || !item.attachments.is_empty() {
             return Err(VaultError::Custom(
-                "UNSUPPORTED_ORG_TRANSFER: Items with passkeys, attachments, or password history must be moved to an organization using the Web Vault to avoid data loss.".into(),
+                "UNSUPPORTED_ORG_TRANSFER: Items with attachments must be moved to an organization using the Web Vault to avoid losing attached files.".into(),
             ));
         }
         let ring = {
@@ -2940,8 +3248,24 @@ impl VaultService {
             }
         };
         item.organization_id = Some(organization_id.to_string());
-        item.collection_ids = collection_ids.clone();
-        let cipher_payload = encrypt_cipher_request(&item, &ring, None)?;
+        item.collection_ids = collection_ids.to_vec();
+        if let Some(login) = item.login.as_mut() {
+            if !login.fido2_credentials.is_empty() {
+                login.fido2_credentials_modified = true;
+            }
+        }
+        Ok(encrypt_cipher_request(&item, &ring, None)?)
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn share_item_to_org_v2(
+        &mut self,
+        item_id: &str,
+        organization_id: &str,
+        collection_ids: Vec<String>,
+    ) -> Result<VaultItem, VaultError> {
+        let cipher_payload =
+            self.build_org_share_payload_v2(item_id, organization_id, &collection_ids)?;
         let (server, token) = self.valid_access_token().await?;
         self.api
             .share_cipher(&server, &token, item_id, &cipher_payload, &collection_ids)
@@ -2952,6 +3276,106 @@ impl VaultService {
             .find(|i| i.id == item_id)
             .cloned()
             .ok_or_else(|| VaultError::Custom("共享后未找到项目".into()))
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn batch_move_folder_org_v2(
+        &mut self,
+        org_ids: &[String],
+        folder_id: Option<String>,
+    ) -> Result<(), VaultError> {
+        self.require_writable()?;
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        if org_ids.is_empty() {
+            return Ok(());
+        }
+        let folder_id = folder_id.filter(|f| !f.trim().is_empty());
+        let (server, token) = self.valid_access_token().await?;
+        self.api
+            .move_ciphers_folder(&server, &token, org_ids, folder_id.as_deref())
+            .await?;
+        self.sync().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn batch_soft_delete_org_v2(&mut self, org_ids: &[String]) -> Result<(), VaultError> {
+        self.require_writable()?;
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        if org_ids.is_empty() {
+            return Ok(());
+        }
+        let (server, token) = self.valid_access_token().await?;
+        self.api
+            .soft_delete_ciphers_batch(&server, &token, org_ids)
+            .await?;
+        self.sync().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn batch_move_folder_v2(
+        &mut self,
+        ids: &[String],
+        folder_id: Option<String>,
+    ) -> Result<(), VaultError> {
+        self.require_writable()?;
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let (personal_ids, org_ids) = self.split_v2_batch_ids(ids)?;
+        if !personal_ids.is_empty() {
+            #[cfg(feature = "v2-create")]
+            {
+                self.change_project_self(crate::ProjectChange::BatchMoveFolder {
+                    ids: personal_ids,
+                    folder_id: folder_id.clone(),
+                })
+                .await?;
+            }
+            #[cfg(not(feature = "v2-create"))]
+            {
+                return Err(VaultError::Custom(
+                    "This build is read-only for V2 accounts.".into(),
+                ));
+            }
+        }
+        if !org_ids.is_empty() {
+            self.batch_move_folder_org_v2(&org_ids, folder_id).await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "v2-preview")]
+    pub async fn batch_soft_delete_v2(&mut self, ids: &[String]) -> Result<(), VaultError> {
+        self.require_writable()?;
+        if self.v2_session.is_none() {
+            return Err(VaultError::Locked);
+        }
+        let (personal_ids, org_ids) = self.split_v2_batch_ids(ids)?;
+        if !personal_ids.is_empty() {
+            #[cfg(feature = "v2-create")]
+            {
+                self.change_project_self(crate::ProjectChange::BatchSoftDelete {
+                    ids: personal_ids,
+                })
+                .await?;
+            }
+            #[cfg(not(feature = "v2-create"))]
+            {
+                return Err(VaultError::Custom(
+                    "This build is read-only for V2 accounts.".into(),
+                ));
+            }
+        }
+        if !org_ids.is_empty() {
+            self.batch_soft_delete_org_v2(&org_ids).await?;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "v2-preview")]
@@ -4115,7 +4539,10 @@ mod origin_match_tests {
     #[cfg(feature = "v2-preview")]
     #[tokio::test]
     async fn v2_org_transfer_blocks_passkey_attachment_and_password_history() {
-        use crate::types::{DecryptedAttachment, DecryptedFido2Credential, DecryptedPasswordHistory};
+        use crate::types::{
+            DecryptedAttachment, DecryptedFido2Credential, DecryptedPasswordHistory,
+            RawOrganization,
+        };
 
         let (token, wire) = crate::v2::tests::fixture();
         let kdf = KdfConfig {
@@ -4131,6 +4558,31 @@ mod origin_match_tests {
         let token = serde_json::from_value(token).unwrap();
         let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
         crate::v2::bind_login(&mut sync, &token, crate::v2::tests::EMAIL, &kdf).unwrap();
+
+        // Provision a real RSA-wrapped org symmetric key for "org-1" using the V2 fixture's public key
+        let org_key = SymmetricKey::generate();
+        let v2_pub_b64 = sync
+            .v2
+            .as_ref()
+            .unwrap()
+            .account_keys
+            .public_key_encryption_key_pair
+            .public_key
+            .clone();
+        let v2_pub_der = B64.decode(v2_pub_b64.trim()).unwrap();
+        let v2_rsa_pub = RsaPublicKey::from_public_key_der(&v2_pub_der).unwrap();
+        let mut rng = rand::rngs::OsRng;
+        let wrapped_org_ct = v2_rsa_pub
+            .encrypt(&mut rng, Oaep::new::<Sha1>(), &org_key.to_bytes())
+            .unwrap();
+        let wrapped_org_key = format!("4.{}", B64.encode(wrapped_org_ct));
+        sync.profile.organizations = Some(vec![RawOrganization {
+            id: "org-1".into(),
+            name: "Acme Org".into(),
+            key: Some(wrapped_org_key),
+            enabled: true,
+        }]);
+
         let session = crate::v2::Session::open(&sync, &master).unwrap();
         let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
 
@@ -4165,15 +4617,34 @@ mod origin_match_tests {
 
         let base_item = svc.items[0].clone();
 
-        let mut with_passkey = base_item.clone();
-        with_passkey.id = "item-passkey".into();
-        with_passkey.login.as_mut().unwrap().has_passkey = true;
-        with_passkey.login.as_mut().unwrap().fido2_credentials = vec![DecryptedFido2Credential {
-            credential_id: "cred-1".into(),
-            ..Default::default()
+        let mut with_passkey_and_history = base_item.clone();
+        with_passkey_and_history.id = "item-passkey-history".into();
+        with_passkey_and_history.login.as_mut().unwrap().has_passkey = true;
+        with_passkey_and_history
+            .login
+            .as_mut()
+            .unwrap()
+            .fido2_credentials = vec![DecryptedFido2Credential {
+            credential_id: "cred-share-1".into(),
+            key_type: "public-key".into(),
+            key_algorithm: "ECDSA".into(),
+            key_curve: "P-256".into(),
+            key_value: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTestKey".into(),
+            rp_id: "example.org".into(),
+            user_handle: "dXNlcg==".into(),
+            user_name: "alice@example.org".into(),
+            counter: "3".into(),
+            rp_name: "Example Org".into(),
+            user_display_name: "Alice".into(),
+            discoverable: "true".into(),
+            creation_date: "2026-04-01T00:00:00.000Z".into(),
+        }];
+        with_passkey_and_history.password_history = vec![DecryptedPasswordHistory {
+            password: "old-password-123".into(),
+            last_used_date: "2026-01-01T00:00:00Z".into(),
         }];
 
-        let mut with_attachment = base_item.clone();
+        let mut with_attachment = base_item;
         with_attachment.id = "item-attachment".into();
         with_attachment.attachments = vec![DecryptedAttachment {
             id: "att-1".into(),
@@ -4183,33 +4654,76 @@ mod origin_match_tests {
             has_key: true,
         }];
 
-        let mut with_history = base_item;
-        with_history.id = "item-history".into();
-        with_history.password_history = vec![DecryptedPasswordHistory {
-            password: "old-password".into(),
-            last_used_date: "2026-01-01T00:00:00Z".into(),
-        }];
-
-        svc.items.push(with_passkey);
+        svc.items.push(with_passkey_and_history);
         svc.items.push(with_attachment);
-        svc.items.push(with_history);
 
-        for item_id in ["item-passkey", "item-attachment", "item-history"] {
-            let err = svc
-                .share_item_to_org_v2(item_id, "org-1", vec!["col-1".into()])
-                .await
-                .unwrap_err();
-            if cfg!(feature = "v2-create") {
-                assert!(
-                    err.to_string().starts_with("UNSUPPORTED_ORG_TRANSFER:"),
-                    "expected UNSUPPORTED_ORG_TRANSFER for {item_id}, got: {err}"
-                );
-            } else {
-                assert!(
-                    err.to_string().contains("read-only"),
-                    "expected read-only error for {item_id} on v2-preview build, got: {err}"
-                );
-            }
+        // 1. Passkey + Password History item encrypts cleanly under org key preserving BOTH!
+        let payload_res =
+            svc.build_org_share_payload_v2("item-passkey-history", "org-1", &["col-1".into()]);
+        if cfg!(feature = "v2-create") {
+            let mut payload = payload_res.unwrap();
+            assert_eq!(payload["organizationId"], serde_json::json!("org-1"));
+            assert!(
+                payload["login"]["fido2Credentials"]
+                    .as_array()
+                    .is_some_and(|a| a.len() == 1),
+                "org share payload must include encrypted fido2Credentials"
+            );
+            assert!(
+                payload["passwordHistory"]
+                    .as_array()
+                    .is_some_and(|a| a.len() == 1),
+                "org share payload must include encrypted passwordHistory"
+            );
+
+            // Decrypt back with the org key and verify lossless preservation of passkey + history
+            payload["id"] = serde_json::json!("item-passkey-history");
+            let raw_org: RawCipher = serde_json::from_value(payload).unwrap();
+            let mut org_keys = std::collections::HashMap::new();
+            org_keys.insert("org-1".into(), org_key);
+            let org_ring = KeyRing {
+                user_key: SymmetricKey::generate(),
+                org_keys,
+            };
+            let decrypted = decrypt_cipher(&raw_org, &org_ring).unwrap().unwrap();
+            let dec_login = decrypted.login.as_ref().unwrap();
+            assert!(dec_login.has_passkey);
+            assert_eq!(dec_login.fido2_credentials.len(), 1);
+            assert_eq!(dec_login.fido2_credentials[0].credential_id, "cred-share-1");
+            assert_eq!(dec_login.fido2_credentials[0].rp_id, "example.org");
+            assert_eq!(
+                dec_login.fido2_credentials[0].key_value,
+                "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgTestKey"
+            );
+            assert_eq!(decrypted.password_history.len(), 1);
+            assert_eq!(decrypted.password_history[0].password, "old-password-123");
+            assert_eq!(
+                decrypted.password_history[0].last_used_date,
+                "2026-01-01T00:00:00Z"
+            );
+        } else {
+            let err = payload_res.unwrap_err();
+            assert!(
+                err.to_string().contains("read-only"),
+                "expected read-only error on v2-preview build, got: {err}"
+            );
+        }
+
+        // 2. Binary attachments are still safely blocked with UNSUPPORTED_ORG_TRANSFER!
+        let att_err = svc
+            .share_item_to_org_v2("item-attachment", "org-1", vec!["col-1".into()])
+            .await
+            .unwrap_err();
+        if cfg!(feature = "v2-create") {
+            assert!(
+                att_err.to_string().starts_with("UNSUPPORTED_ORG_TRANSFER:"),
+                "expected UNSUPPORTED_ORG_TRANSFER for attachment item, got: {att_err}"
+            );
+        } else {
+            assert!(
+                att_err.to_string().contains("read-only"),
+                "expected read-only error for attachment item on v2-preview build, got: {att_err}"
+            );
         }
     }
 }

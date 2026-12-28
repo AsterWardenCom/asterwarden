@@ -242,6 +242,7 @@ export interface ResolveUnconfirmedOpOptions {
 
 export interface VaultSnapshot {
   readOnly?: boolean;
+  hasPremium?: boolean;
   encryptionVersion?: 1 | 2;
   serverVersion?: string | null;
   v2Create?: boolean;

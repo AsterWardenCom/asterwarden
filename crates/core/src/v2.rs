@@ -164,6 +164,14 @@ fn cipher_cache_digest(raw: &V2Cipher) -> [u8; 32] {
     feed_opt(&mut hasher, raw.revision_date.as_deref());
     feed_opt(&mut hasher, raw.deleted_date.as_deref());
     feed_opt(&mut hasher, raw.archived_date.as_deref());
+    match &raw.attachments {
+        Some(v) => {
+            hasher.update([1u8]);
+            let serialized = v.to_string();
+            feed_str(&mut hasher, &serialized);
+        }
+        None => hasher.update([0u8]),
+    }
     hasher.finalize().into()
 }
 
@@ -263,6 +271,23 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn approve_auth_request(&self, public_key_b64: &str) -> Result<String, VaultError> {
+        let pub_der = STANDARD
+            .decode(public_key_b64.trim())
+            .map_err(|_| VaultError::Custom("无效的请求端公钥".into()))?;
+        let spki = bitwarden_crypto::SpkiPublicKeyBytes::from(pub_der);
+        let public_key = bitwarden_crypto::PublicKey::from_der(&spki)
+            .map_err(|_| VaultError::Custom("解析请求端公钥失败".into()))?;
+        let ctx = self.store.context();
+        #[allow(deprecated)]
+        let key = ctx.dangerous_get_symmetric_key(Slot::User).checked()?;
+        #[allow(deprecated)]
+        let encapsulated =
+            bitwarden_crypto::UnsignedSharedKey::encapsulate_key_unsigned(key, &public_key)
+                .checked()?;
+        Ok(encapsulated.to_string())
+    }
+
     pub(crate) fn wrap_send_seed(&self, seed: &[u8]) -> Result<String, VaultError> {
         let enc: EncString = OctetStreamBytes::from(seed.to_vec())
             .encrypt(&mut self.store.context(), Slot::User)
@@ -328,6 +353,60 @@ impl Session {
         res
     }
 
+    pub(crate) fn encrypt_attachment(
+        &self,
+        raw: &V2Cipher,
+        file_name: &str,
+        file_bytes: &[u8],
+    ) -> Result<(String, String, Vec<u8>), VaultError> {
+        let mut ctx = self.store.context();
+        let cipher_slot = ctx
+            .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
+            .checked()?;
+        let att_slot = ctx.generate_symmetric_key();
+        let enc_att_key = ctx
+            .wrap_symmetric_key(cipher_slot, att_slot)
+            .checked()?
+            .to_string();
+        let enc_file_name = file_name
+            .encrypt(&mut ctx, cipher_slot)
+            .checked()?
+            .to_string();
+        let enc_contents: EncString = OctetStreamBytes::from(file_bytes.to_vec())
+            .encrypt(&mut ctx, att_slot)
+            .checked()?;
+        let enc_blob = enc_contents.to_buffer().checked()?;
+        Ok((enc_file_name, enc_att_key, enc_blob))
+    }
+
+    pub(crate) fn decrypt_attachment(
+        &self,
+        raw: &V2Cipher,
+        enc_file_name: Option<&str>,
+        enc_att_key: Option<&str>,
+        enc_blob: &[u8],
+    ) -> Result<(String, Vec<u8>), VaultError> {
+        let mut ctx = self.store.context();
+        let cipher_slot = ctx
+            .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
+            .checked()?;
+        let file_name = enc_file_name
+            .filter(|s| !s.is_empty())
+            .and_then(|s| EncString::parse_strict(s).ok())
+            .and_then(|e| e.decrypt(&mut ctx, cipher_slot).ok())
+            .unwrap_or_else(|| "attachment.bin".into());
+        let content_slot = match enc_att_key.filter(|k| !k.is_empty()) {
+            Some(k) => {
+                let wrapped = EncString::parse_strict(k).checked()?;
+                ctx.unwrap_symmetric_key(cipher_slot, &wrapped).checked()?
+            }
+            None => cipher_slot,
+        };
+        let enc_contents = EncString::from_buffer(enc_blob).checked()?;
+        let plain_bytes: Vec<u8> = enc_contents.decrypt(&mut ctx, content_slot).checked()?;
+        Ok((file_name, plain_bytes))
+    }
+
     // Each temporary key slot lives for one item only. Publish nothing on partial failure.
     pub(crate) fn read(&self, sync: &SyncResponse, web_base: &str) -> Result<View, VaultError> {
         let data = sync.v2.as_ref().ok_or_else(invalid)?;
@@ -374,7 +453,7 @@ impl Session {
                     .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
                     .checked()?;
                 let content = open_content(raw, slot, &mut ctx)?;
-                let item = content.to_item(raw)?;
+                let item = content.to_item(raw, slot, &mut ctx)?;
                 newly_decrypted.push((
                     raw.id.clone(),
                     CachedCipherEntry {
@@ -553,7 +632,12 @@ pub use changes::ProjectChange;
 pub(crate) use changes::Plan;
 
 impl Content {
-    fn to_item(self, raw: &V2Cipher) -> Result<Option<VaultItem>, VaultError> {
+    fn to_item(
+        self,
+        raw: &V2Cipher,
+        slot: Slot,
+        ctx: &mut bitwarden_crypto::KeyStoreContext<KeySlotIds>,
+    ) -> Result<Option<VaultItem>, VaultError> {
         let ty = self.type_data["type"].as_str().ok_or_else(invalid)?;
         let cipher_type = match (ty, raw.cipher_type) {
             ("login", 1) => CipherType::Login,
@@ -651,11 +735,55 @@ impl Content {
             }).transpose()?,
             organization_id: None,
             collection_ids: vec![],
-            attachments: vec![],
+            attachments: decrypt_v2_attachments(raw, slot, ctx),
             password_history: self.extra.get("passwordHistory").filter(|v|!v.is_null())
                 .map(|v|serde_json::from_value(v.clone()).checked()).transpose()?.unwrap_or_default(),
         }))
     }
+}
+
+fn decrypt_v2_attachments(
+    raw: &V2Cipher,
+    slot: Slot,
+    ctx: &mut bitwarden_crypto::KeyStoreContext<KeySlotIds>,
+) -> Vec<DecryptedAttachment> {
+    let Some(arr) = raw.attachments.as_ref().and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let file_name = entry
+            .get("fileName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .and_then(|enc_name| EncString::parse_strict(enc_name).ok())
+            .and_then(|enc| enc.decrypt(ctx, slot).ok())
+            .unwrap_or_else(|| "附件".into());
+        let size_name = entry
+            .get("sizeName")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let size_bytes = entry.get("size").and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
+        let has_key = entry
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        out.push(DecryptedAttachment {
+            id: id.to_owned(),
+            file_name,
+            size_name,
+            size_bytes,
+            has_key,
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -879,5 +1007,105 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(view_fresh.items.len(), 1);
         assert_eq!(fresh_session.cache_stats(), (0, 1, 1));
+    }
+
+    #[test]
+    fn v2_attachment_encrypt_decrypt_roundtrip() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+
+        let session = Session::open(&sync, &master).unwrap();
+        // Prime cipher cache before adding attachment so we also verify digest invalidation.
+        let view_before = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert!(view_before.items[0].attachments.is_empty());
+
+        // Realistic Java KeyStore (.jks) binary header + arbitrary binary payload
+        let mut jks_payload = vec![0xfe, 0xed, 0xfe, 0xed, 0x00, 0x00, 0x00, 0x02];
+        jks_payload.extend((0u8..=255).cycle().take(2048));
+        let orig_name = "release-signing-keystore.jks";
+
+        let raw_cipher = sync.v2.as_ref().unwrap().ciphers[0].clone();
+        let (enc_name, enc_key, enc_blob) = session
+            .encrypt_attachment(&raw_cipher, orig_name, &jks_payload)
+            .unwrap();
+        assert_ne!(enc_name, orig_name);
+        assert!(!enc_key.is_empty());
+        assert!(!enc_blob.is_empty());
+
+        // Round-trip via EncString::from_buffer / decrypt_attachment
+        let (dec_name, dec_bytes) = session
+            .decrypt_attachment(&raw_cipher, Some(&enc_name), Some(&enc_key), &enc_blob)
+            .unwrap();
+        assert_eq!(dec_name, orig_name);
+        assert_eq!(dec_bytes, jks_payload);
+
+        // Attach metadata to V2Cipher and verify Session::read invalidates cache and decrypts attachments
+        sync.v2.as_mut().unwrap().ciphers[0].attachments = Some(json!([
+            {
+                "id": "att-jks-001",
+                "fileName": enc_name,
+                "size": enc_blob.len().to_string(),
+                "sizeName": "2.1 KB",
+                "key": enc_key,
+                "url": null
+            }
+        ]));
+        let view_after = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view_after.items[0].attachments.len(), 1);
+        let att = &view_after.items[0].attachments[0];
+        assert_eq!(att.id, "att-jks-001");
+        assert_eq!(att.file_name, orig_name);
+        assert_eq!(att.size_name, "2.1 KB");
+        assert_eq!(att.size_bytes, Some(enc_blob.len() as u64));
+        assert!(att.has_key);
+
+        // Deleting attachment from V2Cipher also invalidates the cache
+        sync.v2.as_mut().unwrap().ciphers[0].attachments = Some(json!([]));
+        let view_deleted = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert!(view_deleted.items[0].attachments.is_empty());
+    }
+
+    #[test]
+    fn v2_approve_auth_request_encapsulates_user_key() {
+        use bitwarden_crypto::{PrivateKey, PublicKeyEncryptionAlgorithm, UnsignedSharedKey};
+
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+        let session = Session::open(&sync, &master).unwrap();
+
+        let requester_priv = PrivateKey::make(PublicKeyEncryptionAlgorithm::RsaOaepSha1);
+        let spki = requester_priv.to_public_key().to_der().unwrap();
+        let pub_b64 = STANDARD.encode(spki.as_ref());
+
+        let encapsulated_str = session.approve_auth_request(&pub_b64).unwrap();
+        let shared: UnsignedSharedKey = encapsulated_str.parse().unwrap();
+        #[allow(deprecated)]
+        let recovered = shared.decapsulate_key_unsigned(&requester_priv).unwrap();
+
+        let ctx = session.store.context();
+        #[allow(deprecated)]
+        let expected = ctx.dangerous_get_symmetric_key(Slot::User).unwrap();
+        assert_eq!(
+            recovered.to_encoded().to_vec(),
+            expected.to_encoded().to_vec()
+        );
+
+        // Reject invalid base64 or malformed SPKI DER
+        assert!(session.approve_auth_request("!!!not-base64!!!").is_err());
+        assert!(session.approve_auth_request(&STANDARD.encode(b"bad-der")).is_err());
     }
 }

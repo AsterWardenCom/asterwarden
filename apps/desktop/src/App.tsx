@@ -1304,13 +1304,17 @@ export const App: React.FC = () => {
   };
 
   const handleDuplicate = async (id: string) => {
-    const res = await window.asterwarden.invoke<{ item: VaultItemSummary; snapshot: VaultSnapshot }>(
-      'duplicate_item',
-      { id },
-    );
-    setSnapshot(res.snapshot);
-    setSelectedItemId(res.item.id);
-    showToast(`${L('已创建副本', 'Duplicated')}: ${res.item.name}`);
+    try {
+      const res = await window.asterwarden.invoke<{ item: VaultItemSummary; snapshot: VaultSnapshot }>(
+        'duplicate_item',
+        { id },
+      );
+      setSnapshot(res.snapshot);
+      setSelectedItemId(res.item.id);
+      showToast(`${L('已创建副本', 'Duplicated')}: ${res.item.name}`);
+    } catch (e) {
+      showToast(localizeError(e));
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -1350,24 +1354,32 @@ export const App: React.FC = () => {
   const handleBatchMove = async (folderId: string | null) => {
     const ids = Array.from(batchSelected);
     if (ids.length === 0) return;
-    const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_move_folder', {
-      ids,
-      folderId,
-    });
-    setSnapshot(snap);
-    setBatchSelected(new Set());
-    setBatchMode(false);
-    showToast(`${L('已批量移动项目', 'Moved items')}: ${ids.length}`);
+    try {
+      const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_move_folder', {
+        ids,
+        folderId,
+      });
+      setSnapshot(snap);
+      setBatchSelected(new Set());
+      setBatchMode(false);
+      showToast(`${L('已批量移动项目', 'Moved items')}: ${ids.length}`);
+    } catch (e) {
+      showToast(localizeError(e));
+    }
   };
 
   const handleBatchDelete = async () => {
     const ids = Array.from(batchSelected);
     if (ids.length === 0) return;
-    const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_delete_items', { ids });
-    setSnapshot(snap);
-    setBatchSelected(new Set());
-    setBatchMode(false);
-    showToast(`${L('已批量移入回收站', 'Moved to Trash')}: ${ids.length}`);
+    try {
+      const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_delete_items', { ids });
+      setSnapshot(snap);
+      setBatchSelected(new Set());
+      setBatchMode(false);
+      showToast(`${L('已批量移入回收站', 'Moved to Trash')}: ${ids.length}`);
+    } catch (e) {
+      showToast(localizeError(e));
+    }
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {
@@ -1411,7 +1423,17 @@ export const App: React.FC = () => {
       setSnapshot(res.snapshot);
       showToast(L('加密附件上传成功', 'Encrypted attachment uploaded'));
     } catch (e) {
-      showToast(`${L('附件上传失败', 'Attachment upload failed')}: ${e}`);
+      const msg = String(e ?? '');
+      if (/premium/i.test(msg)) {
+        showToast(
+          L(
+            '非 Bitwarden Premium 用户无法使用此功能',
+            'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+          ),
+        );
+      } else {
+        showToast(`${L('附件上传失败', 'Attachment upload failed')}: ${e}`);
+      }
     }
   };
 
@@ -1456,7 +1478,17 @@ export const App: React.FC = () => {
       setSnapshot(res.snapshot);
       showToast(L('已使用组织密钥重加密并共享到组织', 'Re-encrypted and shared with organization'));
     } catch (e) {
-      showToast(`${L('共享失败', 'Share failed')}: ${e}`);
+      const raw = String(e ?? '');
+      if (raw.includes('UNSUPPORTED_ORG_TRANSFER')) {
+        showToast(
+          L(
+            '含二进制附件的 V2 项目请前往网页保险库共享到组织',
+            'V2 items with binary attachments must be shared to an organization in the Web Vault.',
+          ),
+        );
+      } else {
+        showToast(`${L('共享失败', 'Share failed')}: ${localizeError(e)}`);
+      }
     }
   };
 
@@ -1565,7 +1597,7 @@ export const App: React.FC = () => {
 
   const iconBaseUrl = resolveIconBaseUrl(snapshot.account);
   const isV2 = snapshot.encryptionVersion === 2;
-  const readOnly = Boolean(snapshot.readOnly);
+  const readOnly = Boolean(snapshot.readOnly || (isV2 && snapshot.v2Write === false));
   const persistentUnconfirmedWrites = snapshot.unconfirmedWrites ?? [];
   const hasUnconfirmedWrites =
     persistentUnconfirmedWrites.length > 0 ||
@@ -2097,7 +2129,7 @@ export const App: React.FC = () => {
                   {t('generator')}
                 </span>
               </button>
-              {!isV2 && <button
+              <button
                 onClick={() => leaveEditor(() => {
                   setNav({ kind: 'device_requests' });
                   setEditorMode({ open: false, item: null });
@@ -2114,7 +2146,7 @@ export const App: React.FC = () => {
                     {pendingAuthRequests.length}
                   </span>
                 )}
-              </button>}
+              </button>
             </div>
 
             {/* Folders */}
@@ -2552,7 +2584,7 @@ export const App: React.FC = () => {
                     </button>
                   ) : (
                     <>
-                      {!isV2 && <button
+                      {!readOnly && <button
                         onClick={() => {
                           setBatchMode((v) => !v);
                           setBatchSelected(new Set());
@@ -2889,7 +2921,7 @@ export const App: React.FC = () => {
             ) : selectedItem ? (
               <ItemDetail
                 readOnly={readOnly}
-                personalV2={isV2}
+                hasPremium={snapshot.hasPremium ?? true}
                 item={selectedItem}
                 iconBaseUrl={iconBaseUrl}
                 isTrashed={nav.kind === 'trash'}

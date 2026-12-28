@@ -318,7 +318,7 @@ export interface V2Cipher {
   archivedDate?: string | null;
   edit?: boolean;
   viewPassword?: boolean;
-  attachments?: unknown[] | null;
+  attachments?: RawAttachment[] | null;
 }
 
 export interface RawFolder {
@@ -341,6 +341,7 @@ export interface RawProfile {
   email: string;
   emailVerified?: boolean;
   premium?: boolean;
+  premiumFromOrganization?: boolean;
   key: string;
   privateKey?: string | null;
   accountKeys?: V2AccountKeys | null;
@@ -556,6 +557,7 @@ export interface VaultStateSnapshot {
   sends: VaultSend[];
   settings: UserSettings;
   iconBaseUrl: string;
+  hasPremium?: boolean;
   isV2?: boolean;
   encryptionVersion?: 1 | 2;
   serverVersion?: string | null;

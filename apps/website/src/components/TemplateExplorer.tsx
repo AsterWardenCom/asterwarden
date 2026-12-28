@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   BadgeCheck,
   CheckCircle2,
-  CreditCard,
   Database,
   Eye,
   EyeOff,
@@ -12,7 +11,6 @@ import {
   KeyRound,
   Landmark,
   Server,
-  ShieldCheck,
   Sparkles,
   Wallet,
   Wifi,
@@ -148,22 +146,6 @@ const TEMPLATES: TemplateDemo[] = [
       { name: 'Project', labelZh: '项目名称', labelEn: 'Project', value: 'aster-api-prod' },
       { name: 'Environment', labelZh: '环境', labelEn: 'Environment', value: 'production' },
       { name: 'Variables', labelZh: '变量内容', labelEn: 'Variables', value: 'JWT_SECRET=9a8f...3c2e\nREDIS_PASS=kL4#vR9!', hidden: true },
-    ],
-  },
-  {
-    id: 'recovery_codes',
-    zh: '2FA 恢复码',
-    en: '2FA Recovery',
-    accent: '#22c55e',
-    itemNameZh: 'GitHub 2FA 备用恢复码',
-    itemNameEn: 'GitHub 2FA Recovery Codes',
-    icon: ShieldCheck,
-    highlightZh: '自动网格化展示恢复码，支持逐条核销与复制',
-    highlightEn: 'Structured recovery code grid with one-click copy per code',
-    fields: [
-      { name: 'Service', labelZh: '服务名称', labelEn: 'Service', value: 'GitHub' },
-      { name: 'Account', labelZh: '关联账号', labelEn: 'Account', value: 'alex@acme.dev' },
-      { name: 'Recovery Codes', labelZh: '恢复码列表', labelEn: 'Recovery Codes', value: 'a94f-2c18  7b3e-90d4  41cf-8e2a  d509-1a7c', hidden: true },
     ],
   },
   {

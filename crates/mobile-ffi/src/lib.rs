@@ -279,6 +279,7 @@ fn snapshot_json(v: &VaultService) -> Value {
         "status": status,
         "accountId": v.active_account_id(),
         "readOnly": v.is_read_only(),
+        "hasPremium": v.has_premium(),
         "encryptionVersion": v.encryption_version(),
         "serverVersion": v.account().and_then(|a| a.server_version.clone()),
         "v2Create": v2_create_enabled(v),

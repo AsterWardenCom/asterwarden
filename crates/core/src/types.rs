@@ -279,6 +279,10 @@ pub struct RawProfile {
     pub key: String,
     pub private_key: Option<String>,
     pub organizations: Option<Vec<RawOrganization>>,
+    #[serde(default)]
+    pub premium: bool,
+    #[serde(default)]
+    pub premium_from_organization: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

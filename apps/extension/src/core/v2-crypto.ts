@@ -16,16 +16,23 @@ import { cborDecode, cborEncode, CborTag, cborToPlain, type CborKey, type CborVa
 import {
   decryptToBytes,
   decryptToString,
+  encryptBytes,
+  encryptString,
   fromBase64,
+  generateSymmetricKey,
   makeSymmetricKeyFromBytes,
   rsaDecrypt,
+  rsaOaepSha1Encrypt,
   stretchMasterKey,
   toBase64,
+  zeroize,
   type SymmetricCryptoKey,
 } from './crypto';
+import { decryptBinaryBuffer, encryptBinaryBuffer } from './send-crypto';
 import { decryptCipher } from './cipher-mapper';
 import {
   CipherType,
+  type DecryptedAttachment,
   type DecryptedCard,
   type DecryptedField,
   type DecryptedIdentity,
@@ -34,6 +41,8 @@ import {
   type DecryptedSshKey,
   type FieldType,
   type KdfConfig,
+  type RawAttachment,
+  type RawCipher,
   type RawFolder,
   type RawOrganization,
   type SyncResponse,
@@ -692,8 +701,12 @@ export class V2Session {
     return new V2Session(key);
   }
 
-  serializeKey(): Uint8Array {
+  exportUserKeyCoseBytes(): Uint8Array {
     return encodeSymmetricCoseKey(this.userKey);
+  }
+
+  serializeKey(): Uint8Array {
+    return this.exportUserKeyCoseBytes();
   }
 
   async verifyAccount(sync: SyncResponse, expectedUserKeyId?: string | null): Promise<void> {
@@ -790,7 +803,7 @@ export class V2Session {
     return plaintext;
   }
 
-  private async unwrapItemKey(wrappedKey: string): Promise<V2SymmetricKey | SymmetricCryptoKey> {
+  async unwrapItemKey(wrappedKey: string): Promise<V2SymmetricKey | SymmetricCryptoKey> {
     const { plaintext, header } = await decryptCoseEncrypt0(
       parseType7Bytes(wrappedKey),
       this.userKey,
@@ -836,6 +849,14 @@ export class V2Session {
   async openCipherContent(raw: V2Cipher): Promise<V2ContentBlob> {
     if (!raw.key || !raw.data) throw new Error('Missing V2 cipher key or data');
     const itemKey = await this.unwrapItemKey(raw.key);
+    return this.openCipherContentWithKey(raw, itemKey);
+  }
+
+  private async openCipherContentWithKey(
+    raw: V2Cipher,
+    itemKey: V2SymmetricKey | SymmetricCryptoKey,
+  ): Promise<V2ContentBlob> {
+    if (!raw.data) throw new Error('Missing V2 cipher key or data');
     const sealed = JSON.parse(raw.data) as {
       format_version: number;
       wrapped_cek: string;
@@ -1075,13 +1096,16 @@ export class V2Session {
         continue;
       }
       try {
-        const content = await this.openCipherContent(raw as unknown as V2Cipher);
-        const item = contentToVaultItem(content, raw as unknown as V2Cipher);
+        const rawV2 = raw as unknown as V2Cipher;
+        const itemKey = await this.unwrapItemKey(rawV2.key);
+        const content = await this.openCipherContentWithKey(rawV2, itemKey);
+        const item = contentToVaultItem(content, rawV2);
         if (!item) {
           skippedItemsCount++;
           decryptWarnings.push('v2_cipher_unsupported_type');
           continue;
         }
+        item.attachments = await decryptV2CipherAttachments(raw.attachments, itemKey);
         if (item.deletedDate) trashedItems.push(item);
         else items.push(item);
       } catch {
@@ -1333,6 +1357,235 @@ export function mergeItemIntoV2Content(
     linkedId: f.linkedId ?? null,
   }));
   return next;
+}
+
+// ============================================================================
+// V2 Encrypted Attachments (COSE_Encrypt0 type 7 + legacy type 2 fallback)
+// ============================================================================
+
+async function decryptStringWithKey(
+  enc: string | null | undefined,
+  key: V2SymmetricKey | SymmetricCryptoKey,
+): Promise<string> {
+  if (!enc) return '';
+  if (enc.startsWith('7.')) {
+    if (!('alg' in key)) throw new Error('Type 7 string requires COSE key');
+    const { plaintext } = await decryptCoseEncrypt0(parseType7Bytes(enc), key);
+    return utf8Dec.decode(plaintext);
+  }
+  if ('alg' in key) throw new Error('Legacy EncString requires CBC-HMAC key');
+  return decryptToString(enc, key);
+}
+
+async function decryptV2CipherAttachments(
+  rawAttachments: RawAttachment[] | null | undefined,
+  itemKey: V2SymmetricKey | SymmetricCryptoKey,
+): Promise<DecryptedAttachment[]> {
+  const attachments: DecryptedAttachment[] = [];
+  if (!rawAttachments?.length) return attachments;
+  for (const att of rawAttachments) {
+    let fileName = 'attachment.bin';
+    try {
+      const dec = await decryptStringWithKey(att.fileName, itemKey);
+      if (dec) fileName = dec;
+    } catch {
+      // fallback to attachment.bin
+    }
+    attachments.push({
+      id: att.id,
+      fileName,
+      sizeName: att.sizeName || (att.size ? `${att.size} B` : ''),
+      sizeBytes: typeof att.size === 'number' ? att.size : Number(att.size) || null,
+      hasKey: Boolean(att.key),
+    });
+  }
+  return attachments;
+}
+
+function zeroizeKey(key: V2SymmetricKey | SymmetricCryptoKey): void {
+  if ('alg' in key) {
+    zeroize(key.keyBytes);
+  } else {
+    zeroize(key.raw);
+    zeroize(key.encKey);
+    zeroize(key.macKey);
+  }
+}
+
+export async function encryptV2Attachment(
+  session: V2Session,
+  rawCipher: Pick<RawCipher, 'key'>,
+  fileName: string,
+  fileBytes: Uint8Array,
+): Promise<{
+  encryptedFileName: string;
+  encryptedKey: string;
+  encryptedBlob: Uint8Array;
+}> {
+  if (!rawCipher.key) {
+    throw new Error('Missing V2 cipher key');
+  }
+  const cipherKey = await session.unwrapItemKey(rawCipher.key);
+  const effectiveName = fileName || 'attachment.bin';
+
+  try {
+    if ('alg' in cipherKey) {
+      const attKey = makeSymmetricKey(ALG_XAES_256_GCM);
+      try {
+        const wrapHdr = new Map<CborKey, CborValue>([
+          [HDR_KID, cipherKey.keyId],
+          [HDR_CONTENT_TYPE, COAP_COSE_KEY],
+        ]);
+        const wrappedAttKey = await encryptCoseEncrypt0(
+          wrapHdr,
+          encodeSymmetricCoseKey(attKey),
+          cipherKey,
+        );
+        const encryptedKey = `7.${toBase64(wrappedAttKey)}`;
+
+        const nameHdr = new Map<CborKey, CborValue>([
+          [HDR_KID, cipherKey.keyId],
+          [HDR_CONTENT_TYPE, CONTENT_TYPE_PADDED_UTF8],
+        ]);
+        const encNameBytes = await encryptCoseEncrypt0(
+          nameHdr,
+          utf8Enc.encode(effectiveName),
+          cipherKey,
+        );
+        const encryptedFileName = `7.${toBase64(encNameBytes)}`;
+
+        const dataHdr = new Map<CborKey, CborValue>([
+          [HDR_KID, attKey.keyId],
+          [HDR_CONTENT_TYPE, COAP_OCTET_STREAM],
+        ]);
+        const coseBytes = await encryptCoseEncrypt0(dataHdr, fileBytes, attKey);
+        const encryptedBlob = new Uint8Array(1 + coseBytes.length);
+        encryptedBlob[0] = 7;
+        encryptedBlob.set(coseBytes, 1);
+
+        return { encryptedFileName, encryptedKey, encryptedBlob };
+      } finally {
+        zeroize(attKey.keyBytes);
+      }
+    }
+
+    // Legacy 64-byte CBC-HMAC cipher key wrapped inside a V2 cipher
+    const attKey = generateSymmetricKey();
+    try {
+      const encryptedKey = await encryptBytes(attKey.raw, cipherKey);
+      const encryptedFileName = await encryptString(effectiveName, cipherKey);
+      const encryptedBlob = await encryptBinaryBuffer(fileBytes, attKey);
+      return { encryptedFileName, encryptedKey, encryptedBlob };
+    } finally {
+      zeroizeKey(attKey);
+    }
+  } finally {
+    zeroizeKey(cipherKey);
+  }
+}
+
+export async function decryptV2Attachment(
+  session: V2Session,
+  rawCipher: Pick<RawCipher, 'key'>,
+  encFileName: string | null | undefined,
+  encAttKey: string | null | undefined,
+  encBlob: Uint8Array,
+): Promise<{ fileName: string; bytes: Uint8Array }> {
+  if (!rawCipher.key) {
+    throw new Error('Missing V2 cipher key');
+  }
+  const cipherKey = await session.unwrapItemKey(rawCipher.key);
+  let attKey: V2SymmetricKey | SymmetricCryptoKey = cipherKey;
+
+  try {
+    let fileName = 'attachment.bin';
+    try {
+      const dec = await decryptStringWithKey(encFileName, cipherKey);
+      if (dec) fileName = dec;
+    } catch {
+      // fallback to attachment.bin
+    }
+
+    if (encAttKey) {
+      if (encAttKey.startsWith('7.')) {
+        if (!('alg' in cipherKey)) {
+          throw new Error('Type 7 attachment key requires COSE cipher key');
+        }
+        const { plaintext, header } = await decryptCoseEncrypt0(
+          parseType7Bytes(encAttKey),
+          cipherKey,
+        );
+        if (header.get(HDR_CONTENT_TYPE) === COAP_COSE_KEY) {
+          attKey = parseSymmetricCoseKey(plaintext);
+        } else if (plaintext.length === 64) {
+          attKey = makeSymmetricKeyFromBytes(plaintext);
+        } else if (plaintext.length > 64) {
+          attKey = parseSymmetricCoseKey(unpadBytes(plaintext));
+        } else {
+          throw new Error('Unsupported V2 attachment key format');
+        }
+      } else if (
+        encAttKey.startsWith('2.') ||
+        encAttKey.startsWith('0.') ||
+        encAttKey.startsWith('1.')
+      ) {
+        if ('alg' in cipherKey) {
+          throw new Error('Legacy attachment key requires CBC-HMAC cipher key');
+        }
+        const raw = await decryptToBytes(encAttKey, cipherKey);
+        if (raw.length === 64) {
+          attKey = makeSymmetricKeyFromBytes(raw);
+        } else if (raw.length > 64) {
+          attKey = parseSymmetricCoseKey(unpadBytes(raw));
+        } else {
+          throw new Error('Unsupported legacy attachment key format');
+        }
+      } else {
+        throw new Error('Unsupported attachment key format');
+      }
+    }
+
+    if (encBlob.length < 2) {
+      throw new Error('加密附件数据不完整');
+    }
+    if (encBlob[0] === 7) {
+      if (!('alg' in attKey)) {
+        throw new Error('Type 7 attachment payload requires COSE attachment key');
+      }
+      const { plaintext } = await decryptCoseEncrypt0(encBlob.subarray(1), attKey);
+      return { fileName, bytes: plaintext };
+    }
+    if (encBlob[0] === 2 || encBlob[0] === 0) {
+      if ('alg' in attKey) {
+        throw new Error('Legacy attachment payload requires CBC-HMAC attachment key');
+      }
+      const plaintext = await decryptBinaryBuffer(encBlob, attKey);
+      return { fileName, bytes: plaintext };
+    }
+    throw new Error(`不支持的附件加密格式 (${encBlob[0]})`);
+  } finally {
+    if (attKey !== cipherKey) {
+      zeroizeKey(attKey);
+    }
+    zeroizeKey(cipherKey);
+  }
+}
+
+/**
+ * Encapsulate a V2 session's serialized COSE_Key bytes for a Login-with-Device
+ * auth request approval using RSA-OAEP-SHA1 (`4.<base64>`), matching official
+ * Bitwarden `UnsignedSharedKey::encapsulate_key_unsigned` for V2 sessions.
+ */
+export async function encapsulateUserKeyForAuthRequest(
+  session: V2Session,
+  publicKeySpkiB64: string,
+): Promise<string> {
+  const coseKeyBytes = session.exportUserKeyCoseBytes();
+  try {
+    return await rsaOaepSha1Encrypt(publicKeySpkiB64.trim(), coseKeyBytes);
+  } finally {
+    zeroize(coseKeyBytes);
+  }
 }
 
 // Re-export helpers for tests & folder comparison

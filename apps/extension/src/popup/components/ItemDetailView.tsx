@@ -172,6 +172,7 @@ export function ItemDetailView({
   onCopy,
   onShareToOrg,
   onUpdateCollections,
+  hasPremium = true,
   onUploadAttachment,
   onDownloadAttachment,
   onDeleteAttachment,
@@ -195,6 +196,7 @@ export function ItemDetailView({
   onCopy: (val: string, label: string) => void;
   onShareToOrg?: (orgId: string, collectionIds: string[]) => Promise<void>;
   onUpdateCollections?: (collectionIds: string[]) => Promise<void>;
+  hasPremium?: boolean;
   onUploadAttachment?: (file: File) => Promise<void>;
   onDownloadAttachment?: (att: DecryptedAttachment) => Promise<void>;
   onDeleteAttachment?: (attachmentId: string) => Promise<void>;
@@ -734,7 +736,9 @@ export function ItemDetailView({
         )}
 
         {/* ENCRYPTED ATTACHMENTS (Upload + Decrypt Download + Delete) */}
-        {!item.deletedDate && (onUploadAttachment || (item.attachments?.length ?? 0) > 0) && (
+        {!item.deletedDate && (onUploadAttachment || (item.attachments?.length ?? 0) > 0) && (() => {
+          const requiresPremiumForUpload = !hasPremium && !item.organizationId;
+          return (
           <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 px-3.5 py-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -761,9 +765,17 @@ export function ItemDetailView({
                   />
                   <button
                     type="button"
-                    disabled={uploadingAtt}
+                    disabled={uploadingAtt || requiresPremiumForUpload}
+                    title={
+                      requiresPremiumForUpload
+                        ? L(
+                            '非 Bitwarden Premium 用户无法使用此功能',
+                            'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                          )
+                        : undefined
+                    }
                     onClick={() => attFileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {uploadingAtt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
                     {uploadingAtt ? L('上传中...', 'Uploading...') : L('上传附件', 'Attach file')}
@@ -771,6 +783,14 @@ export function ItemDetailView({
                 </>
               )}
             </div>
+            {requiresPremiumForUpload && onUploadAttachment && item.edit && (
+              <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400/90">
+                {L(
+                  '非 Bitwarden Premium 用户无法使用此功能',
+                  'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                )}
+              </p>
+            )}
             {(item.attachments?.length ?? 0) > 0 && (
               <div className="space-y-1.5">
                 {item.attachments!.map((att) => (
@@ -822,7 +842,8 @@ export function ItemDetailView({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* PASSWORD HISTORY */}
         {(item.passwordHistory?.length ?? 0) > 0 && (

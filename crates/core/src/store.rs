@@ -458,6 +458,8 @@ pub fn build_encrypted_demo_state() -> Result<(EncryptedDiskState, SymmetricKey)
             key: protected_user_key.clone(),
             private_key: None,
             organizations: None,
+            premium: true,
+            premium_from_organization: false,
         },
         folders,
         collections: vec![],

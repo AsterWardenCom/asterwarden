@@ -297,6 +297,8 @@ class AppI18n(val pref: String) {
                 l("项目或文件夹已在其他设备变更，请同步后重新打开", "Item or folder changed elsewhere. Sync and reopen it.")
             "v2_web_edit" in lower ->
                 l("此项目含有受保护或暂不支持的内容，请在网页保险库编辑", "Use the web vault to edit this item with protected or unsupported content.")
+            "unsupported_org_transfer" in lower ->
+                l("含二进制附件的 V2 项目请前往网页保险库共享到组织", "V2 items with binary attachments must be shared to an organization in the Web Vault.")
             "429" in lower || "too many requests" in lower || "slow down" in lower ->
                 l("请求过于频繁，服务器已限流（429），请稍候 1 分钟后再试", "Too many requests (429). Please wait a minute and try again.")
             "invalid_client_version" in lower || "please update your app to continue using bitwarden" in lower ->
@@ -318,6 +320,8 @@ class AppI18n(val pref: String) {
                 l("设备授权已失效或网络 IP 变更，请重新发起请求", "Device approval expired or IP changed. Please try again.")
             "two-step token is invalid" in lower || "invalid two factor" in lower ->
                 l("两步验证码无效或已过期，请重试", "Invalid or expired two-step verification code.")
+            "premium status is required" in lower || "requires premium" in lower ->
+                l("非 Bitwarden Premium 用户无法使用此功能", "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments")
             "401" in lower || "unauthorized" in lower ->
                 l("登录会话已过期，请重新登录", "Session expired. Please sign in again.")
             "403" in lower || "forbidden" in lower ->

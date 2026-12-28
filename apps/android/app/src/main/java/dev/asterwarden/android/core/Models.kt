@@ -340,6 +340,7 @@ data class VaultSnapshot(
     val status: String = "logged_out", // logged_out | locked | unlocked
     val accountId: String? = null,
     val readOnly: Boolean = false,
+    val hasPremium: Boolean = true,
     val encryptionVersion: Int = 1,
     val serverVersion: String? = null,
     val v2Create: Boolean = false,

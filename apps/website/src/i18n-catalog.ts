@@ -1659,28 +1659,28 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Empreinte SHA-256",
     "de": "SHA-256-Fingerabdruck"
   },
-  "11 Smart Templates · Wallets, Code Signing, DB & .env": {
-    "zh-TW": "11 種內建擴充範本 · 含加密錢包、簽章憑證與 .env",
-    "ja": "11種類のスマートテンプレート · ウォレット・コード署名・DB・.env",
-    "ko": "11가지 스마트 템플릿 · 지갑, 코드 서명, DB 및 .env",
-    "es": "11 plantillas inteligentes · Billeteras, firma de código, BD y .env",
-    "fr": "11 modèles intelligents · Portefeuilles, signature de code, BDD et .env",
-    "de": "11 smarte Vorlagen · Wallets, Code-Signierung, DB & .env"
+  "10 Smart Templates · Wallets, Code Signing, DB & .env": {
+    "zh-TW": "10 種內建擴充範本 · 含加密錢包、簽章憑證與 .env",
+    "ja": "10種類のスマートテンプレート · ウォレット・コード署名・DB・.env",
+    "ko": "10가지 스마트 템플릿 · 지갑, 코드 서명, DB 및 .env",
+    "es": "10 plantillas inteligentes · Billeteras, firma de código, BD y .env",
+    "fr": "10 modèles intelligents · Portefeuilles, signature de code, BDD et .env",
+    "de": "10 smarte Vorlagen · Wallets, Code-Signierung, DB & .env"
   },
-  "Click any template below to inspect both its Aster Warden structured view and the underlying standard Bitwarden Cipher DTO. Includes 11 built-in templates (with BIP-39 Wallets & Code Signing) plus synced Custom Templates.": {
-    "zh-TW": "點擊下方任意範本，即可對比 Aster Warden 結構化檢視與底層標準 Bitwarden Cipher DTO。內建 11 種範本（含 BIP-39 加密錢包與程式碼簽章憑證）與跨端同步自訂範本。",
-    "ja": "下のテンプレートをクリックすると、Aster Warden の構造化ビューと標準 Bitwarden Cipher DTO を比較できます。11種類の内蔵テンプレート（BIP-39 ウォレット・コード署名対応）と同期カスタムテンプレートを搭載。",
-    "ko": "아래 템플릿을 클릭해 Aster Warden 구조화 보기와 표준 Bitwarden Cipher DTO를 비교하세요. 11가지 내장 템플릿(BIP-39 지갑 및 코드 서명 포함)과 동기화되는 사용자 지정 템플릿을 제공합니다.",
-    "es": "Haz clic en cualquier plantilla para comparar la vista estructurada de Aster Warden con el DTO estándar de Bitwarden. Incluye 11 plantillas integradas (con billeteras BIP-39 y firma de código) más plantillas personalizadas.",
-    "fr": "Cliquez sur un modèle pour comparer la vue structurée d'Aster Warden au DTO Bitwarden standard. Inclut 11 modèles intégrés (portefeuilles BIP-39 & signature de code) et des modèles personnalisés synchronisés.",
-    "de": "Klicke auf eine Vorlage, um die strukturierte Ansicht mit dem Standard-Bitwarden-DTO zu vergleichen. Enthält 11 integrierte Vorlagen (inkl. BIP-39-Wallets & Code-Signierung) plus synchronisierte eigene Vorlagen."
+  "Click any template below to inspect both its Aster Warden structured view and the underlying standard Bitwarden Cipher DTO. Includes 10 built-in templates (with BIP-39 Wallets & Code Signing) plus synced Custom Templates.": {
+    "zh-TW": "點擊下方任意範本，即可對比 Aster Warden 結構化檢視與底層標準 Bitwarden Cipher DTO。內建 10 種範本（含 BIP-39 加密錢包與程式碼簽章憑證）與跨端同步自訂範本。",
+    "ja": "下のテンプレートをクリックすると、Aster Warden の構造化ビューと標準 Bitwarden Cipher DTO を比較できます。10種類の内蔵テンプレート（BIP-39 ウォレット・コード署名対応）と同期カスタムテンプレートを搭載。",
+    "ko": "아래 템플릿을 클릭해 Aster Warden 구조화 보기와 표준 Bitwarden Cipher DTO를 비교하세요. 10가지 내장 템플릿(BIP-39 지갑 및 코드 서명 포함)과 동기화되는 사용자 지정 템플릿을 제공합니다.",
+    "es": "Haz clic en cualquier plantilla para comparar la vista estructurada de Aster Warden con el DTO estándar de Bitwarden. Incluye 10 plantillas integradas (con billeteras BIP-39 y firma de código) más plantillas personalizadas.",
+    "fr": "Cliquez sur un modèle pour comparer la vue structurée d'Aster Warden au DTO Bitwarden standard. Inclut 10 modèles intégrés (portefeuilles BIP-39 & signature de code) et des modèles personnalisés synchronisés.",
+    "de": "Klicke auf eine Vorlage, um die strukturierte Ansicht mit dem Standard-Bitwarden-DTO zu vergleichen. Enthält 10 integrierte Vorlagen (inkl. BIP-39-Wallets & Code-Signierung) plus synchronisierte eigene Vorlagen."
   },
-  "Full support for 11 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.": {
-    "zh-TW": "完整支援 11 大範本（含程式碼簽章憑證）、自訂範本、Argon2id 產生器、文字/檔案 Send 與 CXP / .1pux 匯出。",
-    "ja": "11種類のスマートテンプレート（コード署名含む）、カスタムテンプレート、Argon2id 生成器、Send、CXP/.1pux エクスポートに完全対応。",
-    "ko": "11가지 스마트 템플릿(코드 서명 포함), 사용자 지정 템플릿, Argon2id 생성기, Send 및 CXP/.1pux 내보내기를 완벽 지원합니다.",
-    "es": "Soporte completo para 11 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
-    "fr": "Prise en charge complète de 11 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
-    "de": "Volle Unterstützung für 11 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
+  "Full support for 10 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.": {
+    "zh-TW": "完整支援 10 大範本（含程式碼簽章憑證）、自訂範本、Argon2id 產生器、文字/檔案 Send 與 CXP / .1pux 匯出。",
+    "ja": "10種類のスマートテンプレート（コード署名含む）、カスタムテンプレート、Argon2id 生成器、Send、CXP/.1pux エクスポートに完全対応。",
+    "ko": "10가지 스마트 템플릿(코드 서명 포함), 사용자 지정 템플릿, Argon2id 생성기, Send 및 CXP/.1pux 내보내기를 완벽 지원합니다.",
+    "es": "Soporte completo para 10 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
+    "fr": "Prise en charge complète de 10 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
+    "de": "Volle Unterstützung für 10 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
   }
 };

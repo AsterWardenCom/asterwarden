@@ -9066,5 +9066,45 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Solicitar de nuevo la contraseña maestra para ver o copiar secretos",
     "fr": "Demander à nouveau le mot de passe principal pour voir ou copier les secrets",
     "de": "Master-Passwort erneut abfragen, bevor Geheimnisse angezeigt oder kopiert werden"
+  },
+  "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments": {
+    "zh-TW": "非 Bitwarden Premium 使用者無法使用此功能",
+    "ja": "添付ファイルのアップロードには Bitwarden Premium（またはセルフホスト Vaultwarden）が必要です",
+    "ko": "첨부 파일 업로드에는 Bitwarden Premium(또는 자체 호스팅 Vaultwarden)이 필요합니다",
+    "es": "Requiere Bitwarden Premium (o Vaultwarden autoalojado) para subir archivos adjuntos",
+    "fr": "Nécessite Bitwarden Premium (ou Vaultwarden auto-hébergé) pour téléverser des pièces jointes",
+    "de": "Erfordert Bitwarden Premium (oder selbst gehostetes Vaultwarden) zum Hochladen von Anhängen"
+  },
+  "End-to-end encrypted file storage for certificates, keys, and documents": {
+    "zh-TW": "支援端對端加密儲存憑證、金鑰等檔案",
+    "ja": "証明書・鍵・ドキュメントなどのファイルをエンドツーエンド暗号化して保存できます",
+    "ko": "인증서, 키 및 문서 파일을 종단간 암호화하여 안전하게 보관합니다",
+    "es": "Almacenamiento de archivos cifrado de extremo a extremo para certificados, claves y documentos",
+    "fr": "Stockage de fichiers chiffré de bout en bout pour certificats, clés et documents",
+    "de": "Ende-zu-Ende-verschlüsselter Dateispeicher für Zertifikate, Schlüssel und Dokumente"
+  },
+  "Upload encrypted signing files (.jks, .p12, .p8, .pfx, .mobileprovision)": {
+    "zh-TW": "支援加密上傳簽章憑證檔案（.jks / .p12 / .p8 / .pfx / .mobileprovision）",
+    "ja": "署名ファイル（.jks / .p12 / .p8 / .pfx / .mobileprovision）を暗号化してアップロードできます",
+    "ko": "암호화된 서명 파일(.jks, .p12, .p8, .pfx, .mobileprovision)을 업로드할 수 있습니다",
+    "es": "Sube archivos de firma cifrados (.jks, .p12, .p8, .pfx, .mobileprovision)",
+    "fr": "Téléversez des fichiers de signature chiffrés (.jks, .p12, .p8, .pfx, .mobileprovision)",
+    "de": "Verschlüsselte Signaturdateien hochladen (.jks, .p12, .p8, .pfx, .mobileprovision)"
+  },
+  "V2 items with binary attachments must be shared to an organization in the Web Vault.": {
+    "zh-TW": "含二進位附件的 V2 項目請前往網頁保險庫共用至組織。",
+    "ja": "バイナリ添付ファイルを含む V2 項目は Web 保管庫から組織に共有してください。",
+    "ko": "바이너리 첨부 파일이 포함된 V2 항목은 웹 금고에서 조직으로 공유해야 합니다.",
+    "es": "Los elementos V2 con archivos adjuntos binarios deben compartirse con una organización desde la bóveda web.",
+    "fr": "Les éléments V2 contenant des pièces jointes binaires doivent être partagés vers une organisation depuis le coffre web.",
+    "de": "V2-Einträge mit binären Anhängen müssen im Web-Tresor für eine Organisation freigegeben werden."
+  },
+  "Account encryption migration and advanced vault settings can be managed in the Web Vault.": {
+    "zh-TW": "帳戶加密版本升級與進階保險庫設定可在網頁保險庫中管理。",
+    "ja": "アカウント暗号化の移行や高度な保管庫設定は Web 保管庫で管理できます。",
+    "ko": "계정 암호화 마이그레이션 및 고급 금고 설정은 웹 금고에서 관리할 수 있습니다.",
+    "es": "La migración de cifrado de cuenta y los ajustes avanzados de la bóveda se gestionan en la bóveda web.",
+    "fr": "La migration du chiffrement de compte et les paramètres avancés du coffre peuvent être gérés dans le coffre web.",
+    "de": "Die Migration der Kontoverschlüsselung und erweiterte Tresoreinstellungen können im Web-Tresor verwaltet werden."
   }
 };

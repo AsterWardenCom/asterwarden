@@ -102,6 +102,7 @@ impl EngineRuntime {
             "status": status,
             "account": svc.account(),
             "readOnly": svc.is_read_only(),
+            "hasPremium": svc.has_premium(),
             "encryptionVersion": svc.encryption_version(),
             "serverVersion": svc.account().and_then(|a| a.server_version.clone()),
             "v2Create": v2_create,
@@ -1157,12 +1158,69 @@ async fn dispatch_rpc(
         }
 
         "duplicate_item" => {
-            let id = params["id"].as_str().unwrap_or("");
+            let id = params["id"].as_str().unwrap_or("").to_string();
+            let is_v2 = engine.vault.lock().await.is_v2_session();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, copy) = {
+                        let svc = engine.vault.lock().await;
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "尚未登录任何账号".to_string())?;
+                        let orig = svc
+                            .items
+                            .iter()
+                            .find(|i| i.id == id)
+                            .ok_or_else(|| "项目不存在".to_string())?;
+                        (account, VaultService::prepare_duplicate_item(orig))
+                    };
+                    let dup = if copy.organization_id.is_some() {
+                        engine
+                            .vault
+                            .lock()
+                            .await
+                            .save_org_item_v2(copy)
+                            .await
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        let new_id = VaultService::change_project(
+                            &engine.vault,
+                            &account,
+                            asterwarden_core::ProjectChange::Save {
+                                item: Box::new(copy),
+                            },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        engine
+                            .vault
+                            .lock()
+                            .await
+                            .items
+                            .iter()
+                            .find(|i| i.id == new_id)
+                            .cloned()
+                            .ok_or_else(|| "复制后未找到项目".to_string())?
+                    };
+                    engine.emit_vault_updated().await;
+                    return Ok(json!({
+                        "item": quick::list_item(&dup),
+                        "snapshot": engine.snapshot().await
+                    }));
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    let _ = id;
+                    return Err("当前构建未启用 V2 写入能力（仅支持只读预览）".into());
+                }
+            }
             let dup = engine
                 .vault
                 .lock()
                 .await
-                .duplicate_item(id)
+                .duplicate_item(&id)
                 .await
                 .map_err(|e| e.to_string())?;
             engine.flush_notify.notify_one();
@@ -1284,6 +1342,50 @@ async fn dispatch_rpc(
             let ids: Vec<String> =
                 serde_json::from_value(params["ids"].clone()).map_err(|e| e.to_string())?;
             let folder_id = params["folderId"].as_str().map(str::to_string);
+            let is_v2 = engine.vault.lock().await.is_v2_session();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, personal_ids, org_ids) = {
+                        let svc = engine.vault.lock().await;
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "尚未登录任何账号".to_string())?;
+                        let (personal_ids, org_ids) =
+                            svc.split_v2_batch_ids(&ids).map_err(|e| e.to_string())?;
+                        (account, personal_ids, org_ids)
+                    };
+                    if !personal_ids.is_empty() {
+                        VaultService::change_project(
+                            &engine.vault,
+                            &account,
+                            asterwarden_core::ProjectChange::BatchMoveFolder {
+                                ids: personal_ids,
+                                folder_id: folder_id.clone(),
+                            },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
+                    if !org_ids.is_empty() {
+                        engine
+                            .vault
+                            .lock()
+                            .await
+                            .batch_move_folder_org_v2(&org_ids, folder_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    engine.emit_vault_updated().await;
+                    return Ok(engine.snapshot().await);
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    let _ = (ids, folder_id);
+                    return Err("当前构建未启用 V2 写入能力（仅支持只读预览）".into());
+                }
+            }
             engine
                 .vault
                 .lock()
@@ -1294,9 +1396,50 @@ async fn dispatch_rpc(
             Ok(engine.snapshot().await)
         }
 
-        "batch_delete_items" => {
+        "batch_delete_items" | "batch_soft_delete" => {
             let ids: Vec<String> =
                 serde_json::from_value(params["ids"].clone()).map_err(|e| e.to_string())?;
+            let is_v2 = engine.vault.lock().await.is_v2_session();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, personal_ids, org_ids) = {
+                        let svc = engine.vault.lock().await;
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "尚未登录任何账号".to_string())?;
+                        let (personal_ids, org_ids) =
+                            svc.split_v2_batch_ids(&ids).map_err(|e| e.to_string())?;
+                        (account, personal_ids, org_ids)
+                    };
+                    if !personal_ids.is_empty() {
+                        VaultService::change_project(
+                            &engine.vault,
+                            &account,
+                            asterwarden_core::ProjectChange::BatchSoftDelete { ids: personal_ids },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
+                    if !org_ids.is_empty() {
+                        engine
+                            .vault
+                            .lock()
+                            .await
+                            .batch_soft_delete_org_v2(&org_ids)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    engine.emit_vault_updated().await;
+                    return Ok(engine.snapshot().await);
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    let _ = ids;
+                    return Err("当前构建未启用 V2 写入能力（仅支持只读预览）".into());
+                }
+            }
             engine
                 .vault
                 .lock()

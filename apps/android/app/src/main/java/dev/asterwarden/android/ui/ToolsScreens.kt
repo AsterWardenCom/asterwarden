@@ -1401,24 +1401,22 @@ fun SettingsScreen(
             // 2. Push & Security Health Group
             CompactCard {
                 Column {
-                    if (!snapshot.readOnly) {
-                        SettingsNavRow(
-                            icon = Icons.Default.NotificationsActive,
-                            iconTint = AsterBlue,
-                            title = i18n.l("设备登录推送", "Device Login Requests"),
-                            subtitle = if (pendingRequestCount > 0) {
-                                i18n.l("$pendingRequestCount 条待批准请求", "$pendingRequestCount pending approval")
-                            } else {
-                                i18n.l("查看并批准其他设备的登录请求", "Review & approve login requests")
-                            },
-                            badgeCount = pendingRequestCount,
-                            onClick = onOpenDeviceRequests,
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(start = 52.dp),
-                        )
-                    }
+                    SettingsNavRow(
+                        icon = Icons.Default.NotificationsActive,
+                        iconTint = AsterBlue,
+                        title = i18n.l("设备登录推送", "Device Login Requests"),
+                        subtitle = if (pendingRequestCount > 0) {
+                            i18n.l("$pendingRequestCount 条待批准请求", "$pendingRequestCount pending approval")
+                        } else {
+                            i18n.l("查看并批准其他设备的登录请求", "Review & approve login requests")
+                        },
+                        badgeCount = pendingRequestCount,
+                        onClick = onOpenDeviceRequests,
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(start = 52.dp),
+                    )
                     val score = watchtowerReport?.score
                     SettingsNavRow(
                         icon = Icons.Default.Security,
