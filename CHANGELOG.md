@@ -2,6 +2,12 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.4] - 2026-12-29
+
+### Fixed
+- **Desktop Auto-Launch Persistence Across Upgrades**: Automatically restored the OS silent startup entry on launch whenever the user's saved `autoLaunch` preference is enabled, fixing Windows NSIS upgrades clearing the startup registry key.
+- **Audible Approval Prompt Chimes**: Increased the loudness and clarity of all three Desktop approval chime presets (`soft_chime`, `water_drop`, `subtle_tap`) without clipping so SSH signing and Login-with-Device prompts are clearly audible on speakers.
+
 ## [1.3.3] - 2026-12-28
 
 ### Fixed
