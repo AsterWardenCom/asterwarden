@@ -954,10 +954,14 @@ async function loadSavedPrefs() {
     if (res?.value && typeof res.value === 'object') {
       appPrefs = { ...appPrefs, ...res.value };
     }
-    if (app.isPackaged && res?.value?.autoLaunch === undefined &&
-        (process.platform === 'win32' || process.platform === 'darwin')) {
-      applyAutoLaunchSetting(true);
-      await callEngine('set_setting', {key:'desktop_shell_prefs', value:appPrefs});
+    if (app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin')) {
+      if (res?.value?.autoLaunch === undefined) {
+        applyAutoLaunchSetting(true);
+        await callEngine('set_setting', { key: 'desktop_shell_prefs', value: appPrefs });
+      } else if (appPrefs.autoLaunch && !isAutoLaunchEnabled()) {
+        // NSIS / app upgrades can clear OS startup registry entries; restore saved auto-launch preference.
+        applyAutoLaunchSetting(true);
+      }
     }
   } catch {
     // defaults
