@@ -1,6 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useExtI18n } from '../i18n';
 
 /**
  * 1Password Signature Syntax-Colored Password Renderer
@@ -17,8 +18,10 @@ export function ColoredPassword({
   masked?: boolean;
   className?: string;
 }) {
+  const { L } = useExtI18n();
+
   if (!value) {
-    return <span className="text-slate-400 italic text-xs">未设置密码</span>;
+    return <span className="text-slate-400 italic text-xs">{L('未设置密码', 'No password set')}</span>;
   }
 
   if (masked) {
@@ -69,6 +72,8 @@ export function LargeTypeModal({
   value: string;
   onClose: () => void;
 }) {
+  const { L } = useExtI18n();
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4 animate-fade-up"
@@ -81,7 +86,7 @@ export function LargeTypeModal({
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800">
           <div>
             <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              放大显示 · Large Type
+              {L('放大显示 · Large Type', 'Large Type')}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
               {title}
@@ -124,13 +129,13 @@ export function LargeTypeModal({
           </div>
           <div className="mt-3 flex items-center justify-center gap-4 text-[10px] text-slate-500 dark:text-slate-400">
             <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-slate-800 dark:bg-slate-200" /> 字母
+              <span className="w-2 h-2 rounded-full bg-slate-800 dark:bg-slate-200" /> {L('字母', 'Letters')}
             </span>
             <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-blue-500" /> 数字
+              <span className="w-2 h-2 rounded-full bg-blue-500" /> {L('数字', 'Numbers')}
             </span>
             <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-500 dark:bg-amber-400" /> 符号
+              <span className="w-2 h-2 rounded-full bg-rose-500 dark:bg-amber-400" /> {L('符号', 'Symbols')}
             </span>
           </div>
         </div>

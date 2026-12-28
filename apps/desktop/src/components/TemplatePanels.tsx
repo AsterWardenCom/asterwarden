@@ -160,7 +160,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
   onSaveItem,
   requireReprompt,
 }) => {
-  const { L, isEn } = useI18n();
+  const { L } = useI18n();
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
 
   useEffect(() => {
@@ -225,16 +225,10 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
         >
           <span className="font-semibold">
             {expiry.state === 'expired'
-              ? isEn
-                ? `Expired ${Math.abs(expiry.daysLeft)} days ago`
-                : `已过期 ${Math.abs(expiry.daysLeft)} 天`
+              ? `${L('已过期', 'Expired')} ${Math.abs(expiry.daysLeft)} ${L('天', 'days')}`
               : expiry.state === 'soon'
-                ? isEn
-                  ? `Expires in ${expiry.daysLeft} days`
-                  : `距到期还有 ${expiry.daysLeft} 天`
-                : isEn
-                  ? `Valid until ${expiry.dateStr}`
-                  : `有效期至 ${expiry.dateStr}`}
+                ? `${L('距到期还有', 'Expires in')} ${expiry.daysLeft} ${L('天', 'days')}`
+                : `${L('有效期至', 'Valid until')} ${expiry.dateStr}`}
           </span>
           <span className="font-mono opacity-80">{expiry.dateStr}</span>
         </div>
@@ -317,14 +311,14 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                     >
                       {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      {isRevealed ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Reveal' : '查看助记词'}
+                      {isRevealed ? L('隐藏', 'Hide') : L('查看助记词', 'Reveal')}
                     </button>
                     <button
                       onClick={() => guarded(() => onCopy(f.value, label))}
                       className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
-                      {isEn ? 'Copy Phrase' : '复制助记词'}
+                      {L('复制助记词', 'Copy Phrase')}
                     </button>
                   </div>
                 </div>
@@ -355,7 +349,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
               <div key={`${f.name}-${idx}`} className="p-4">
                 <div className="flex items-center justify-between mb-2.5">
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    {label} · {isEn ? `${unused}/${entries.length} unused` : `剩余 ${unused}/${entries.length} 个可用`}
+                    {label} · {unused}/{entries.length} {L('可用', 'unused')}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -363,7 +357,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                     >
                       {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      {isRevealed ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Reveal' : '显示'}
+                      {isRevealed ? L('隐藏', 'Hide') : L('显示', 'Reveal')}
                     </button>
                     <button
                       onClick={() =>
@@ -380,7 +374,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-blue-500/15 hover:bg-blue-500/25 text-blue-600 dark:text-blue-300 flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
-                      {isEn ? 'Copy Unused' : '复制未用'}
+                      {L('复制未用', 'Copy Unused')}
                     </button>
                   </div>
                 </div>
@@ -397,7 +391,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       <button
                         onClick={() => handleToggleRecoveryCode(idx, ci)}
                         className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
-                        title={isEn ? 'Mark used / unused' : '标记已使用 / 未使用'}
+                        title={L('标记已使用 / 未使用', 'Mark used / unused')}
                       >
                         {entry.used ? (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -435,14 +429,14 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       className="px-2 py-1 rounded-lg text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                     >
                       {isRevealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                      {isRevealed ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Reveal' : '显示'}
+                      {isRevealed ? L('隐藏', 'Hide') : L('显示', 'Reveal')}
                     </button>
                     <button
                       onClick={() => guarded(() => onCopy(f.value, '.env'))}
                       className="px-2 py-1 rounded-lg text-[11px] bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
-                      {isEn ? 'Copy .env' : '复制 .env'}
+                      {L('复制 .env', 'Copy .env')}
                     </button>
                   </div>
                 </div>
@@ -473,10 +467,10 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                 </div>
                 <div className="text-sm font-mono text-slate-900 dark:text-slate-100 break-all mt-0.5">
                   {f.fieldType === 2 ? (
-                    f.value === 'true' ? (isEn ? 'Yes' : '是') : isEn ? 'No' : '否'
+                    f.value === 'true' ? L('是', 'Yes') : L('否', 'No')
                   ) : !f.value ? (
                     <span className="text-slate-400 italic text-xs font-sans">
-                      {isEn ? '(empty)' : '（空）'}
+                      {L('（空）', '(empty)')}
                     </span>
                   ) : isRevealed ? (
                     f.value
@@ -490,7 +484,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                   <button
                     onClick={() => window.asterwarden.openExternal(f.value.trim())}
                     className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-slate-500 cursor-pointer"
-                    title={isEn ? 'Open URL' : '打开链接'}
+                    title={L('打开链接', 'Open URL')}
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
@@ -499,7 +493,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                   <button
                     onClick={() => toggleReveal(f.name)}
                     className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-slate-500 cursor-pointer"
-                    title={isRevealed ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Reveal' : '显示'}
+                    title={isRevealed ? L('隐藏', 'Hide') : L('显示', 'Reveal')}
                   >
                     {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
@@ -510,7 +504,7 @@ export const TemplateDetailSection: React.FC<TemplateDetailSectionProps> = ({
                       isHidden ? guarded(() => onCopy(f.value, label)) : onCopy(f.value, label)
                     }
                     className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-slate-500 hover:text-blue-500 cursor-pointer"
-                    title={isEn ? 'Copy' : '复制'}
+                    title={L('复制', 'Copy')}
                   >
                     <Copy className="w-3.5 h-3.5" />
                   </button>
@@ -539,7 +533,7 @@ export const CryptoWalletGeneratorPanel: React.FC<{
   onGenerated: (wallet: GeneratedWalletPayload, passphrase: string) => void;
   onToast: (msg: string) => void;
 }> = ({ existingMnemonic, onGenerated, onToast }) => {
-  const { L, isEn } = useI18n();
+  const { L } = useI18n();
   const [chain, setChain] = useState<'evm' | 'solana' | 'bitcoin'>('evm');
   const [wordCount, setWordCount] = useState<12 | 24>(12);
   const [passphrase, setPassphrase] = useState('');
@@ -559,13 +553,9 @@ export const CryptoWalletGeneratorPanel: React.FC<{
         },
       );
       onGenerated(res, passphrase);
-      onToast(
-        isEn
-          ? `Generated ${res.network} wallet (${res.derivationPath})`
-          : `已生成 ${res.network} 钱包（${res.derivationPath}）`,
-      );
+      onToast(`${L('已生成钱包', 'Generated wallet')}: ${res.network} (${res.derivationPath})`);
     } catch (e) {
-      onToast(`${isEn ? 'Wallet generation failed' : '钱包生成失败'}: ${e}`);
+      onToast(`${L('钱包生成失败', 'Wallet generation failed')}: ${e}`);
     } finally {
       setBusy(false);
     }
@@ -613,16 +603,10 @@ export const CryptoWalletGeneratorPanel: React.FC<{
         >
           <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
           {busy
-            ? isEn
-              ? 'Generating...'
-              : '生成中...'
+            ? L('生成中...', 'Generating...')
             : deriveFromExisting && existingMnemonic
-              ? isEn
-                ? 'Derive from Seed'
-                : '从当前助记词派生'
-              : isEn
-                ? 'Generate Wallet'
-                : '立即生成钱包'}
+              ? L('从当前助记词派生', 'Derive from Seed')
+              : L('立即生成钱包', 'Generate Wallet')}
         </button>
       </div>
 
@@ -642,9 +626,10 @@ export const CryptoWalletGeneratorPanel: React.FC<{
             onChange={(e) => setDeriveFromExisting(e.target.checked)}
             className="rounded accent-amber-500"
           />
-          {isEn
-            ? 'Derive address & key from the existing Seed Phrase below (switch chain without replacing seed)'
-            : '使用下方已有助记词派生目标链地址与私钥（可同一助记词切链派生）'}
+          {L(
+            '使用下方已有助记词派生目标链地址与私钥（可同一助记词切链派生）',
+            'Derive address & key from the existing Seed Phrase below (switch chain without replacing seed)',
+          )}
         </label>
       )}
     </div>
@@ -673,7 +658,7 @@ export const CustomTemplateManagerModal: React.FC<{
   onDeleteTemplate: (customItemId: string) => Promise<void>;
   onClose: () => void;
 }> = ({ customTemplates, onSaveTemplate, onDeleteTemplate, onClose }) => {
-  const { L, locale, isEn } = useI18n();
+  const { L, locale } = useI18n();
   const [editingTemplate, setEditingTemplate] = useState<VaultTemplateSpec>();
   const [editingItemId, setEditingItemId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
@@ -751,9 +736,10 @@ export const CustomTemplateManagerModal: React.FC<{
               {L('管理自定义模板', 'Custom Templates')}
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              {isEn
-                ? 'Synced end-to-end encrypted inside your Bitwarden vault as template definitions.'
-                : '模板蓝图以端到端加密方式保存在你的密码库中，自动跨端同步。'}
+              {L(
+                '模板蓝图以端到端加密方式保存在你的密码库中，自动跨端同步。',
+                'Synced end-to-end encrypted inside your Bitwarden vault as template definitions.',
+              )}
             </p>
           </div>
           <button
@@ -768,7 +754,7 @@ export const CustomTemplateManagerModal: React.FC<{
           {/* Existing Custom Templates */}
           <div className="md:col-span-2 space-y-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              {isEn ? `My Templates (${customTemplates.length})` : `我的模板（${customTemplates.length}）`}
+              {L('我的模板', 'My Templates')} ({customTemplates.length})
             </div>
             {customTemplates.length === 0 ? (
               <div className="text-xs text-slate-400 p-3 rounded-xl border border-dashed border-[var(--aw-border)]">
@@ -813,7 +799,7 @@ export const CustomTemplateManagerModal: React.FC<{
             )}
             <div className="pt-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                {isEn ? `Built-in (${BUILTIN_TEMPLATES.length})` : `内置模板（${BUILTIN_TEMPLATES.length}）`}
+                {L('内置模板', 'Built-in')} ({BUILTIN_TEMPLATES.length})
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {BUILTIN_TEMPLATES.map((b) => (
@@ -833,12 +819,8 @@ export const CustomTemplateManagerModal: React.FC<{
             <div className="flex items-center justify-between">
               <div className="text-xs font-bold">
                 {editingItemId
-                  ? isEn
-                    ? 'Edit Custom Template'
-                    : '编辑自定义模板'
-                  : isEn
-                    ? 'New Custom Template'
-                    : '新建自定义模板'}
+                  ? L('编辑自定义模板', 'Edit Custom Template')
+                  : L('新建自定义模板', 'New Custom Template')}
               </div>
               {editingItemId && (
                 <button
@@ -1252,7 +1234,7 @@ export const InlinePasswordGeneratorPanel: React.FC<{
         <div className="space-y-2">
           <div className="flex items-center gap-3">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 w-16 shrink-0">
-              {L(`词数: ${config.wordCount}`, `Words: ${config.wordCount}`)}
+              {L('词数', 'Words')}: {config.wordCount}
             </span>
             <input
               type="range"
@@ -1292,7 +1274,7 @@ export const InlinePasswordGeneratorPanel: React.FC<{
         <div className="space-y-2">
           <div className="flex items-center gap-3">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 w-16 shrink-0">
-              {L(`长度: ${config.length}`, `Len: ${config.length}`)}
+              {L('长度', 'Len')}: {config.length}
             </span>
             <input
               type="range"

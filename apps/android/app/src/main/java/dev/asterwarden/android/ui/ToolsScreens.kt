@@ -311,17 +311,15 @@ fun GeneratorScreen(
                         if (generated.isNotBlank()) {
                             ColoredPasswordText(generated, fontSize = 15.5.sp)
                             if (strengthLabel.isNotBlank() && mode != "username") {
-                                val localizedStrength = if (i18n.isEn) {
-                                    when (strengthLabel) {
-                                        "极弱" -> "Very Weak"
-                                        "较弱" -> "Weak"
-                                        "中等" -> "Fair"
-                                        "强" -> "Strong"
-                                        "极强" -> "Excellent"
-                                        "空密码" -> "Empty"
-                                        else -> strengthLabel
-                                    }
-                                } else strengthLabel
+                                val localizedStrength = when (strengthLabel) {
+                                    "极弱" -> i18n.l("极弱", "Very Weak")
+                                    "较弱" -> i18n.l("较弱", "Weak")
+                                    "中等" -> i18n.l("中等", "Fair")
+                                    "强" -> i18n.l("强", "Strong")
+                                    "极强" -> i18n.l("极强", "Excellent")
+                                    "空密码" -> i18n.l("空密码", "Empty")
+                                    else -> strengthLabel
+                                }
                                 Spacer(Modifier.height(3.dp))
                                 Text(localizedStrength, fontSize = 10.5.sp, color = AsterEmerald, fontWeight = FontWeight.SemiBold)
                             }
@@ -878,7 +876,7 @@ fun SendScreen(
                                                 val tmp = File(context.cacheDir, "send_upload_${System.currentTimeMillis()}.tmp")
                                                 context.contentResolver.openInputStream(uri)?.use { input ->
                                                     tmp.outputStream().use { output -> input.copyTo(output) }
-                                                } ?: throw RuntimeException("无法读取所选文件")
+                                                } ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
                                                 tmp
                                             }
                                             try {
@@ -2283,7 +2281,7 @@ fun WatchtowerScreen(
         report = runCatching { NativeBridge.watchtower() }.getOrNull()
     }
 
-    val issues = remember(snapshot.items, i18n.isEn) {
+    val issues = remember(snapshot.items, i18n.locale) {
         val logins = snapshot.items.filter { it.cipherType == "Login" && it.login != null }
         val pwdCounts = logins
             .mapNotNull { it.login?.password?.takeIf { p -> p.isNotEmpty() } }
@@ -2455,7 +2453,7 @@ fun WatchtowerScreen(
                             )
                             Column(Modifier.weight(1f)) {
                                 Text(entry.item.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(entry.item.subtitle(i18n.isEn), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(entry.item.subtitle(i18n), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Surface(
                                 shape = RoundedCornerShape(6.dp),

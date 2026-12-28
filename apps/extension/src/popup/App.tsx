@@ -111,7 +111,7 @@ export function App() {
         if (msg?.type === 'VAULT_STATE_UPDATED' && msg.state) {
           setState(msg.state);
           if (msg.reason === 'webauthn') {
-            showToast('Passkey 验证成功，密码库已解锁');
+            showToast(L('Passkey 验证成功，密码库已解锁', 'Passkey verified, vault unlocked'));
           }
         } else if (msg?.type === 'CLEAR_CLIPBOARD_NOW') {
           navigator.clipboard.writeText('').catch(() => {});
@@ -135,7 +135,7 @@ export function App() {
         chrome.storage?.onChanged?.removeListener(onStorageChange);
       };
     }
-  }, [showToast]);
+  }, [showToast, L]);
 
   // Apply Light / Dark / System theme to document root
   const theme = state?.settings.theme ?? DEFAULT_SETTINGS.theme;
@@ -193,7 +193,9 @@ export function App() {
         await navigator.clipboard.writeText(value);
         const clearSec = state?.settings.clipboardClearSeconds ?? 30;
         showToast(
-          clearSec > 0 ? `已复制${label} · ${clearSec}秒后自动清空` : `已复制${label}`
+          clearSec > 0
+            ? `${L('已复制', 'Copied')} ${label} · ${clearSec}s ${L('后自动清空', 'until auto-clear')}`
+            : `${L('已复制', 'Copied')} ${label}`
         );
         if (clipboardTimerRef.current) window.clearTimeout(clipboardTimerRef.current);
         if (clearSec > 0) {
@@ -205,10 +207,10 @@ export function App() {
           }, clearSec * 1000);
         }
       } catch {
-        showToast('剪贴板写入失败', 'err');
+        showToast(L('剪贴板写入失败', 'Copy failed'), 'err');
       }
     },
-    [showToast, state?.settings.clipboardClearSeconds]
+    [showToast, L, state?.settings.clipboardClearSeconds]
   );
 
   const selectedItem = useMemo(
@@ -241,11 +243,11 @@ export function App() {
     setRefreshingSends(false);
     if (res.ok) {
       setState(res.data);
-      if (!silent) showToast('已刷新 Send 状态');
+      if (!silent) showToast(L('已刷新 Send 状态', 'Refreshed Sends'));
     } else if (!silent) {
       showToast(res.error, 'err');
     }
-  }, [showToast]);
+  }, [showToast, L]);
 
   // Automatically fetch latest Send access counts whenever switching to Send tab
   useEffect(() => {
@@ -260,7 +262,7 @@ export function App() {
     if (!res.ok) { const latest = await vaultClient.getState(); if (latest.ok) setState(latest.data); }
     if (res.ok) {
       setState(res.data);
-      showToast('已与 Bitwarden 完成加密同步');
+      showToast(L('已与 Bitwarden 完成加密同步', 'Sync complete'));
     } else {
       showToast(res.error, 'err');
     }
@@ -275,15 +277,15 @@ export function App() {
         if (clearSec > 0 && vaultClient.isExtension) {
           void vaultClient.scheduleClipboardClear(clearSec);
         }
-        showToast(`已填充「${item.name}」并复制 2FA 验证码`);
+        showToast(`${L('已自动填充并复制 2FA 验证码', 'Autofilled & copied 2FA code')}: ${item.name}`);
       } else {
-        showToast(`已填充「${item.name}」`);
+        showToast(`${L('已自动填充', 'Autofilled')}: ${item.name}`);
       }
       if (vaultClient.isExtension) {
         setTimeout(() => window.close(), 450);
       }
     } else {
-      showToast(res.error || '当前页面未检测到可填充表单', 'err');
+      showToast(res.error || L('当前页面未检测到可填充表单', 'No fillable form detected on this page'), 'err');
     }
   };
 
@@ -348,7 +350,7 @@ export function App() {
         const res = await vaultClient.unlockWithDesktop();
         if (res.ok) {
           setState(res.data);
-          showToast('已通过桌面端 Windows Hello 解锁');
+          showToast(L('已通过桌面端 Windows Hello 解锁', 'Unlocked via desktop Windows Hello'));
           return { ok: true };
         }
         return { ok: false, error: res.error };
@@ -511,7 +513,7 @@ export function App() {
                   ? undefined
                   : async (file) => {
                       if (file.size > 25 * 1024 * 1024) {
-                        showToast('浏览器插件附件上限为 25 MB', 'err');
+                        showToast(L('浏览器插件附件上限为 25 MB', 'Max 25 MB in browser extension'), 'err');
                         return;
                       }
                       const buf = new Uint8Array(await file.arrayBuffer());
@@ -522,7 +524,7 @@ export function App() {
                       const res = await vaultClient.uploadAttachment(selectedItem.id, file.name, btoa(bin));
                       if (res.ok) {
                         setState(res.data);
-                        showToast(`已加密上传附件「${file.name}」`);
+                        showToast(`${L('已加密上传附件', 'Encrypted attachment uploaded')}: ${file.name}`);
                       } else {
                         showToast(res.error, 'err');
                       }
@@ -549,7 +551,7 @@ export function App() {
                       a.click();
                       a.remove();
                       setTimeout(() => URL.revokeObjectURL(url), 5000);
-                      showToast(`已解密下载「${a.download}」`);
+                      showToast(`${L('已解密下载', 'Decrypted & downloaded')}: ${a.download}`);
                     }
               }
               onDeleteAttachment={
@@ -559,7 +561,7 @@ export function App() {
                       const res = await vaultClient.deleteAttachment(selectedItem.id, attachmentId);
                       if (res.ok) {
                         setState(res.data);
-                        showToast('附件已删除');
+                        showToast(L('附件已删除', 'Attachment deleted'));
                       } else {
                         showToast(res.error, 'err');
                       }
@@ -579,9 +581,9 @@ export function App() {
                   setState(res.data);
                   const newest = res.data.sends[0];
                   if (newest?.shareUrl) {
-                    handleCopy(newest.shareUrl, 'Send 分享链接');
+                    handleCopy(newest.shareUrl, L('Send 分享链接', 'Send Link'));
                   } else {
-                    showToast('已创建加密 Send');
+                    showToast(L('已创建加密 Send', 'Encrypted Send created'));
                   }
                   return true;
                 }
@@ -594,9 +596,9 @@ export function App() {
                   setState(res.data);
                   const newest = res.data.sends[0];
                   if (newest?.shareUrl) {
-                    handleCopy(newest.shareUrl, '文件 Send 分享链接');
+                    handleCopy(newest.shareUrl, L('文件 Send 分享链接', 'File Send Link'));
                   } else {
-                    showToast('已加密上传文件 Send');
+                    showToast(L('已加密上传文件 Send', 'Encrypted file Send uploaded'));
                   }
                   return true;
                 }
@@ -607,7 +609,7 @@ export function App() {
                 const res = await vaultClient.deleteSend(id);
                 if (res.ok) {
                   setState(res.data);
-                  showToast('已删除 Send');
+                  showToast(L('已删除 Send', 'Send deleted'));
                 } else {
                   showToast(res.error, 'err');
                 }
@@ -665,7 +667,7 @@ export function App() {
                 const res = await vaultClient.createFolder(name);
                 if (res.ok) {
                   setState(res.data);
-                  showToast(`已创建加密文件夹「${name}」`);
+                  showToast(`${L('已创建加密文件夹', 'Folder created')}: ${name}`);
                 } else {
                   showToast(res.error, 'err');
                 }
@@ -674,7 +676,7 @@ export function App() {
                 const res = await vaultClient.renameFolder(id, name);
                 if (res.ok) {
                   setState(res.data);
-                  showToast(L(`已重命名文件夹「${name}」`, `Renamed folder "${name}"`));
+                  showToast(`${L('已重命名文件夹', 'Folder renamed')}: ${name}`);
                 } else {
                   showToast(res.error, 'err');
                 }

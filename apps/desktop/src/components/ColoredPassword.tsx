@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Copy, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface ColoredPasswordProps {
   value: string;
@@ -64,7 +65,9 @@ export const LargeTypeModal: React.FC<LargeTypeModalProps> = ({
   secret,
   onClose,
   onCopy,
-}) => (
+}) => {
+  const { L } = useI18n();
+  return (
   <AnimatePresence>
     {open && (
       <motion.div
@@ -87,7 +90,7 @@ export const LargeTypeModal: React.FC<LargeTypeModalProps> = ({
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">{title}</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                放大核对模式（蓝色 = 数字 · 琥珀/玫红 = 符号 · 共 {secret.length} 位）
+                {L('放大核对模式（蓝色 = 数字 · 琥珀/玫红 = 符号）', 'Large Type (Blue = digits · Amber/Rose = symbols)')} · {secret.length} {L('位', 'chars')}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -96,7 +99,7 @@ export const LargeTypeModal: React.FC<LargeTypeModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
-                复制
+                {L('复制', 'Copy')}
               </button>
               <button
                 onClick={onClose}
@@ -132,4 +135,5 @@ export const LargeTypeModal: React.FC<LargeTypeModalProps> = ({
       </motion.div>
     )}
   </AnimatePresence>
-);
+  );
+};

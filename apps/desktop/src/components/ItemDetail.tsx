@@ -77,27 +77,21 @@ interface ItemDetailProps {
   requireReprompt: (action: () => void) => void;
 }
 
-const MATCH_LABELS: Record<number, string> = {
-  0: '基础域名',
-  1: '主机名',
-  2: '开头匹配',
-  3: '精确匹配',
-  4: '正则表达式',
-  5: '永不匹配',
-};
-
-function evalStrength(pwd: string): { pct: number; label: string; color: string } {
-  if (!pwd) return { pct: 0, label: '空', color: 'bg-slate-400' };
+function evalStrength(
+  pwd: string,
+  L: (zh: string, en: string) => string,
+): { pct: number; label: string; color: string } {
+  if (!pwd) return { pct: 0, label: L('空', 'Empty'), color: 'bg-slate-400' };
   let pool = 0;
   if (/[a-z]/.test(pwd)) pool += 26;
   if (/[A-Z]/.test(pwd)) pool += 26;
   if (/[0-9]/.test(pwd)) pool += 10;
   if (/[^a-zA-Z0-9]/.test(pwd)) pool += 32;
   const bits = Math.round(pwd.length * Math.log2(Math.max(pool, 2)));
-  if (bits >= 95) return { pct: 100, label: '极强', color: 'bg-emerald-500' };
-  if (bits >= 70) return { pct: 78, label: '强', color: 'bg-blue-500' };
-  if (bits >= 52) return { pct: 55, label: '中等', color: 'bg-amber-500' };
-  return { pct: 28, label: '弱密码', color: 'bg-rose-500' };
+  if (bits >= 95) return { pct: 100, label: L('极强', 'Very Strong'), color: 'bg-emerald-500' };
+  if (bits >= 70) return { pct: 78, label: L('强', 'Strong'), color: 'bg-blue-500' };
+  if (bits >= 52) return { pct: 55, label: L('中等', 'Fair'), color: 'bg-amber-500' };
+  return { pct: 28, label: L('弱密码', 'Weak'), color: 'bg-rose-500' };
 }
 
 export const ItemDetail: React.FC<ItemDetailProps> = ({
@@ -128,6 +122,14 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
   requireReprompt,
 }) => {
   const { L, t, locale } = useI18n();
+  const MATCH_LABELS: Record<number, string> = {
+    0: L('基础域名', 'Base Domain'),
+    1: L('主机名', 'Host'),
+    2: L('开头匹配', 'Starts With'),
+    3: L('精确匹配', 'Exact'),
+    4: L('正则表达式', 'RegEx'),
+    5: L('永不匹配', 'Never'),
+  };
   const templateSpec = findTemplateSpec(resolveTemplateId(item), templates);
   const [revealPwd, setRevealPwd] = useState(false);
   const [revealTotp, setRevealTotp] = useState(false);
@@ -220,26 +222,26 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
 
   const identityRows = item.identity
     ? [
-        ['称谓', item.identity.title],
+        [L('称谓', 'Title'), item.identity.title],
         [
-          '姓名',
+          L('姓名', 'Name'),
           [item.identity.firstName, item.identity.middleName, item.identity.lastName]
             .filter(Boolean)
             .join(' '),
         ],
-        ['用户名', item.identity.username],
-        ['公司 / 组织', item.identity.company],
-        ['电子邮箱', item.identity.email],
-        ['联系电话', item.identity.phone],
-        ['地址 1', item.identity.address1],
-        ['地址 2', item.identity.address2],
-        ['地址 3', item.identity.address3],
-        ['城市 / 州省', [item.identity.city, item.identity.state].filter(Boolean).join(', ')],
-        ['邮政编码', item.identity.postalCode],
-        ['国家 / 地区', item.identity.country],
-        ['社保号 (SSN)', item.identity.ssn],
-        ['护照号', item.identity.passportNumber],
-        ['驾照号', item.identity.licenseNumber],
+        [L('用户名', 'Username'), item.identity.username],
+        [L('公司 / 组织', 'Company'), item.identity.company],
+        [L('电子邮箱', 'Email'), item.identity.email],
+        [L('联系电话', 'Phone'), item.identity.phone],
+        [L('地址 1', 'Address 1'), item.identity.address1],
+        [L('地址 2', 'Address 2'), item.identity.address2],
+        [L('地址 3', 'Address 3'), item.identity.address3],
+        [L('城市 / 州省', 'City / State'), [item.identity.city, item.identity.state].filter(Boolean).join(', ')],
+        [L('邮政编码', 'Postal Code'), item.identity.postalCode],
+        [L('国家 / 地区', 'Country'), item.identity.country],
+        [L('社保号 (SSN)', 'SSN'), item.identity.ssn],
+        [L('护照号', 'Passport Number'), item.identity.passportNumber],
+        [L('驾照号', 'License Number'), item.identity.licenseNumber],
       ].filter(([, v]) => v && v.trim())
     : [];
 
@@ -263,11 +265,11 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 </h2>
                 {item.reprompt && (
                   <span
-                    title="此项目启用了主密码二次确认"
+                    title={L('此项目启用了主密码二次确认', 'Master password reprompt is enabled for this item')}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0"
                   >
                     <Lock className="w-2.5 h-2.5" />
-                    二次验证
+                    {L('二次验证', 'Reprompt')}
                   </span>
                 )}
               </div>
@@ -393,14 +395,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
           }
           description={
             confirmDeleteMode === 'permanent'
-              ? L(
-                  `确定彻底删除「${item.name}」吗？此操作不可撤销，且会同步到服务器。`,
-                  `Permanently delete "${item.name}"? This action cannot be undone.`,
-                )
-              : L(
-                  `确定将「${item.name}」移入回收站吗？您稍后可在回收站中恢复。`,
-                  `Move "${item.name}" to Trash? You can restore it later from Trash.`,
-                )
+              ? `${L('确定彻底删除此项目吗？此操作不可撤销，且会同步到服务器。', 'Permanently delete this item? This action cannot be undone.')} (${item.name})`
+              : `${L('确定将此项目移入回收站吗？您稍后可在回收站中恢复。', 'Move this item to Trash? You can restore it later from Trash.')} (${item.name})`
           }
           confirmLabel={
             confirmDeleteMode === 'permanent' ? L('彻底删除', 'Delete Forever') : L('确认删除', 'Move to Trash')
@@ -422,31 +418,33 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               {item.login.username && (
                 <div className="px-4 py-3.5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-slate-400">用户名 / 邮箱</div>
+                    <div className="text-[11px] font-medium text-slate-400">{L('用户名 / 邮箱', 'Username / Email')}</div>
                     <div className="text-sm font-medium text-slate-900 dark:text-white mt-0.5 truncate select-text">
                       {item.login.username}
                     </div>
                   </div>
                   <button
-                    onClick={() => onCopy(item.login!.username, '用户名')}
+                    onClick={() => onCopy(item.login!.username, L('用户名', 'Username'))}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer shrink-0"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    复制
+                    {L('复制', 'Copy')}
                   </button>
                 </div>
               )}
 
               {/* Password */}
-              {item.login.password && (
+              {item.login.password && (() => {
+                const pwdStrength = evalStrength(item.login.password, L);
+                return (
                 <div className="px-4 py-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                        <span className="font-medium">密码</span>
+                        <span className="font-medium">{L('密码', 'Password')}</span>
                         <span>·</span>
                         <span className="font-medium text-slate-500 dark:text-slate-300">
-                          {evalStrength(item.login.password).label}
+                          {pwdStrength.label}
                         </span>
                       </div>
                       <div className="mt-1">
@@ -468,42 +466,43 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                           }`}
                         >
                           <Clock className="w-3.5 h-3.5" />
-                          历史 ({item.passwordHistory.length})
+                          {L('历史', 'History')} ({item.passwordHistory.length})
                         </button>
                       )}
                       <button
                         onClick={() =>
                           guarded(() => setRevealPwd((v) => !v))
                         }
-                        title={revealPwd ? '隐藏密码' : '显示密码'}
+                        title={revealPwd ? L('隐藏密码', 'Hide Password') : L('显示密码', 'Show Password')}
                         className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                       >
                         {revealPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                       <button
                         onClick={() => guarded(() => setLargeType(true))}
-                        title="放大显示 (Large Type)"
+                        title={L('放大显示 (Large Type)', 'Large Type')}
                         className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                       >
                         <Maximize2 className="w-4 h-4" />
                       </button>
                       <button
-                        onClick={() => guarded(() => onCopy(item.login!.password, '密码'))}
+                        onClick={() => guarded(() => onCopy(item.login!.password, L('密码', 'Password')))}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm shadow-blue-600/20 transition cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
-                        复制
+                        {L('复制', 'Copy')}
                       </button>
                     </div>
                   </div>
                   <div className="h-1 w-24 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all ${evalStrength(item.login.password).color}`}
-                      style={{ width: `${evalStrength(item.login.password).pct}%` }}
+                      className={`h-full rounded-full transition-all ${pwdStrength.color}`}
+                      style={{ width: `${pwdStrength.pct}%` }}
                     />
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Live 1-Second TOTP Card (Hidden by default) */}
@@ -521,7 +520,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                               : 'text-blue-500'
                         }`}
                       />
-                      <span>一次性验证码 (TOTP) · {totp.remainingSecs} 秒后刷新</span>
+                      <span>{L('一次性验证码 (TOTP)', 'One-Time Code (TOTP)')} · {totp.remainingSecs}s</span>
                     </div>
                     <div className="font-mono text-2xl font-bold tracking-[0.16em] text-slate-900 dark:text-white mt-1 select-text">
                       {revealTotp ? totp.formatted : '••• •••'}
@@ -535,11 +534,11 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                       {revealTotp ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                     <button
-                      onClick={() => guarded(() => onCopy(totp.code, '一次性验证码'))}
+                      onClick={() => guarded(() => onCopy(totp.code, L('一次性验证码', 'One-Time Code')))}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
-                      复制
+                      {L('复制', 'Copy')}
                     </button>
                   </div>
                 </div>
@@ -564,10 +563,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 <Fingerprint className="w-5 h-5 text-blue-500 shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                    已绑定 Passkey 通行密钥
+                    {L('已绑定 Passkey 通行密钥', 'Passkey Saved')}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    编辑此项目时将完整保留加密的 FIDO2 通行密钥凭证
+                    {L('编辑此项目时将完整保留加密的 FIDO2 通行密钥凭证', 'Encrypted FIDO2 passkey credentials will be preserved when editing this item')}
                   </div>
                 </div>
               </div>
@@ -585,10 +584,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                       <Globe className="w-4 h-4 text-slate-400 shrink-0" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-slate-400">网站地址</span>
+                          <span className="text-[11px] text-slate-400">{L('网站地址', 'Website')}</span>
                           {u.matchType !== null && u.matchType !== undefined && (
                             <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500 dark:text-slate-400">
-                              {MATCH_LABELS[u.matchType] ?? '默认'}
+                              {MATCH_LABELS[u.matchType] ?? L('默认', 'Default')}
                             </span>
                           )}
                         </div>
@@ -601,14 +600,14 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                       {/^https?:\/\//i.test(u.uri) && (
                         <button
                           onClick={() => void window.asterwarden.openExternal(u.uri)}
-                          title="在浏览器中打开"
+                          title={L('在浏览器中打开', 'Open in Browser')}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-blue-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                         </button>
                       )}
                       <button
-                        onClick={() => onCopy(u.uri, '网站地址')}
+                        onClick={() => onCopy(u.uri, L('网站地址', 'Website'))}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
@@ -636,11 +635,11 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               </div>
               <div className="flex items-end justify-between text-xs">
                 <div>
-                  <div className="text-[10px] text-slate-400 uppercase">持卡人</div>
+                  <div className="text-[10px] text-slate-400 uppercase">{L('持卡人', 'Cardholder')}</div>
                   <div className="font-medium mt-0.5">{item.card.cardholderName || '—'}</div>
                 </div>
                 <div className="text-right">
-                  <div className="text-[10px] text-slate-400 uppercase">有效期</div>
+                  <div className="text-[10px] text-slate-400 uppercase">{L('有效期', 'Expires')}</div>
                   <div className="font-mono mt-0.5">
                     {item.card.expMonth || '--'}/{item.card.expYear || '--'}
                   </div>
@@ -651,7 +650,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
             <div className="rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] divide-y divide-[var(--aw-border)]">
               <div className="px-4 py-3 flex items-center justify-between">
                 <div>
-                  <div className="text-[11px] text-slate-400">卡号</div>
+                  <div className="text-[11px] text-slate-400">{L('卡号', 'Card Number')}</div>
                   <div className="font-mono text-sm text-slate-900 dark:text-white mt-0.5">
                     {formatCardNum(item.card.number, !revealCardNum)}
                   </div>
@@ -664,16 +663,16 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     {revealCardNum ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                   <button
-                    onClick={() => guarded(() => onCopy(item.card!.number, '银行卡号'))}
+                    onClick={() => guarded(() => onCopy(item.card!.number, L('银行卡号', 'Card Number')))}
                     className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    复制
+                    {L('复制', 'Copy')}
                   </button>
                 </div>
               </div>
               <div className="px-4 py-3 flex items-center justify-between">
                 <div>
-                  <div className="text-[11px] text-slate-400">安全码 (CVV / CVC)</div>
+                  <div className="text-[11px] text-slate-400">{L('安全码 (CVV / CVC)', 'Security Code (CVV / CVC)')}</div>
                   <div className="font-mono text-sm text-slate-900 dark:text-white mt-0.5">
                     {revealCvv ? item.card.code || '—' : '•••'}
                   </div>
@@ -686,10 +685,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     {revealCvv ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                   <button
-                    onClick={() => guarded(() => onCopy(item.card!.code, '安全码'))}
+                    onClick={() => guarded(() => onCopy(item.card!.code, L('安全码', 'Security Code')))}
                     className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
                   >
-                    复制 CVV
+                    {L('复制 CVV', 'Copy CVV')}
                   </button>
                 </div>
               </div>
@@ -733,8 +732,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 <Terminal className="w-4 h-4" />
                 <span>
                   {sshAgentEnabled
-                    ? '此 SSH 密钥已自动托管至本地 SSH Agent（ssh / git 签名时弹窗授权）'
-                    : '可在「设置 → 内置 SSH Agent」开启免剪贴板弹窗签名'}
+                    ? L('此 SSH 密钥已自动托管至本地 SSH Agent（ssh / git 签名时弹窗授权）', 'Managed by built-in SSH Agent (prompts for approval on ssh / git signing)')
+                    : L('可在「设置 → 内置 SSH Agent」开启免剪贴板弹窗签名', 'Enable built-in SSH Agent in Settings for prompt-based signing without clipboard')}
                 </span>
               </div>
             </div>
@@ -743,13 +742,13 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               {item.sshKey.keyFingerprint && (
                 <div className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400">密钥指纹 (Fingerprint)</div>
+                    <div className="text-[11px] text-slate-400">{L('密钥指纹 (Fingerprint)', 'Key Fingerprint')}</div>
                     <div className="font-mono text-xs text-slate-800 dark:text-slate-200 mt-0.5 truncate select-text">
                       {item.sshKey.keyFingerprint}
                     </div>
                   </div>
                   <button
-                    onClick={() => onCopy(item.sshKey!.keyFingerprint, 'SSH 指纹')}
+                    onClick={() => onCopy(item.sshKey!.keyFingerprint, L('SSH 指纹', 'SSH Fingerprint'))}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -759,23 +758,23 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               {item.sshKey.publicKey && (
                 <div className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400">SSH 公钥 (Public Key)</div>
+                    <div className="text-[11px] text-slate-400">{L('SSH 公钥 (Public Key)', 'SSH Public Key')}</div>
                     <div className="font-mono text-xs text-slate-600 dark:text-slate-300 mt-0.5 truncate select-text">
                       {item.sshKey.publicKey}
                     </div>
                   </div>
                   <button
-                    onClick={() => onCopy(item.sshKey!.publicKey, 'SSH 公钥')}
+                    onClick={() => onCopy(item.sshKey!.publicKey, L('SSH 公钥', 'SSH Public Key'))}
                     className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                   >
-                    复制公钥
+                    {L('复制公钥', 'Copy Public Key')}
                   </button>
                 </div>
               )}
               {item.sshKey.privateKey && (
                 <div className="p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">SSH 私钥 (OpenSSH PEM)</span>
+                    <span className="text-[11px] text-slate-400">{L('SSH 私钥 (OpenSSH PEM)', 'SSH Private Key (OpenSSH PEM)')}</span>
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => guarded(() => setRevealSshPriv((v) => !v))}
@@ -784,10 +783,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                         {revealSshPriv ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                       <button
-                        onClick={() => guarded(() => onCopy(item.sshKey!.privateKey, 'SSH 私钥'))}
+                        onClick={() => guarded(() => onCopy(item.sshKey!.privateKey, L('SSH 私钥', 'SSH Private Key')))}
                         className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                       >
-                        复制私钥
+                        {L('复制私钥', 'Copy Private Key')}
                       </button>
                     </div>
                   </div>
@@ -837,15 +836,15 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 <div key={idx} className="px-4 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                      <span>{f.name || '自定义字段'}</span>
-                      {isBool && <span className="px-1.5 rounded bg-slate-100 dark:bg-slate-800">开关</span>}
-                      {isLinked && <span className="px-1.5 rounded bg-blue-500/10 text-blue-500">关联字段</span>}
+                      <span>{f.name || L('自定义字段', 'Custom Field')}</span>
+                      {isBool && <span className="px-1.5 rounded bg-slate-100 dark:bg-slate-800">{L('开关', 'Boolean')}</span>}
+                      {isLinked && <span className="px-1.5 rounded bg-blue-500/10 text-blue-500">{L('关联字段', 'Linked')}</span>}
                     </div>
                     <div className="text-sm text-slate-900 dark:text-white mt-0.5 break-all select-text">
                       {isBool
                         ? f.value === 'true'
-                          ? '已开启 (true)'
-                          : '未开启 (false)'
+                          ? L('已开启 (true)', 'Enabled (true)')
+                          : L('未开启 (false)', 'Disabled (false)')
                         : isLinked
                           ? `Linked ID: ${f.linkedId ?? '—'}`
                           : isRev
@@ -873,7 +872,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     )}
                     {!isLinked && (
                       <button
-                        onClick={() => guarded(() => onCopy(f.value, f.name || '自定义字段'))}
+                        onClick={() => guarded(() => onCopy(f.value, f.name || L('自定义字段', 'Custom Field')))}
                         className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
@@ -892,14 +891,14 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
                 <Paperclip className="w-3.5 h-3.5 text-blue-500" />
-                <span>加密附件 ({item.attachments.length})</span>
+                <span>{L('加密附件', 'Encrypted Attachments')} ({item.attachments.length})</span>
               </div>
               <button
                 onClick={onUploadAttachment}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/10 hover:bg-blue-600/15 text-blue-600 dark:text-blue-400 text-xs font-medium transition cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                上传附件
+                {L('上传附件', 'Attach File')}
               </button>
             </div>
             {item.attachments.length > 0 && (
@@ -919,14 +918,14 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => guarded(() => onDownloadAttachment(att.id, att.fileName))}
-                        title="解密下载附件"
+                        title={L('解密下载附件', 'Decrypt & Download Attachment')}
                         className="p-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => onDeleteAttachment(att.id)}
-                        title="删除附件"
+                        title={L('删除附件', 'Delete Attachment')}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -943,13 +942,13 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         {item.notes.trim() && (
           <div className="p-4 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-400">安全备注</span>
+              <span className="text-xs font-medium text-slate-400">{L('安全备注', 'Secure Notes')}</span>
               <button
-                onClick={() => onCopy(item.notes, '安全备注')}
+                onClick={() => onCopy(item.notes, L('安全备注', 'Secure Notes'))}
                 className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-blue-500 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
-                复制
+                {L('复制', 'Copy')}
               </button>
             </div>
             <div className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words select-text leading-relaxed">
@@ -967,10 +966,10 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
             >
               <span className="flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
                 <Clock className="w-3.5 h-3.5 text-blue-500" />
-                密码修改历史（{item.passwordHistory.length} / 5 条）
+                {L('密码修改历史', 'Password History')} ({item.passwordHistory.length} / 5)
               </span>
               <span className="text-blue-600 dark:text-blue-400 font-medium">
-                {showHistory ? '收起' : '展开查看'}
+                {showHistory ? L('收起', 'Collapse') : L('展开查看', 'Expand')}
               </span>
             </button>
 
@@ -978,7 +977,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               <div className="space-y-1.5 pt-1">
                 {item.passwordHistory.length === 0 ? (
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0e141f] text-xs text-slate-400">
-                    暂无历史密码。修改并保存新密码后，旧密码将自动加密归档于此（Bitwarden 协议最多保留最近 5 条）。
+                    {L('暂无历史密码。修改并保存新密码后，旧密码将自动加密归档于此（Bitwarden 协议最多保留最近 5 条）。', 'No password history yet. Previous passwords are automatically archived here when updated (up to 5 entries per Bitwarden protocol).')}
                   </div>
                 ) : (
                   item.passwordHistory.map((h, idx) => {
@@ -991,7 +990,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                         <div className="min-w-0">
                           <ColoredPassword value={h.password} masked={!rev} className="text-xs" />
                           <div className="text-[11px] text-slate-400 mt-0.5">
-                            曾用至 {formatLocalTime(h.lastUsedDate)}
+                            {L('曾用至', 'Last used')} {formatLocalTime(h.lastUsedDate)}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -1011,7 +1010,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                             {rev ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           </button>
                           <button
-                            onClick={() => guarded(() => onCopy(h.password, '历史密码'))}
+                            onClick={() => guarded(() => onCopy(h.password, L('历史密码', 'Previous Password')))}
                             className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
                           >
                             <Copy className="w-3.5 h-3.5" />
@@ -1029,11 +1028,11 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         {/* METADATA FOOTER */}
         <div className="px-1 flex flex-col gap-1 text-[11px] text-slate-400">
           <div className="flex flex-wrap gap-1 items-center justify-between">
-            <span>{L('创建于 ','Created ')}{formatLocalTime(item.creationDate)}</span>
-            <span>{L('修改于 ','Updated ')}{formatLocalTime(item.revisionDate)}</span>
+            <span>{L('创建于', 'Created')} {formatLocalTime(item.creationDate)}</span>
+            <span>{L('修改于', 'Updated')} {formatLocalTime(item.revisionDate)}</span>
           </div>
           {item.login?.passwordRevisionDate && (
-            <span>密码上次更新：{formatLocalTime(item.login.passwordRevisionDate)}</span>
+            <span>{L('密码上次更新', 'Password updated')}: {formatLocalTime(item.login.passwordRevisionDate)}</span>
           )}
         </div>
       </div>
@@ -1045,7 +1044,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
           title={item.name}
           secret={item.login.password}
           onClose={() => setLargeType(false)}
-          onCopy={() => onCopy(item.login!.password, '密码')}
+          onCopy={() => onCopy(item.login!.password, L('密码', 'Password'))}
         />
       )}
 
@@ -1062,12 +1061,12 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
             <div className="flex items-center gap-2">
               <Building2 className="w-5 h-5 text-blue-500" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {item.organizationId ? '编辑组织集合' : '共享项目到组织'}
+                {item.organizationId ? L('编辑组织集合', 'Edit Collections') : L('共享项目到组织', 'Share Item to Organization')}
               </h3>
             </div>
             {!item.organizationId && (
               <div className="space-y-1">
-                <label className="text-xs text-slate-500">选择目标组织</label>
+                <label className="text-xs text-slate-500">{L('选择目标组织', 'Select Organization')}</label>
                 <AsterSelect
                   value={shareOrgId}
                   onChange={(val) => {
@@ -1080,7 +1079,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               </div>
             )}
             <div className="space-y-1.5">
-              <label className="text-xs text-slate-500">分配集合 (Collections)</label>
+              <label className="text-xs text-slate-500">{L('分配集合', 'Collections')}</label>
               <div className="max-h-40 overflow-y-auto space-y-1">
                 {collections
                   .filter((c) => c.organizationId === shareOrgId)
@@ -1112,7 +1111,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 onClick={() => setShowShareModal(false)}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
               >
-                取消
+                {L('取消', 'Cancel')}
               </button>
               <button
                 onClick={() => {
@@ -1125,7 +1124,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 }}
                 className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
               >
-                确认保存
+                {L('确认保存', 'Save')}
               </button>
             </div>
           </div>

@@ -58,6 +58,7 @@ export const WatchtowerStudio: React.FC<{
   onJumpToItem: (itemId: string) => void;
   onToast: (msg: string) => void;
 }> = ({ snapshot, onJumpToItem, onToast }) => {
+  const { L } = useI18n();
   const [report, setReport] = useState<WatchtowerReport | null>(null);
   const [checkingHibp, setCheckingHibp] = useState(false);
   const [hibpDone, setHibpDone] = useState(false);
@@ -77,11 +78,11 @@ export const WatchtowerStudio: React.FC<{
       setHibpDone(true);
       onToast(
         res.report.breachedCount > 0
-          ? `发现 ${res.report.breachedCount} 个已泄露密码，请尽快修改！`
-          : 'HIBP 匿名泄露检测完成：未发现已知数据泄露',
+          ? `${L('发现已泄露密码，请尽快修改', 'Breached passwords found, please change them immediately')}: ${res.report.breachedCount}`
+          : L('HIBP 匿名泄露检测完成：未发现已知数据泄露', 'HIBP check complete: no known breaches found'),
       );
     } catch (e) {
-      onToast(`泄露检测失败: ${e}`);
+      onToast(`${L('泄露检测失败', 'Breach check failed')}: ${e}`);
     } finally {
       setCheckingHibp(false);
     }
@@ -106,10 +107,13 @@ export const WatchtowerStudio: React.FC<{
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                安全体检 (Watchtower)
+                {L('安全体检 (Watchtower)', 'Watchtower')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                实时扫描弱密码、复用密码、非 HTTPS 网址、到期银行卡与匿名泄露库 (HIBP k-Anonymity)
+                {L(
+                  '实时扫描弱密码、复用密码、非 HTTPS 网址、到期银行卡与匿名泄露库 (HIBP k-Anonymity)',
+                  'Scans for weak, reused, or breached passwords (HIBP k-Anonymity), HTTP URLs, missing 2FA, and expiring cards',
+                )}
               </p>
             </div>
           </div>
@@ -124,7 +128,9 @@ export const WatchtowerStudio: React.FC<{
             ) : (
               <ShieldCheck className="w-4 h-4" />
             )}
-            {hibpDone ? '重新检测 HIBP 泄露库' : '匿名检测密码泄露 (HIBP)'}
+            {hibpDone
+              ? L('重新检测 HIBP 泄露库', 'Re-check HIBP Breaches')
+              : L('匿名检测密码泄露 (HIBP)', 'Check Password Breaches (HIBP)')}
           </button>
         </div>
 
@@ -132,23 +138,23 @@ export const WatchtowerStudio: React.FC<{
         <div className="p-6 rounded-3xl bg-[var(--aw-card)] border border-[var(--aw-border)] flex items-center justify-between gap-6">
           <div>
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              当前密码库综合安全评分
+              {L('当前密码库综合安全评分', 'Overall Vault Security Score')}
             </div>
             <div className={`text-4xl font-extrabold mt-1 ${scoreColor}`}>
               {score} <span className="text-base font-medium text-slate-400">/ 100</span>
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 mt-2">
-              已扫描 {report?.totalLogins ?? 0} 个登录账号，发现 {report?.issues.length ?? 0} 条待优化建议
+              {`${L('已扫描', 'Scanned')} ${report?.totalLogins ?? 0} · ${L('发现问题', 'Issues found')}: ${report?.issues.length ?? 0}`}
             </div>
           </div>
           <div className="grid grid-cols-3 gap-2.5">
             {[
-              ['弱密码', report?.weakCount ?? 0, 'text-rose-500'],
-              ['重复使用', report?.reusedCount ?? 0, 'text-amber-500'],
-              ['已泄露', report?.breachedCount ?? 0, 'text-rose-600'],
-              ['明文 HTTP', report?.unsecuredHttpCount ?? 0, 'text-amber-500'],
-              ['未设 2FA', report?.missing2faCount ?? 0, 'text-blue-500'],
-              ['卡片过期', report?.expiringCardsCount ?? 0, 'text-violet-500'],
+              [L('弱密码', 'Weak'), report?.weakCount ?? 0, 'text-rose-500'],
+              [L('重复使用', 'Reused'), report?.reusedCount ?? 0, 'text-amber-500'],
+              [L('已泄露', 'Breached'), report?.breachedCount ?? 0, 'text-rose-600'],
+              [L('明文 HTTP', 'Unsecured HTTP'), report?.unsecuredHttpCount ?? 0, 'text-amber-500'],
+              [L('未设 2FA', 'Missing 2FA'), report?.missing2faCount ?? 0, 'text-blue-500'],
+              [L('卡片过期', 'Expiring Cards'), report?.expiringCardsCount ?? 0, 'text-violet-500'],
             ].map(([label, count, color]) => (
               <div
                 key={String(label)}
@@ -166,13 +172,13 @@ export const WatchtowerStudio: React.FC<{
         {/* Issues List */}
         <div className="rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--aw-border)] text-xs font-semibold text-slate-600 dark:text-slate-300">
-            风险详情（点击条目立即跳转修复）
+            {L('风险详情（点击条目立即跳转修复）', 'Security Issues (Click to fix)')}
           </div>
           {!report || report.issues.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
               <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                太棒了！密码库目前没有发现安全风险
+                {L('太棒了！密码库目前没有发现安全风险', 'Great! No security issues found in your vault')}
               </div>
             </div>
           ) : (
@@ -201,7 +207,7 @@ export const WatchtowerStudio: React.FC<{
                     </div>
                   </div>
                   <span className="text-xs font-medium text-blue-600 dark:text-blue-400 shrink-0">
-                    前往修复 →
+                    {L('前往修复 →', 'Fix →')}
                   </span>
                 </div>
               ))}
@@ -264,9 +270,9 @@ export const SendStudio: React.FC<{
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('refresh_sends');
       onSnapshotUpdate(snap);
-      onToast('已刷新 Send 实时访问次数');
+      onToast(L('已刷新 Send 实时访问次数', 'Refreshed Send access counts'));
     } catch (e) {
-      onToast(`刷新失败: ${e}`);
+      onToast(`${L('刷新失败', 'Refresh failed')}: ${e}`);
     } finally {
       setBusy(false);
     }
@@ -281,7 +287,7 @@ export const SendStudio: React.FC<{
         const res = await window.asterwarden.invoke<{ send: VaultSend; snapshot: VaultSnapshot }>(
           'create_text_send',
           {
-            name: name.trim() || '加密文本分享',
+            name: name.trim() || L('加密文本分享', 'Encrypted Text Send'),
             text,
             notes: null,
             hidden,
@@ -292,11 +298,11 @@ export const SendStudio: React.FC<{
           },
         );
         onSnapshotUpdate(res.snapshot);
-        onCopy(res.send.shareUrl, 'Send 分享链接');
+        onCopy(res.send.shareUrl, L('Send 分享链接', 'Send link'));
         resetForm();
       } else if (composerMode === 'file') {
         if (!filePath) {
-          onToast('请先选择要加密分享的文件');
+          onToast(L('请先选择要加密分享的文件', 'Please choose a file to share'));
           setBusy(false);
           return;
         }
@@ -313,7 +319,7 @@ export const SendStudio: React.FC<{
           },
         );
         onSnapshotUpdate(res.snapshot);
-        onCopy(res.send.shareUrl, '加密文件 Send 链接');
+        onCopy(res.send.shareUrl, L('加密文件 Send 链接', 'Encrypted file Send link'));
         resetForm();
       } else if (composerMode === 'edit' && editingSend) {
         const res = await window.asterwarden.invoke<{ send: VaultSend; snapshot: VaultSnapshot }>(
@@ -332,11 +338,11 @@ export const SendStudio: React.FC<{
           },
         );
         onSnapshotUpdate(res.snapshot);
-        onToast('Send 已更新');
+        onToast(L('Send 已更新', 'Send updated'));
         resetForm();
       }
     } catch (err) {
-      onToast(`操作失败: ${err}`);
+      onToast(`${L('操作失败', 'Operation failed')}: ${err}`);
     } finally {
       setBusy(false);
     }
@@ -348,9 +354,9 @@ export const SendStudio: React.FC<{
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('delete_send', { id });
       onSnapshotUpdate(snap);
-      onToast('Send 已删除');
+      onToast(L('Send 已删除', 'Send deleted'));
     } catch (e) {
-      onToast(`删除失败: ${e}`);
+      onToast(`${L('删除失败', 'Delete failed')}: ${e}`);
     }
   };
 
@@ -386,7 +392,10 @@ export const SendStudio: React.FC<{
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Send</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                端到端加密文本与文件阅后即焚分享（密钥仅存于链接 # 片段，服务器无法解密）
+                {L(
+                  '端到端加密文本与文件阅后即焚分享（密钥仅存于链接 # 片段，服务器无法解密）',
+                  'End-to-end encrypted ephemeral text and file sharing (key stays in the # URL fragment)',
+                )}
               </p>
             </div>
           </div>
@@ -396,7 +405,7 @@ export const SendStudio: React.FC<{
               onClick={refreshSends}
               disabled={busy}
               className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-              title="刷新访问计数"
+              title={L('刷新访问计数', 'Refresh access counts')}
             >
               <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
             </button>
@@ -408,7 +417,7 @@ export const SendStudio: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm cursor-pointer"
             >
               <FileUp className="w-3.5 h-3.5" />
-              分享文件
+              {L('分享文件', 'Share File')}
             </button>
             <button
               onClick={() => {
@@ -418,7 +427,7 @@ export const SendStudio: React.FC<{
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              新建文本 Send
+              {L('新建文本 Send', 'New Text Send')}
             </button>
           </div>
         </div>
@@ -431,15 +440,15 @@ export const SendStudio: React.FC<{
           >
             <div className="text-sm font-bold text-slate-900 dark:text-white">
               {composerMode === 'text'
-                ? '新建端到端加密文本 Send'
+                ? L('新建端到端加密文本 Send', 'New Encrypted Text Send')
                 : composerMode === 'file'
-                  ? '新建端到端加密文件 Send'
-                  : `编辑 Send「${editingSend?.name}」`}
+                  ? L('新建端到端加密文件 Send', 'New Encrypted File Send')
+                  : `${L('编辑 Send', 'Edit Send')}: ${editingSend?.name || ''}`}
             </div>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Send 标题"
+              placeholder={L('Send 标题', 'Send title')}
               className={inputCls}
             />
             {(composerMode === 'text' || (composerMode === 'edit' && editingSend?.sendType === 0)) && (
@@ -447,7 +456,7 @@ export const SendStudio: React.FC<{
                 rows={4}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="输入要加密分享的敏感文本..."
+                placeholder={L('输入要加密分享的敏感文本...', 'Enter sensitive text to share securely...')}
                 className={inputCls}
               />
             )}
@@ -456,25 +465,27 @@ export const SendStudio: React.FC<{
                 <input
                   readOnly
                   value={filePath}
-                  placeholder="点击右侧按钮选择本地文件..."
+                  placeholder={L('点击右侧按钮选择本地文件...', 'Click the button to choose a local file...')}
                   className={`${inputCls} flex-1`}
                 />
                 <button
                   type="button"
                   onClick={async () => {
-                    const p = await window.asterwarden.pickFile({ title: '选择要通过 Send 加密分享的文件' });
+                    const p = await window.asterwarden.pickFile({
+                      title: L('选择要通过 Send 加密分享的文件', 'Choose File for Encrypted Send'),
+                    });
                     if (p) setFilePath(p);
                   }}
                   className="px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer shrink-0"
                 >
-                  选择文件
+                  {L('选择文件', 'Choose File')}
                 </button>
               </div>
             )}
 
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">自动销毁期限</label>
+                <label className="text-xs text-slate-400">{L('自动销毁期限', 'Deletion Date')}</label>
                 <AsterSelect
                   value={String(hours)}
                   onChange={(v) => setHours(Number(v))}
@@ -489,25 +500,27 @@ export const SendStudio: React.FC<{
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">最大查看次数（留空不限）</label>
+                <label className="text-xs text-slate-400">{L('最大查看次数（留空不限）', 'Max views (optional)')}</label>
                 <input
                   type="number"
                   min={1}
                   value={maxViews}
                   onChange={(e) => setMaxViews(e.target.value)}
-                  placeholder="例如：1"
+                  placeholder={L('例如：1', 'e.g. 1')}
                   className={inputCls}
                 />
               </div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-400">
-                  {composerMode === 'edit' ? '重设访问密码（留空不变）' : '访问密码（选填）'}
+                  {composerMode === 'edit'
+                    ? L('重设访问密码（留空不变）', 'Reset password (leave blank to keep)')
+                    : L('访问密码（选填）', 'Access password (optional)')}
                 </label>
                 <input
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="选填"
+                  placeholder={L('选填', 'Optional')}
                   className={inputCls}
                 />
               </div>
@@ -522,7 +535,7 @@ export const SendStudio: React.FC<{
                     onChange={(e) => setHidden(e.target.checked)}
                     className="accent-blue-600"
                   />
-                  默认隐藏文本内容
+                  {L('默认隐藏文本内容', 'Hide text by default')}
                 </label>
               )}
               <label className="flex items-center gap-1.5 cursor-pointer">
@@ -532,7 +545,7 @@ export const SendStudio: React.FC<{
                   onChange={(e) => setHideEmail(e.target.checked)}
                   className="accent-blue-600"
                 />
-                对接收者隐藏我的邮箱
+                {L('对接收者隐藏我的邮箱', 'Hide my email from recipients')}
               </label>
               {composerMode === 'edit' && (
                 <label className="flex items-center gap-1.5 cursor-pointer text-rose-500">
@@ -542,7 +555,7 @@ export const SendStudio: React.FC<{
                     onChange={(e) => setDisabled(e.target.checked)}
                     className="accent-rose-600"
                   />
-                  暂停/禁用此分享链接
+                  {L('暂停/禁用此分享链接', 'Disable this Send')}
                 </label>
               )}
             </div>
@@ -553,14 +566,18 @@ export const SendStudio: React.FC<{
                 onClick={resetForm}
                 className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
               >
-                取消
+                {L('取消', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {busy ? '处理中...' : composerMode === 'edit' ? '保存修改' : '加密创建并复制链接'}
+                {busy
+                  ? L('处理中...', 'Working...')
+                  : composerMode === 'edit'
+                    ? L('保存修改', 'Save Changes')
+                    : L('加密创建并复制链接', 'Encrypt & Copy Link')}
               </button>
             </div>
           </form>
@@ -570,7 +587,10 @@ export const SendStudio: React.FC<{
         <div className="space-y-3">
           {sends.length === 0 ? (
             <div className="p-10 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] text-center text-xs text-slate-400">
-              还没有活跃的 Send，点击右上角创建加密文本或文件分享
+              {L(
+                '还没有活跃的 Send，点击右上角创建加密文本或文件分享',
+                'No active Sends yet. Create an encrypted text or file Send above.',
+              )}
             </div>
           ) : (
             sends.map((s) => (
@@ -581,50 +601,51 @@ export const SendStudio: React.FC<{
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-600/12 text-blue-600 dark:text-blue-400">
-                      {s.sendType === 1 ? '文件' : '文本'}
+                      {s.sendType === 1 ? L('文件', 'File') : L('文本', 'Text')}
                     </span>
                     <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {s.name}
                     </span>
                     {s.disabled && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/15 text-rose-500">
-                        已停用
+                        {L('已停用', 'Disabled')}
                       </span>
                     )}
                     {s.hasPassword && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                        密码保护
+                        {L('密码保护', 'Password Protected')}
                       </span>
                     )}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-3">
-                    {s.fileName && <span>文件：{s.fileName} ({s.fileSize || '已加密'})</span>}
+                    {s.fileName && (
+                      <span>{`${L('文件', 'File')}: ${s.fileName} (${s.fileSize || L('已加密', 'Encrypted')})`}</span>
+                    )}
                     <span>
-                      已查看 {s.accessCount}
-                      {s.maxAccessCount ? ` / ${s.maxAccessCount}` : ''} 次
+                      {`${L('已查看', 'Views')}: ${s.accessCount}${s.maxAccessCount ? ` / ${s.maxAccessCount}` : ''}`}
                     </span>
-                    <span>销毁于 {formatLocalTime(s.deletionDate)}</span>
+                    <span>{`${L('销毁于', 'Deletes at')} ${formatLocalTime(s.deletionDate)}`}</span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
-                    onClick={() => onCopy(s.shareUrl, 'Send 分享链接')}
+                    onClick={() => onCopy(s.shareUrl, L('Send 分享链接', 'Send link'))}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    复制链接
+                    {L('复制链接', 'Copy Link')}
                   </button>
                   <button
                     onClick={() => startEdit(s)}
-                    title="编辑 Send"
+                    title={L('编辑 Send', 'Edit Send')}
                     className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => setConfirmDeleteSend(s)}
-                    title="删除 Send"
+                    title={L('删除 Send', 'Delete Send')}
                     className="p-2 rounded-xl bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -637,9 +658,12 @@ export const SendStudio: React.FC<{
       </div>
       <ConfirmDialog
         open={confirmDeleteSend !== null}
-        title="删除此 Send"
-        description={`确定删除「${confirmDeleteSend?.name || ''}」吗？删除后该分享链接将立即失效且不可恢复。`}
-        confirmLabel="确认删除"
+        title={L('删除此 Send', 'Delete Send')}
+        description={`${L(
+          '确定删除此 Send 吗？删除后该分享链接将立即失效且不可恢复。',
+          'Delete this Send? The share link will stop working immediately and cannot be recovered.',
+        )}${confirmDeleteSend?.name ? ` (${confirmDeleteSend.name})` : ''}`}
+        confirmLabel={L('确认删除', 'Delete')}
         onCancel={() => setConfirmDeleteSend(null)}
         onConfirm={() => {
           const target = confirmDeleteSend;
@@ -1222,7 +1246,7 @@ export const GeneratorStudio: React.FC<{
                 type="password"
                 value={aliasApiKey}
                 onChange={(e) => setAliasApiKey(e.target.value)}
-                placeholder={`输入 ${userMode} API Key / Token`}
+                placeholder={`${L('输入 API Key / Token', 'Enter API Key / Token')} (${userMode})`}
                 className={inputCls}
               />
             )}
@@ -1230,7 +1254,7 @@ export const GeneratorStudio: React.FC<{
               <input
                 value={aliasDomain}
                 onChange={(e) => setAliasDomain(e.target.value)}
-                placeholder="addy.io 别名域名（例如 user.anonaddy.com）"
+                placeholder={L('addy.io 别名域名（例如 user.anonaddy.com）', 'addy.io alias domain (e.g. user.anonaddy.com)')}
                 className={inputCls}
               />
             )}
@@ -1361,16 +1385,11 @@ export const SettingsStudio: React.FC<{
     try {
       const st = await window.asterwarden.checkForUpdates();
       if (st.error) {
-        onToast(L(`检查更新失败：${st.error}`, `Update check failed: ${st.error}`));
+        onToast(`${L('检查更新失败', 'Update check failed')}: ${st.error}`);
       } else if (st.hasUpdate) {
         onOpenUpdateModal?.();
       } else {
-        onToast(
-          L(
-            `当前已是最新版本 (v${st.currentVersion})`,
-            `You are up to date (v${st.currentVersion})`,
-          ),
-        );
+        onToast(`${L('当前已是最新版本', 'You are up to date')} (v${st.currentVersion})`);
       }
     } catch (err) {
       onToast(String(err));
@@ -1394,7 +1413,7 @@ export const SettingsStudio: React.FC<{
         onToast(
           res.status.platform === 'win32'
             ? L('已将 aw 加入用户 PATH，新开终端即可运行 aw status', 'Added aw to User PATH. Open a new terminal and run aw status.')
-            : L(`已安装 aw 命令至 ${res.status.installTarget}`, `Installed aw CLI at ${res.status.installTarget}`),
+            : `${L('已安装 aw 命令至', 'Installed aw CLI at')} ${res.status.installTarget}`,
         );
       } else {
         onToast(L('已从终端 PATH 移除 aw 命令', 'Removed aw CLI from PATH'));
@@ -1411,9 +1430,9 @@ export const SettingsStudio: React.FC<{
     setShellPrefs(next);
     const res = await window.asterwarden.setAppPrefs(patch);
     if (!res.ok) {
-      onToast(res.error || '设置保存失败');
+      onToast(res.error || L('设置保存失败', 'Failed to save settings'));
     } else {
-      onToast('系统集成设置已生效');
+      onToast(L('系统集成设置已生效', 'System settings updated'));
     }
   };
 
@@ -1423,7 +1442,11 @@ export const SettingsStudio: React.FC<{
         snapshot.biometricEnabled ? 'disable_biometric' : 'enable_biometric',
       );
       onSnapshotUpdate(snap);
-      onToast(snapshot.biometricEnabled ? '已关闭生物识别解锁' : '已启用 Windows Hello 生物识别解锁');
+      onToast(
+        snapshot.biometricEnabled
+          ? L('已关闭生物识别解锁', 'Biometric unlock disabled')
+          : L('已启用生物识别解锁', 'Biometric unlock enabled'),
+      );
     } catch (e) {
       onToast(String(e));
     }
@@ -1434,7 +1457,7 @@ export const SettingsStudio: React.FC<{
       const snap = await window.asterwarden.invoke<VaultSnapshot>('enable_pin', { pin: pinDraft });
       setPinDraft('');
       onSnapshotUpdate(snap);
-      onToast('已启用本地 Argon2id PIN 码解锁');
+      onToast(L('已启用本地 Argon2id PIN 码解锁', 'Local Argon2id PIN unlock enabled'));
     } catch (e) {
       onToast(String(e));
     }
@@ -1443,7 +1466,7 @@ export const SettingsStudio: React.FC<{
   const handleDisablePin = async () => {
     const snap = await window.asterwarden.invoke<VaultSnapshot>('disable_pin');
     onSnapshotUpdate(snap);
-    onToast('已移除本地 PIN 码');
+    onToast(L('已移除本地 PIN 码', 'Local PIN removed'));
   };
 
   const toggleSshAgent = async () => {
@@ -1452,7 +1475,11 @@ export const SettingsStudio: React.FC<{
       await window.asterwarden.invoke('set_ssh_agent', { enabled: next });
       const snap = await window.asterwarden.invoke<VaultSnapshot>('get_snapshot');
       onSnapshotUpdate(snap);
-      onToast(next ? '已启动内置 SSH Agent 签名服务' : '已停止 SSH Agent 服务');
+      onToast(
+        next
+          ? L('已启动内置 SSH Agent 签名服务', 'Built-in SSH Agent started')
+          : L('已停止 SSH Agent 服务', 'SSH Agent stopped'),
+      );
     } catch (e) {
       onToast(String(e));
     }
@@ -1464,7 +1491,7 @@ export const SettingsStudio: React.FC<{
         'install_native_messaging',
         { extensionId: extIdDraft },
       );
-      onToast(`Chrome / Edge Native Messaging 配对成功！(${res.manifestPath})`);
+      onToast(`${L('Chrome / Edge Native Messaging 配对成功！', 'Chrome / Edge Native Messaging paired!')} (${res.manifestPath})`);
     } catch (e) {
       onToast(String(e));
     }
@@ -1502,15 +1529,15 @@ export const SettingsStudio: React.FC<{
       });
       setExportPwd('');
       setShowExportModal(false);
-      onToast(L(`已导出 ${res.count} 条记录到 ${res.path}`, `Exported ${res.count} items to ${res.path}`));
+      onToast(`${L('已导出项目', 'Exported items')}: ${res.count} -> ${res.path}`);
     } catch (e) {
-      onToast(L(`导出失败: ${e}`, `Export failed: ${e}`));
+      onToast(`${L('导出失败', 'Export failed')}: ${e}`);
     }
   };
 
   const handleImport = async () => {
     const filePath = await window.asterwarden.pickFile({
-      title: '选择 Bitwarden JSON（明文或密码加密）',
+      title: L('选择 Bitwarden JSON（明文或密码加密）', 'Select Bitwarden JSON (Plain or Encrypted)'),
       filters: [{ name: 'Bitwarden JSON', extensions: ['json'] }],
     });
     if (!filePath) return;
@@ -1521,9 +1548,9 @@ export const SettingsStudio: React.FC<{
       );
       setImportPwd('');
       onSnapshotUpdate(res.snapshot);
-      onToast(`已本地导入 ${res.imported} 条项目并加入后台同步队列`);
+      onToast(`${L('已本地导入项目并加入后台同步队列', 'Imported items locally and queued for sync')}: ${res.imported}`);
     } catch (e) {
-      onToast(`导入失败: ${e}`);
+      onToast(`${L('导入失败', 'Import failed')}: ${e}`);
     }
   };
 
@@ -1715,10 +1742,7 @@ export const SettingsStudio: React.FC<{
           <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                {L(
-                  `${bioAvail?.label || 'Windows Hello'} 解锁（DPAPI 绑定当前用户）`,
-                  `${bioAvail?.label || 'Windows Hello'} Unlock (OS user-bound)`,
-                )}
+                {`${bioAvail?.label || 'Windows Hello'} · ${L('生物识别解锁（系统用户绑定）', 'Biometric Unlock (OS user-bound)')}`}
               </div>
               <div className="text-[11px] text-slate-400">
                 {bioAvail?.available
@@ -1928,8 +1952,8 @@ export const SettingsStudio: React.FC<{
               {cliStatus?.installTarget && (
                 <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
                   {cliStatus.installedInPath
-                    ? L(`PATH 目录 / 链接：${cliStatus.installTarget}`, `PATH / Link: ${cliStatus.installTarget}`)
-                    : L(`内置位置：${cliStatus.binaryPath}`, `Bundled at: ${cliStatus.binaryPath}`)}
+                    ? `${L('PATH 目录 / 链接', 'PATH / Link')}: ${cliStatus.installTarget}`
+                    : `${L('内置位置', 'Bundled at')}: ${cliStatus.binaryPath}`}
                 </div>
               )}
             </div>
@@ -2134,7 +2158,7 @@ export const SettingsStudio: React.FC<{
                 className="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
               >
                 <span className="w-2 h-2 rounded-full bg-rose-400" />
-                {L(`发现新版本 v${updateState.latestVersion}`, `Update to v${updateState.latestVersion}`)}
+                {`${L('发现新版本', 'Update available')} v${updateState.latestVersion}`}
               </button>
             ) : (
               <button
@@ -2285,14 +2309,12 @@ export const SettingsStudio: React.FC<{
                   '清除后，下次在这台电脑登录此账号时，服务器将重新要求进行两步验证。',
                   'Next time you sign in on this device, the server will require two-step verification again.',
                 )
-              : L(
-                  snapshot.syncStatus.pendingCount
-                  ? `还有 ${snapshot.syncStatus.pendingCount} 项未上传。退出会丢失这些修改并清除本机缓存和解锁设置。建议先同步。`
-                  : '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
-                  snapshot.syncStatus.pendingCount
-                  ? `${snapshot.syncStatus.pendingCount} pending changes will be lost. Signing out clears the local cache and unlock settings. Sync first to keep your changes.`
-                  : 'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
-                )
+              : snapshot.syncStatus.pendingCount
+                ? `${L('未上传的修改', 'Pending changes')}: ${snapshot.syncStatus.pendingCount}. ${L('退出会丢失这些修改并清除本机缓存和解锁设置，建议先同步。', 'Signing out will lose these changes and clear the local cache and unlock settings. Sync first to keep your changes.')}`
+                : L(
+                    '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
+                    'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
+                  )
           }
           confirmLabel={
             confirmAction === 'clear2fa' ? L('确认清除', 'Clear Token') : L('确认退出', 'Sign Out')

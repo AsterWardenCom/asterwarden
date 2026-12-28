@@ -10,14 +10,14 @@ export interface WebsiteLanguageOption {
 }
 
 export const WEBSITE_LANGUAGES: WebsiteLanguageOption[] = [
-  { code: 'zh-CN', label: '简体中文', short: '简中' },
-  { code: 'zh-TW', label: '繁體中文', short: '繁中' },
   { code: 'en', label: 'English', short: 'EN' },
-  { code: 'ja', label: '日本語', short: '日本語' },
-  { code: 'ko', label: '한국어', short: '한국어' },
   { code: 'es', label: 'Español', short: 'ES' },
   { code: 'fr', label: 'Français', short: 'FR' },
   { code: 'de', label: 'Deutsch', short: 'DE' },
+  { code: 'zh-CN', label: '简体中文', short: '简中' },
+  { code: 'zh-TW', label: '繁體中文', short: '繁中' },
+  { code: 'ko', label: '한국어', short: '한국어' },
+  { code: 'ja', label: '日本語', short: '日本語' },
 ];
 
 const STORAGE_KEY = 'aw_site_locale';
@@ -68,8 +68,20 @@ function resolveInitialLocale(): Locale {
   } catch {
     // ignore
   }
-  const nav = navigator.language || navigator.languages?.[0] || 'en';
-  return normalizeLocale(nav) || 'en';
+  const candidates: string[] = [];
+  if (typeof navigator !== 'undefined') {
+    if (navigator.language) candidates.push(navigator.language);
+    if (Array.isArray(navigator.languages)) {
+      for (const lang of navigator.languages) {
+        if (lang) candidates.push(lang);
+      }
+    }
+  }
+  for (const tag of candidates) {
+    const matched = normalizeLocale(tag);
+    if (matched) return matched;
+  }
+  return 'en';
 }
 
 interface I18nCtx {

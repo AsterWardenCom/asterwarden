@@ -69,7 +69,7 @@ export const SiteLayout: React.FC<{
     };
   }, [langOpen]);
 
-  const currentLang = WEBSITE_LANGUAGES.find((l) => l.code === locale) || WEBSITE_LANGUAGES[2];
+  const currentLang = WEBSITE_LANGUAGES.find((l) => l.code === locale) || WEBSITE_LANGUAGES[0];
 
   const navItems: Array<{ id: PageId; href: string; zh: string; en: string }> = [
     { id: 'home', href: '/', zh: '概览', en: 'Overview' },

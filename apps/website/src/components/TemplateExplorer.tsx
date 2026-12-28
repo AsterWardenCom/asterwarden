@@ -228,13 +228,13 @@ const TEMPLATES: TemplateDemo[] = [
 ];
 
 export const TemplateExplorer: React.FC = () => {
-  const { isZh, L } = useI18n();
+  const { L } = useI18n();
   const [selectedId, setSelectedId] = useState<string>('crypto_wallet');
   const [revealed, setRevealed] = useState(false);
 
   const tpl = TEMPLATES.find((t) => t.id === selectedId) || TEMPLATES[0];
   const Icon = tpl.icon;
-  const walletImg = isZh ? '/screenshots/desktop-wallet-zh.png' : '/screenshots/desktop-wallet-en.png';
+  const walletImg = '/screenshots/desktop-wallet-en.png';
 
   const dtoJson = tpl.isCustomDef
     ? JSON.stringify(
@@ -250,7 +250,7 @@ export const TemplateExplorer: React.FC = () => {
     : JSON.stringify(
         {
           type: 2,
-          name: isZh ? tpl.itemNameZh : tpl.itemNameEn,
+          name: L(tpl.itemNameZh, tpl.itemNameEn),
           fields: [
             { name: 'aw:template', value: tpl.id, type: 0 },
             ...tpl.fields.map((f) => ({

@@ -44,14 +44,14 @@ import {
   SlidersHorizontal,
 } from './TemplatePanels';
 
-const URI_MATCH_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: '', label: '默认检测' },
-  { value: String(UriMatchType.Domain), label: '基础域名' },
-  { value: String(UriMatchType.Host), label: '主机名' },
-  { value: String(UriMatchType.StartsWith), label: '开头匹配' },
-  { value: String(UriMatchType.Exact), label: '精确匹配' },
-  { value: String(UriMatchType.RegularExpression), label: '正则' },
-  { value: String(UriMatchType.Never), label: '永不填充' },
+const URI_MATCH_OPTIONS: Array<{ value: string; zh: string; en: string }> = [
+  { value: '', zh: '默认检测', en: 'Default match' },
+  { value: String(UriMatchType.Domain), zh: '基础域名', en: 'Base domain' },
+  { value: String(UriMatchType.Host), zh: '主机名', en: 'Host' },
+  { value: String(UriMatchType.StartsWith), zh: '开头匹配', en: 'Starts with' },
+  { value: String(UriMatchType.Exact), zh: '精确匹配', en: 'Exact' },
+  { value: String(UriMatchType.RegularExpression), zh: '正则', en: 'Regex' },
+  { value: String(UriMatchType.Never), zh: '永不填充', en: 'Never' },
 ];
 
 // Lightweight WebCrypto OpenSSH Ed25519 keypair generator (Chrome 137+ native WebCrypto)
@@ -348,7 +348,12 @@ export function ItemEditorView({
       setSshFingerprint(kp.keyFingerprint);
       if (!name.trim()) setName('SSH Key (Ed25519)');
     } catch {
-      setSshGenError('当前浏览器暂不支持 WebCrypto Ed25519，请在桌面端生成或手动粘贴密钥');
+      setSshGenError(
+        L(
+          '当前浏览器暂不支持 WebCrypto Ed25519，请在桌面端生成或手动粘贴密钥',
+          'This browser does not support WebCrypto Ed25519. Generate on desktop or paste keys manually.'
+        )
+      );
     } finally {
       setGenSshBusy(false);
     }
@@ -461,7 +466,7 @@ export function ItemEditorView({
         </button>
 
         <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[160px]">
-          {isNew ? L('新建项目','New item') : L(`编辑「${initialItem.name}」`, `Edit ${initialItem.name}`)}
+          {isNew ? L('新建项目', 'New item') : `${L('编辑', 'Edit')} ${initialItem.name}`}
         </span>
 
         <button
@@ -729,7 +734,7 @@ export function ItemEditorView({
         {itemType === CipherType.Login && (
           <div className="space-y-3 pt-1">
             <div>
-              <label className={labelCls}>用户名 / 邮箱</label>
+              <label className={labelCls}>{L('用户名 / 邮箱', 'Username')}</label>
               <input
                 type="text"
                 value={username}
@@ -831,7 +836,7 @@ export function ItemEditorView({
                   onClick={() => setUriItems((u) => [...u, { uri: '', match: null }])}
                   className="inline-flex items-center gap-0.5 text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                 >
-                  <Plus className="w-3 h-3" /> 添加 URL
+                  <Plus className="w-3 h-3" /> {L('添加 URL', 'Add URL')}
                 </button>
               </div>
               <div className="space-y-2">
@@ -871,7 +876,7 @@ export function ItemEditorView({
                       className="w-full inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                       options={URI_MATCH_OPTIONS.map((opt) => ({
                         value: opt.value,
-                        label: `${L('匹配规则：', 'Match: ')}${opt.label}`,
+                        label: `${L('匹配规则：', 'Match: ')}${L(opt.zh, opt.en)}`,
                       }))}
                     />
                   </div>
@@ -885,7 +890,7 @@ export function ItemEditorView({
         {itemType === CipherType.Card && (
           <div className="space-y-3 pt-1">
             <div>
-              <label className={labelCls}>持卡人姓名</label>
+              <label className={labelCls}>{L('持卡人姓名', 'Cardholder Name')}</label>
               <input
                 type="text"
                 value={cardholderName}
@@ -895,7 +900,7 @@ export function ItemEditorView({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>发卡组织</label>
+                <label className={labelCls}>{L('发卡组织', 'Brand')}</label>
                 <AsterSelect
                   value={brand}
                   onChange={setBrand}
@@ -907,7 +912,7 @@ export function ItemEditorView({
                 />
               </div>
               <div>
-                <label className={labelCls}>安全码 (CVV)</label>
+                <label className={labelCls}>{L('安全码 (CVV)', 'Security Code (CVV)')}</label>
                 <input
                   type="password"
                   value={cvv}
@@ -917,7 +922,7 @@ export function ItemEditorView({
               </div>
             </div>
             <div>
-              <label className={labelCls}>卡号</label>
+              <label className={labelCls}>{L('卡号', 'Card Number')}</label>
               <input
                 type="text"
                 value={cardNumber}
@@ -928,7 +933,7 @@ export function ItemEditorView({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>到期月份 (MM)</label>
+                <label className={labelCls}>{L('到期月份 (MM)', 'Expiration Month (MM)')}</label>
                 <input
                   type="text"
                   value={expMonth}
@@ -938,7 +943,7 @@ export function ItemEditorView({
                 />
               </div>
               <div>
-                <label className={labelCls}>到期年份 (YYYY)</label>
+                <label className={labelCls}>{L('到期年份 (YYYY)', 'Expiration Year (YYYY)')}</label>
                 <input
                   type="text"
                   value={expYear}
@@ -956,60 +961,60 @@ export function ItemEditorView({
           <div className="space-y-2.5 pt-1">
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className={labelCls}>称谓</label>
+                <label className={labelCls}>{L('称谓', 'Title')}</label>
                 <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Mr./Ms." className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>名</label>
+                <label className={labelCls}>{L('名', 'First Name')}</label>
                 <input type="text" value={firstName} onChange={(e) => setFirstName(e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>姓</label>
+                <label className={labelCls}>{L('姓', 'Last Name')}</label>
                 <input type="text" value={lastName} onChange={(e) => setLastName(e.target.value)} className={inputCls} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>公司</label>
+                <label className={labelCls}>{L('公司', 'Company')}</label>
                 <input type="text" value={company} onChange={(e) => setCompany(e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>用户名</label>
+                <label className={labelCls}>{L('用户名', 'Username')}</label>
                 <input type="text" value={idUsername} {...hintEvents('identity')} onChange={(e) => setIdUsername(e.target.value)} className={inputCls} />
                   {hints('identity', idUsername, setIdUsername)}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>电子邮箱</label>
+                <label className={labelCls}>{L('电子邮箱', 'Email')}</label>
                 <input type="email" value={idEmail} onChange={(e) => setIdEmail(e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>电话</label>
+                <label className={labelCls}>{L('电话', 'Phone')}</label>
                 <input type="text" value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} />
               </div>
             </div>
             <div>
-              <label className={labelCls}>详细地址 1</label>
+              <label className={labelCls}>{L('详细地址 1', 'Address 1')}</label>
               <input type="text" value={address1} onChange={(e) => setAddress1(e.target.value)} className={inputCls} />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>城市</label>
+                <label className={labelCls}>{L('城市', 'City')}</label>
                 <input type="text" value={city} onChange={(e) => setCity(e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>省 / 州</label>
+                <label className={labelCls}>{L('省 / 州', 'State / Province')}</label>
                 <input type="text" value={idState} onChange={(e) => setIdState(e.target.value)} className={inputCls} />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className={labelCls}>邮编</label>
+                <label className={labelCls}>{L('邮编', 'Postal Code')}</label>
                 <input type="text" value={postalCode} onChange={(e) => setPostalCode(e.target.value)} className={inputCls} />
               </div>
               <div>
-                <label className={labelCls}>国家</label>
+                <label className={labelCls}>{L('国家', 'Country')}</label>
                 <input type="text" value={country} onChange={(e) => setCountry(e.target.value)} className={inputCls} />
               </div>
             </div>
@@ -1020,20 +1025,22 @@ export function ItemEditorView({
               className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 cursor-pointer"
             >
               {showAdvancedId ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              {showAdvancedId ? '收起证件与扩展地址' : '展开证件号（护照 / 驾照 / SSN / 扩展地址）'}
+              {showAdvancedId
+                ? L('收起证件与扩展地址', 'Hide ID numbers & extra address')
+                : L('展开证件号（护照 / 驾照 / SSN / 扩展地址）', 'Show ID numbers (Passport / License / SSN / Address)')}
             </button>
 
             {showAdvancedId && (
               <div className="space-y-2 pt-1">
-                <input type="text" value={middleName} onChange={(e) => setMiddleName(e.target.value)} placeholder="中间名" className={inputCls} />
+                <input type="text" value={middleName} onChange={(e) => setMiddleName(e.target.value)} placeholder={L('中间名', 'Middle Name')} className={inputCls} />
                 <div className="grid grid-cols-2 gap-2">
-                  <input type="text" value={address2} onChange={(e) => setAddress2(e.target.value)} placeholder="地址 2" className={inputCls} />
-                  <input type="text" value={address3} onChange={(e) => setAddress3(e.target.value)} placeholder="地址 3" className={inputCls} />
+                  <input type="text" value={address2} onChange={(e) => setAddress2(e.target.value)} placeholder={L('地址 2', 'Address 2')} className={inputCls} />
+                  <input type="text" value={address3} onChange={(e) => setAddress3(e.target.value)} placeholder={L('地址 3', 'Address 3')} className={inputCls} />
                 </div>
-                <input type="text" value={ssn} onChange={(e) => setSsn(e.target.value)} placeholder="社保号 (SSN)" className={`${inputCls} font-mono-code`} />
+                <input type="text" value={ssn} onChange={(e) => setSsn(e.target.value)} placeholder={L('社保号 (SSN)', 'Social Security Number (SSN)')} className={`${inputCls} font-mono-code`} />
                 <div className="grid grid-cols-2 gap-2">
-                  <input type="text" value={passportNumber} onChange={(e) => setPassportNumber(e.target.value)} placeholder="护照号" className={`${inputCls} font-mono-code`} />
-                  <input type="text" value={licenseNumber} onChange={(e) => setLicenseNumber(e.target.value)} placeholder="驾照号" className={`${inputCls} font-mono-code`} />
+                  <input type="text" value={passportNumber} onChange={(e) => setPassportNumber(e.target.value)} placeholder={L('护照号', 'Passport Number')} className={`${inputCls} font-mono-code`} />
+                  <input type="text" value={licenseNumber} onChange={(e) => setLicenseNumber(e.target.value)} placeholder={L('驾照号', 'License Number')} className={`${inputCls} font-mono-code`} />
                 </div>
               </div>
             )}
@@ -1046,7 +1053,7 @@ export function ItemEditorView({
             <div className="flex items-center justify-between p-2.5 rounded-xl bg-blue-500/8 border border-blue-500/20">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
                 <Terminal className="w-3.5 h-3.5" />
-                本地生成 OpenSSH 密钥
+                {L('本地生成 OpenSSH 密钥', 'Generate OpenSSH key locally')}
               </span>
               <button
                 type="button"
@@ -1054,12 +1061,12 @@ export function ItemEditorView({
                 onClick={handleGenerateEd25519}
                 className="px-2.5 py-1 rounded-lg bg-[#0A66FF] hover:bg-blue-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
-                {genSshBusy ? '生成中...' : '生成 Ed25519'}
+                {genSshBusy ? L('生成中...', 'Generating...') : L('生成 Ed25519', 'Generate Ed25519')}
               </button>
             </div>
             {sshGenError && <p className="text-[11px] text-rose-500">{sshGenError}</p>}
             <div>
-              <label className={labelCls}>SSH 私钥 (OpenSSH PEM)</label>
+              <label className={labelCls}>{L('SSH 私钥 (OpenSSH PEM)', 'SSH Private Key (OpenSSH PEM)')}</label>
               <textarea
                 rows={4}
                 value={sshPrivate}
@@ -1069,7 +1076,7 @@ export function ItemEditorView({
               />
             </div>
             <div>
-              <label className={labelCls}>SSH 公钥 (Public Key)</label>
+              <label className={labelCls}>{L('SSH 公钥 (Public Key)', 'SSH Public Key')}</label>
               <input
                 type="text"
                 value={sshPublic}
@@ -1079,7 +1086,7 @@ export function ItemEditorView({
               />
             </div>
             <div>
-              <label className={labelCls}>密钥指纹 (Fingerprint)</label>
+              <label className={labelCls}>{L('密钥指纹 (Fingerprint)', 'Key Fingerprint')}</label>
               <input
                 type="text"
                 value={sshFingerprint}
@@ -1097,7 +1104,7 @@ export function ItemEditorView({
         <div className="pt-1">
           <div className="flex items-center justify-between mb-1.5">
             <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              自定义字段（文本 / 隐藏 / 布尔 / 关联）
+              {L('自定义字段（文本 / 隐藏 / 布尔 / 关联）', 'Custom Fields (Text / Hidden / Boolean / Linked)')}
             </label>
             <button
               type="button"
@@ -1154,7 +1161,7 @@ export function ItemEditorView({
                           prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row))
                         )
                       }
-                      placeholder="字段名"
+                      placeholder={L('字段名', 'Field name')}
                       className={`${inputCls} flex-1 py-1.5`}
                     />
                     <button
@@ -1180,7 +1187,7 @@ export function ItemEditorView({
                         }
                         className="accent-blue-600"
                       />
-                      已开启 (true)
+                      {L('已开启 (true)', 'Enabled (true)')}
                     </label>
                   ) : f.type === FieldType.Linked ? (
                     <AsterSelect
@@ -1207,7 +1214,7 @@ export function ItemEditorView({
                           prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row))
                         )
                       }
-                      placeholder={f.type === FieldType.Hidden ? '隐藏值' : '字段值'}
+                      placeholder={f.type === FieldType.Hidden ? L('隐藏值', 'Hidden value') : L('字段值', 'Field value')}
                       className={`${inputCls} py-1.5 ${f.type === FieldType.Hidden ? 'font-mono-code' : ''}`}
                     />
                   )}

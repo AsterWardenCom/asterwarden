@@ -30,14 +30,27 @@ import { useExtI18n } from '../i18n';
 import { AsterLogo } from './BrandIcon';
 import { ConfirmDialog } from './ConfirmDialog';
 
-const TWO_FA_LABELS: Record<number, string> = {
-  [TwoFactorProviderType.WebAuthn]: 'Passkey / 安全密钥 (WebAuthn)',
-  [TwoFactorProviderType.Authenticator]: '验证器 App (TOTP)',
-  [TwoFactorProviderType.Email]: '邮箱验证码',
-  [TwoFactorProviderType.YubiKey]: 'YubiKey OTP',
-  [TwoFactorProviderType.Duo]: 'Duo Security',
-  [TwoFactorProviderType.OrganizationDuo]: '组织 Duo',
-};
+function getTwoFaLabel(
+  provider: TwoFactorProviderType,
+  L: (zh: string, en: string) => string,
+): string | null {
+  switch (provider) {
+    case TwoFactorProviderType.WebAuthn:
+      return L('Passkey / 安全密钥 (WebAuthn)', 'Passkey / Security Key (WebAuthn)');
+    case TwoFactorProviderType.Authenticator:
+      return L('验证器 App (TOTP)', 'Authenticator App (TOTP)');
+    case TwoFactorProviderType.Email:
+      return L('邮箱验证码', 'Email Verification Code');
+    case TwoFactorProviderType.YubiKey:
+      return 'YubiKey OTP';
+    case TwoFactorProviderType.Duo:
+      return 'Duo Security';
+    case TwoFactorProviderType.OrganizationDuo:
+      return L('组织 Duo', 'Organization Duo');
+    default:
+      return null;
+  }
+}
 
 export function AuthView({
   mode,
@@ -123,19 +136,19 @@ export function AuthView({
       const res = await onUnlock(masterPassword);
       setLoading(false);
       if (!res.ok) {
-        setError(res.error || '解锁失败');
+        setError(res.error || L('解锁失败', 'Unlock failed'));
       } else {
         setMasterPassword('');
       }
     };
 
     const serverLabel = account.isDemo
-      ? '本地加密演示库'
+      ? L('本地加密演示库', 'Local Encrypted Demo Vault')
       : account.server.preset === 'us'
         ? 'Bitwarden Cloud (US)'
         : account.server.preset === 'eu'
           ? 'Bitwarden Cloud (EU)'
-          : account.server.baseUrl || '自托管服务器';
+          : account.server.baseUrl || L('自托管服务器', 'Self-Hosted Server');
 
     const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
     const bioLabel = isMac ? 'Touch ID' : 'Windows Hello';
@@ -175,10 +188,7 @@ export function AuthView({
               }
               className="mt-2 px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
             >
-              {L(
-                `桌面端当前已切换到 ${desktopAccount.email} · 点击登录同步`,
-                `Desktop active: ${desktopAccount.email} · Click to sign in`,
-              )}
+              {L('桌面端当前账号', 'Desktop active')}: {desktopAccount.email} · {L('点击登录同步', 'Click to sign in')}
             </button>
           )}
 
@@ -318,12 +328,12 @@ export function AuthView({
 
     if (preset === 'custom') {
       if (!customUrl.trim()) {
-        setError('请输入自托管 Bitwarden / Vaultwarden 服务器地址');
+        setError(L('请输入自托管 Bitwarden / Vaultwarden 服务器地址', 'Please enter a self-hosted Bitwarden / Vaultwarden server URL'));
         return;
       }
       const granted = await requestCustomHostPermission(customUrl);
       if (!granted) {
-        setError('需要授予该自托管域名的网络访问权限才能连接服务器');
+        setError(L('需要授予该自托管域名的网络访问权限才能连接服务器', 'Host permission is required to connect to this self-hosted server'));
         return;
       }
     }
@@ -357,7 +367,7 @@ export function AuthView({
         setOtpCode('');
         setError(null);
       } else {
-        setError(res.error || '登录失败，请检查账号或主密码');
+        setError(res.error || L('登录失败，请检查账号或主密码', 'Incorrect email or master password.'));
       }
     }
   };
@@ -371,14 +381,14 @@ export function AuthView({
     const challengeOptions = (challenge.providers2?.[String(TwoFactorProviderType.WebAuthn)] ??
       challenge.providers2?.[7]) as Record<string, unknown> | null | undefined;
     if (!challengeOptions) {
-      setError('服务器未返回 Passkey / WebAuthn 挑战参数，请返回重新点击登录');
+      setError(L('服务器未返回 Passkey / WebAuthn 挑战参数，请返回重新点击登录', 'Server did not return WebAuthn challenge parameters. Go back and try signing in again.'));
       return;
     }
 
     if (preset === 'custom') {
       const granted = await requestCustomHostPermission(customUrl);
       if (!granted) {
-        setError('需要授予自托管域名权限以打开 Passkey 验证窗口');
+        setError(L('需要授予自托管域名权限以打开 Passkey 验证窗口', 'Host permission is required to open the Passkey verification window'));
         return;
       }
     }
@@ -396,7 +406,7 @@ export function AuthView({
     if (res.ok) {
       setWebAuthnStarted(true);
     } else {
-      setError(res.error || '无法启动 Passkey 验证窗口');
+      setError(res.error || L('无法启动 Passkey 验证窗口', 'Could not open Passkey verification window'));
     }
   };
 
@@ -411,9 +421,9 @@ export function AuthView({
     });
     setLoading(false);
     if (res.ok) {
-      setEmailSentMsg('已请求服务器发送邮箱验证码，请查收邮件。');
+      setEmailSentMsg(L('已请求服务器发送邮箱验证码，请查收邮件。', 'Verification code requested. Please check your email.'));
     } else {
-      setError(res.error || '发送邮箱验证码失败');
+      setError(res.error || L('发送邮箱验证码失败', 'Failed to send email verification code'));
     }
   };
 
@@ -446,10 +456,10 @@ export function AuthView({
         <div className="flex flex-col items-center text-center pt-1">
           <AsterLogo size={46} className="shadow-md shadow-blue-500/20 rounded-2xl" />
           <h1 className="mt-3 text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-            登录 Aster Warden
+            {t('signInTitle')}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            兼容官方 Bitwarden Cloud 与自托管 Vaultwarden
+            {L('兼容官方 Bitwarden Cloud 与自托管 Vaultwarden', 'Compatible with Bitwarden Cloud & Self-Hosted Vaultwarden')}
           </p>
         </div>
 
@@ -477,25 +487,31 @@ export function AuthView({
                 )}
                 <span>
                   {challenge.kind === 'new_device'
-                    ? '新设备登录保护（邮箱验证）'
-                    : TWO_FA_LABELS[selectedProvider] || '需要两步验证 (2FA)'}
+                    ? L('新设备登录保护（邮箱验证）', 'New Device Verification')
+                    : getTwoFaLabel(selectedProvider, L) || L('需要两步验证 (2FA)', 'Two-Step Verification')}
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-blue-700/85 dark:text-blue-300/85 leading-relaxed">
                 {challenge.kind === 'new_device'
-                  ? '您的自托管服务器启用了「新设备邮箱校验」（即使未开启 2FA，新设备用主密码登录也会触发）。请查收邮件并输入验证码；若自托管未配置 SMTP 发信，可在服务端关闭新设备校验或在账户中启用 Passkey 两步验证。'
+                  ? L(
+                      '您的自托管服务器启用了「新设备邮箱校验」（即使未开启 2FA，新设备用主密码登录也会触发）。请查收邮件并输入验证码；若自托管未配置 SMTP 发信，可在服务端关闭新设备校验或在账户中启用 Passkey 两步验证。',
+                      'Your server requires New Device Verification by email. Check your inbox and enter the code below. If SMTP is not configured on your self-hosted server, disable new device verification or enable Passkey 2FA.'
+                    )
                   : isWebAuthnChallenge
-                    ? '检测到您的账号已启用 Passkey / 安全密钥两步验证。点击下方按钮将在服务器安全窗口中唤醒系统 Passkey / Windows Hello / 硬件密钥，验证完成后自动解锁。'
+                    ? L(
+                        '检测到您的账号已启用 Passkey / 安全密钥两步验证。点击下方按钮将在服务器安全窗口中唤醒系统 Passkey / Windows Hello / 硬件密钥，验证完成后自动解锁。',
+                        'Your account uses Passkey / Security Key 2FA. Click below to open the secure verification window; your vault will unlock automatically after verification.'
+                      )
                     : isEmailChallenge
-                      ? `请点击下方发送验证码到 ${emailHint || '您的注册邮箱'}，输入收到的验证码完成登录。`
-                      : '请输入您的两步验证动态码以完成零知识登录。'}
+                      ? `${L('请点击下方发送验证码到', 'Click below to send a verification code to')} ${emailHint || L('您的注册邮箱', 'your email')}`
+                      : L('请输入您的两步验证动态码以完成零知识登录。', 'Enter your two-step verification code to sign in.')}
               </p>
             </div>
 
             {challenge.kind === 'two_factor' && challenge.providers.length > 1 && (
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  切换验证方式
+                  {L('切换验证方式', 'Switch verification method')}
                 </label>
                 <AsterSelect
                   value={String(selectedProvider)}
@@ -508,7 +524,7 @@ export function AuthView({
                   className="w-full inline-flex items-center justify-between gap-2 px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white cursor-pointer"
                   options={challenge.providers.map((p) => ({
                     value: String(p),
-                    label: TWO_FA_LABELS[p] || `验证方式 #${p}`,
+                    label: getTwoFaLabel(p, L) || `${L('验证方式', 'Method')} #${p}`,
                   }))}
                 />
               </div>
@@ -518,7 +534,10 @@ export function AuthView({
               <div className="space-y-2.5">
                 {webAuthnStarted && (
                   <div className="px-3 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300 leading-relaxed">
-                    已在弹出窗口发起 Passkey 验证。在弹出窗口确认后，密码库会在后台自动解锁并同步！
+                    {L(
+                      '已在弹出窗口发起 Passkey 验证。在弹出窗口确认后，密码库会在后台自动解锁并同步！',
+                      'Passkey prompt opened. Confirm in the popup window and your vault will unlock and sync automatically.'
+                    )}
                   </div>
                 )}
               </div>
@@ -531,7 +550,7 @@ export function AuthView({
                     onClick={handleSendEmailCode}
                     className="w-full py-2 rounded-xl border border-blue-200 dark:border-blue-500/40 bg-blue-50/50 dark:bg-blue-500/10 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 transition cursor-pointer"
                   >
-                    发送验证码到邮箱
+                    {L('发送验证码到邮箱', 'Send Verification Code')}
                   </button>
                 )}
                 {emailSentMsg && (
@@ -542,10 +561,10 @@ export function AuthView({
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     {challenge.kind === 'new_device'
-                      ? '邮箱新设备验证码'
+                      ? L('邮箱新设备验证码', 'Email Verification Code')
                       : selectedProvider === TwoFactorProviderType.YubiKey
-                        ? '轻触 YubiKey 输入 OTP'
-                        : '验证码'}
+                        ? L('轻触 YubiKey 输入 OTP', 'Touch YubiKey for OTP')
+                        : L('验证码', 'Verification Code')}
                   </label>
                   <input
                     type="text"
@@ -555,8 +574,8 @@ export function AuthView({
                     onChange={(e) => setOtpCode(e.target.value)}
                     placeholder={
                       selectedProvider === TwoFactorProviderType.YubiKey
-                        ? '请轻触 YubiKey...'
-                        : '输入 6-8 位验证码'
+                        ? L('请轻触 YubiKey...', 'Touch your YubiKey...')
+                        : L('输入 6-8 位验证码', 'Enter 6-8 digit code')
                     }
                     className="w-full px-3.5 py-2.5 text-center font-mono-code text-base tracking-[0.2em] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                   />
@@ -572,7 +591,7 @@ export function AuthView({
                   onChange={(e) => setRemember2fa(e.target.checked)}
                   className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
-                在此设备上记住两步验证
+                {L('在此设备上记住两步验证', 'Remember two-step verification on this device')}
               </label>
             )}
 
@@ -593,7 +612,7 @@ export function AuthView({
                 }}
                 className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
               >
-                返回
+                {L('返回', 'Back')}
               </button>
               <button
                 type="submit"
@@ -605,10 +624,14 @@ export function AuthView({
                 ) : isWebAuthnChallenge ? (
                   <>
                     <Fingerprint className="w-4 h-4" />
-                    <span>{webAuthnStarted ? '重新打开 Passkey 窗口' : '使用 Passkey / 安全密钥验证'}</span>
+                    <span>
+                      {webAuthnStarted
+                        ? L('重新打开 Passkey 窗口', 'Reopen Passkey Window')
+                        : L('使用 Passkey / 安全密钥验证', 'Verify with Passkey / Security Key')}
+                    </span>
                   </>
                 ) : (
-                  '验证并解锁'
+                  L('验证并解锁', 'Verify & Unlock')
                 )}
               </button>
             </div>
@@ -619,9 +642,9 @@ export function AuthView({
             <div className="p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'us', label: '官方 US' },
-                  { id: 'eu', label: '官方 EU' },
-                  { id: 'custom', label: '自托管' },
+                  { id: 'us', label: L('官方 US', 'US Cloud') },
+                  { id: 'eu', label: L('官方 EU', 'EU Cloud') },
+                  { id: 'custom', label: L('自托管', 'Self-Hosted') },
                 ] as const
               ).map((tab) => (
                 <button
@@ -642,7 +665,7 @@ export function AuthView({
             {preset === 'custom' && (
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  服务器地址 (HTTPS)
+                  {L('服务器地址 (HTTPS)', 'Server URL (HTTPS)')}
                 </label>
                 <div className="relative">
                   <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -659,7 +682,7 @@ export function AuthView({
 
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                电子邮箱
+                {L('电子邮箱', 'Email')}
               </label>
               <input
                 type="email"
@@ -673,7 +696,7 @@ export function AuthView({
 
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                主密码 (Master Password)
+                {L('主密码 (Master Password)', 'Master Password')}
               </label>
               <div className="relative">
                 <input
@@ -715,11 +738,11 @@ export function AuthView({
               {loading ? (
                 <>
                   <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                  <span>正在派生密钥并登录...</span>
+                  <span>{L('正在派生密钥并登录...', 'Authenticating with server...')}</span>
                 </>
               ) : (
                 <>
-                  <span>安全登录 Bitwarden</span>
+                  <span>{L('安全登录 Bitwarden', 'Sign in to Bitwarden')}</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}

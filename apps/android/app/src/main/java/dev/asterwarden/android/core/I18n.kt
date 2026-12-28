@@ -45,14 +45,14 @@ class AppI18n(val pref: String) {
 
     companion object {
         val SUPPORTED_LANGUAGES: List<Pair<String, String>> = listOf(
-            "zh-CN" to "简体中文",
-            "zh-TW" to "繁體中文",
             "en" to "English",
-            "ja" to "日本語",
-            "ko" to "한국어",
             "es" to "Español",
             "fr" to "Français",
             "de" to "Deutsch",
+            "zh-CN" to "简体中文",
+            "zh-TW" to "繁體中文",
+            "ko" to "한국어",
+            "ja" to "日本語",
         )
 
         fun languageDisplayName(code: String): String? =

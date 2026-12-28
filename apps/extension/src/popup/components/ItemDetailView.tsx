@@ -52,6 +52,27 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { ExtTemplateDetailSection, ExtTemplateIcon } from './TemplatePanels';
 import { TotpCard } from './TotpBadge';
 
+function localizeStrengthLabel(label: string, L: (zh: string, en: string) => string): string {
+  switch (label) {
+    case '极强':
+      return L('极强', 'Excellent');
+    case '强':
+      return L('强', 'Strong');
+    case '中等':
+      return L('中等', 'Fair');
+    case '弱':
+    case '较弱':
+      return L('弱密码', 'Weak');
+    case '极弱':
+      return L('极弱', 'Very Weak');
+    case '空':
+    case '空密码':
+      return L('空', 'Empty');
+    default:
+      return label;
+  }
+}
+
 function CopyFieldRow({
   label,
   value,
@@ -67,6 +88,7 @@ function CopyFieldRow({
   onCopy: (val: string, label: string) => void;
   extraActions?: React.ReactNode;
 }) {
+  const { L } = useExtI18n();
   const [revealed, setRevealed] = useState(!secret);
   React.useEffect(() => {
     if (!secret || !revealed) return;
@@ -109,7 +131,7 @@ function CopyFieldRow({
         {secret && (
           <button
             type="button"
-            title={revealed ? '隐藏' : '显示'}
+            title={revealed ? L('隐藏', 'Hide') : L('显示', 'Reveal')}
             onClick={() => setRevealed((v) => !v)}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
           >
@@ -119,7 +141,7 @@ function CopyFieldRow({
         {extraActions}
         <button
           type="button"
-          title={`复制${label}`}
+          title={`${L('复制', 'Copy')} ${label}`}
           onClick={handleCopy}
           className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:text-blue-400 dark:hover:bg-blue-500/15 transition cursor-pointer"
         >
@@ -227,14 +249,14 @@ export function ItemDetailView({
           className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>返回</span>
+          <span>{L('返回', 'Back')}</span>
         </button>
 
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={onToggleFavorite}
-            title={item.favorite ? '取消收藏' : '加入收藏'}
+            title={item.favorite ? L('取消收藏', 'Unfavorite') : L('加入收藏', 'Favorite')}
             className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
           >
             <Star
@@ -341,9 +363,9 @@ export function ItemDetailView({
 
       <ConfirmDialog
         open={confirmDelete}
-        title="移至回收站"
-        description={`确定将「${item.name}」移至回收站吗？您稍后可在回收站中恢复。`}
-        confirmLabel={deleting ? '删除中...' : '确认删除'}
+        title={L('移至回收站', 'Move to Trash')}
+        description={`${item.name} — ${L('确定移至回收站吗？您稍后可在回收站中恢复。', 'Move this item to Trash? You can restore it later from Trash.')}`}
+        confirmLabel={deleting ? L('删除中...', 'Deleting...') : L('确认删除', 'Delete')}
         busy={deleting}
         onCancel={() => setConfirmDelete(false)}
         onConfirm={async () => {
@@ -356,9 +378,9 @@ export function ItemDetailView({
 
       <ConfirmDialog
         open={Boolean(confirmDeleteAtt)}
-        title="删除附件"
-        description={`确定永久删除附件「${confirmDeleteAtt?.fileName ?? ''}」吗？此操作不可撤销。`}
-        confirmLabel={deleting ? '删除中...' : '确认删除'}
+        title={L('删除附件', 'Delete Attachment')}
+        description={`${confirmDeleteAtt?.fileName ?? ''} — ${L('确定永久删除此附件吗？此操作不可撤销。', 'Permanently delete this attachment? This cannot be undone.')}`}
+        confirmLabel={deleting ? L('删除中...', 'Deleting...') : L('确认删除', 'Delete')}
         busy={deleting}
         onCancel={() => setConfirmDeleteAtt(null)}
         onConfirm={async () => {
@@ -414,7 +436,7 @@ export function ItemDetailView({
             className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#0A66FF] hover:bg-blue-600 active:scale-[0.99] text-white text-xs font-semibold shadow-sm shadow-blue-500/25 transition cursor-pointer"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            <span>自动填充到当前网页</span>
+            <span>{L('自动填充到当前网页', 'Autofill current page')}</span>
           </button>
         )}
 
@@ -428,10 +450,10 @@ export function ItemDetailView({
             )}
             <div className="text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
               {reusedCount > 1 && (
-                <div>此密码在 {reusedCount} 个账号中重复使用，存在撞库风险。</div>
+                <div>{L('此密码重复使用，存在撞库风险', 'This password is reused across multiple accounts')} ({reusedCount})</div>
               )}
               {strength && strength.score <= 1 && (
-                <div>密码强度偏弱（{strength.label} · {strength.entropyBits} bits），建议点击右上角「编辑」更换强密码。</div>
+                <div>{L('密码强度偏弱，建议点击右上角编辑更换强密码', 'Weak password — click Edit above to replace with a stronger one')} ({localizeStrengthLabel(strength.label, L)} · {strength.entropyBits} bits)</div>
               )}
             </div>
           </div>
@@ -442,12 +464,12 @@ export function ItemDetailView({
           <>
             <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
               <CopyFieldRow
-                label="用户名 / 邮箱"
+                label={L('用户名 / 邮箱', 'Username')}
                 value={item.login.username}
                 onCopy={onCopy}
               />
               <CopyFieldRow
-                label="密码"
+                label={L('密码', 'Password')}
                 value={item.login.password}
                 secret
                 onCopy={onCopy}
@@ -455,7 +477,7 @@ export function ItemDetailView({
                   item.login.password ? (
                     <button
                       type="button"
-                      title="放大显示 (Large Type)"
+                      title={L('放大显示 (Large Type)', 'Show in Large Type')}
                       onClick={() => setShowLargeType(true)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
                     >
@@ -467,7 +489,7 @@ export function ItemDetailView({
               {strength && (
                 <div className="px-3.5 py-2 flex items-center justify-between bg-slate-50/70 dark:bg-slate-900/40">
                   <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                    密码强度评估
+                    {L('密码强度评估', 'Password Strength')}
                   </span>
                   <div className="flex items-center gap-2">
                     <div className="w-16 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
@@ -483,7 +505,7 @@ export function ItemDetailView({
                       className="text-[10px] font-semibold"
                       style={{ color: strength.color }}
                     >
-                      {strength.label}
+                      {localizeStrengthLabel(strength.label, L)}
                     </span>
                   </div>
                 </div>
@@ -491,7 +513,7 @@ export function ItemDetailView({
             </div>
 
             {item.login.totp && (
-              <TotpCard secret={item.login.totp} onCopy={(c) => onCopy(c, '一次性验证码')} />
+              <TotpCard secret={item.login.totp} onCopy={(c) => onCopy(c, L('一次性验证码', 'OTP'))} />
             )}
 
             {item.login.uris.length > 0 && (
@@ -503,7 +525,7 @@ export function ItemDetailView({
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        网站地址 {item.login!.uris.length > 1 ? `#${idx + 1}` : ''}
+                        {L('网站地址', 'Website')} {item.login!.uris.length > 1 ? `#${idx + 1}` : ''}
                       </div>
                       <div className="text-xs text-blue-600 dark:text-blue-400 truncate mt-0.5">
                         {u.uri}
@@ -513,7 +535,7 @@ export function ItemDetailView({
                       href={/^https?:\/\//i.test(u.uri) ? u.uri : `https://${u.uri}`}
                       target="_blank"
                       rel="noreferrer"
-                      title="在新标签页打开"
+                      title={L('在新标签页打开', 'Open URL')}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/15 transition"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -557,10 +579,10 @@ export function ItemDetailView({
             </div>
 
             <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-              <CopyFieldRow label="持卡人姓名" value={item.card.cardholderName} onCopy={onCopy} />
-              <CopyFieldRow label="卡号" value={item.card.number} secret mono onCopy={onCopy} />
+              <CopyFieldRow label={L('持卡人姓名', 'Cardholder Name')} value={item.card.cardholderName} onCopy={onCopy} />
+              <CopyFieldRow label={L('卡号', 'Card Number')} value={item.card.number} secret mono onCopy={onCopy} />
               <CopyFieldRow
-                label="有效期"
+                label={L('有效期', 'Expiry Date')}
                 value={
                   item.card.expMonth || item.card.expYear
                     ? `${item.card.expMonth}/${item.card.expYear}`
@@ -569,7 +591,7 @@ export function ItemDetailView({
                 mono
                 onCopy={onCopy}
               />
-              <CopyFieldRow label="安全码 (CVV)" value={item.card.code} secret mono onCopy={onCopy} />
+              <CopyFieldRow label={L('安全码 (CVV)', 'Security Code (CVV)')} value={item.card.code} secret mono onCopy={onCopy} />
             </div>
           </>
         )}
@@ -578,18 +600,18 @@ export function ItemDetailView({
         {item.type === CipherType.Identity && item.identity && (
           <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
             <CopyFieldRow
-              label="姓名"
+              label={L('姓名', 'Full Name')}
               value={[item.identity.title, item.identity.firstName, item.identity.middleName, item.identity.lastName]
                 .filter(Boolean)
                 .join(' ')}
               onCopy={onCopy}
             />
-            <CopyFieldRow label="用户名" value={item.identity.username} onCopy={onCopy} />
-            <CopyFieldRow label="电子邮箱" value={item.identity.email} onCopy={onCopy} />
-            <CopyFieldRow label="手机 / 电话" value={item.identity.phone} onCopy={onCopy} />
-            <CopyFieldRow label="公司 / 组织" value={item.identity.company} onCopy={onCopy} />
+            <CopyFieldRow label={L('用户名', 'Username')} value={item.identity.username} onCopy={onCopy} />
+            <CopyFieldRow label={L('电子邮箱', 'Email')} value={item.identity.email} onCopy={onCopy} />
+            <CopyFieldRow label={L('手机 / 电话', 'Phone')} value={item.identity.phone} onCopy={onCopy} />
+            <CopyFieldRow label={L('公司 / 组织', 'Company')} value={item.identity.company} onCopy={onCopy} />
             <CopyFieldRow
-              label="地址"
+              label={L('地址', 'Address')}
               value={[
                 item.identity.address1,
                 item.identity.address2,
@@ -603,40 +625,40 @@ export function ItemDetailView({
                 .join(', ')}
               onCopy={onCopy}
             />
-            <CopyFieldRow label="社保号 (SSN)" value={item.identity.ssn} secret mono onCopy={onCopy} />
-            <CopyFieldRow label="护照号" value={item.identity.passportNumber} secret mono onCopy={onCopy} />
-            <CopyFieldRow label="驾照号" value={item.identity.licenseNumber} secret mono onCopy={onCopy} />
+            <CopyFieldRow label={L('社保号 (SSN)', 'Social Security Number (SSN)')} value={item.identity.ssn} secret mono onCopy={onCopy} />
+            <CopyFieldRow label={L('护照号', 'Passport Number')} value={item.identity.passportNumber} secret mono onCopy={onCopy} />
+            <CopyFieldRow label={L('驾照号', 'License Number')} value={item.identity.licenseNumber} secret mono onCopy={onCopy} />
           </div>
         )}
 
         {/* SSH KEY DETAILS */}
         {item.type === CipherType.SshKey && item.sshKey && (
           <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-            <CopyFieldRow label="SSH 指纹 (Fingerprint)" value={item.sshKey.keyFingerprint} mono onCopy={onCopy} />
-            <CopyFieldRow label="SSH 公钥 (Public Key)" value={item.sshKey.publicKey} mono onCopy={onCopy} />
+            <CopyFieldRow label={L('SSH 指纹 (Fingerprint)', 'SSH Fingerprint')} value={item.sshKey.keyFingerprint} mono onCopy={onCopy} />
+            <CopyFieldRow label={L('SSH 公钥 (Public Key)', 'SSH Public Key')} value={item.sshKey.publicKey} mono onCopy={onCopy} />
             {item.sshKey.privateKey && (
               <div className="px-3.5 py-2.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <Terminal className="w-3 h-3" />
-                    SSH 私钥 (OpenSSH PEM)
+                    {L('SSH 私钥 (OpenSSH PEM)', 'SSH Private Key (OpenSSH PEM)')}
                   </span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setRevealSshPriv((v) => !v)}
-                      title={revealSshPriv ? '隐藏私钥' : '显示私钥'}
+                      title={revealSshPriv ? L('隐藏私钥', 'Hide Private Key') : L('显示私钥', 'Reveal Private Key')}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                     >
                       {revealSshPriv ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>
                     <button
                       type="button"
-                      onClick={() => onCopy(item.sshKey!.privateKey, 'SSH 私钥')}
+                      onClick={() => onCopy(item.sshKey!.privateKey, L('SSH 私钥', 'SSH Private Key'))}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0A66FF] hover:bg-blue-600 text-white text-[11px] font-semibold cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
-                      复制私钥
+                      {L('复制私钥', 'Copy Private Key')}
                     </button>
                   </div>
                 </div>
@@ -678,9 +700,9 @@ export function ItemDetailView({
                 return (
                   <CopyFieldRow
                     key={idx}
-                    label={`${f.name || `字段 #${idx + 1}`} · 布尔`}
-                    value={f.value === 'true' ? '已开启 (true)' : '未开启 (false)'}
-                    onCopy={() => onCopy(f.value, f.name || '自定义字段')}
+                    label={`${f.name || `${L('字段', 'Field')} #${idx + 1}`} · ${L('布尔', 'Boolean')}`}
+                    value={f.value === 'true' ? L('已开启 (true)', 'Enabled (true)') : L('未开启 (false)', 'Disabled (false)')}
+                    onCopy={() => onCopy(f.value, f.name || L('自定义字段', 'Custom Field'))}
                   />
                 );
               }
@@ -688,10 +710,12 @@ export function ItemDetailView({
                 return (
                   <div key={idx} className="px-3.5 py-2.5">
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      {f.name || `关联字段 #${idx + 1}`}
+                      {f.name || `${L('关联字段', 'Linked Field')} #${idx + 1}`}
                     </div>
                     <div className="mt-0.5 text-xs text-blue-600 dark:text-blue-400">
-                      {f.linkedId === 101 ? '关联：密码 (101)' : `关联：用户名 (${f.linkedId ?? 100})`}
+                      {f.linkedId === 101
+                        ? L('关联：密码 (101)', 'Linked: Password (101)')
+                        : `${L('关联：用户名', 'Linked: Username')} (${f.linkedId ?? 100})`}
                     </div>
                   </div>
                 );
@@ -699,7 +723,7 @@ export function ItemDetailView({
               return (
                 <CopyFieldRow
                   key={idx}
-                  label={f.name || `自定义字段 #${idx + 1}`}
+                  label={f.name || `${L('自定义字段', 'Custom Field')} #${idx + 1}`}
                   value={f.value}
                   secret={f.type === FieldType.Hidden}
                   onCopy={onCopy}
@@ -715,7 +739,7 @@ export function ItemDetailView({
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                 <Paperclip className="w-3.5 h-3.5 text-blue-500" />
-                加密附件 ({item.attachments?.length ?? 0})
+                {L('加密附件', 'Encrypted Attachments')} ({item.attachments?.length ?? 0})
               </span>
               {onUploadAttachment && item.edit && (
                 <>
@@ -742,7 +766,7 @@ export function ItemDetailView({
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {uploadingAtt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                    {uploadingAtt ? '上传中...' : '上传附件'}
+                    {uploadingAtt ? L('上传中...', 'Uploading...') : L('上传附件', 'Attach file')}
                   </button>
                 </>
               )}
@@ -772,7 +796,7 @@ export function ItemDetailView({
                               setDownloadingAttId(null);
                             }
                           }}
-                          title="解密下载"
+                          title={L('解密下载', 'Decrypt & Download')}
                           className="p-1 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer"
                         >
                           {downloadingAttId === att.id ? (
@@ -786,7 +810,7 @@ export function ItemDetailView({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteAtt(att)}
-                          title="删除附件"
+                          title={L('删除附件', 'Delete Attachment')}
                           className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -810,9 +834,9 @@ export function ItemDetailView({
             >
               <span className="inline-flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-blue-500" />
-                密码修改历史 ({item.passwordHistory!.length}/5)
+                {L('密码修改历史', 'Password History')} ({item.passwordHistory!.length}/5)
               </span>
-              <span className="text-blue-600 dark:text-blue-400">{showHistory ? '收起' : '查看'}</span>
+              <span className="text-blue-600 dark:text-blue-400">{showHistory ? L('收起', 'Hide') : L('查看', 'View')}</span>
             </button>
             {showHistory && (
               <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
@@ -823,10 +847,10 @@ export function ItemDetailView({
                     </span>
                     <button
                       type="button"
-                      onClick={() => onCopy(h.password, '历史密码')}
+                      onClick={() => onCopy(h.password, L('历史密码', 'Previous Password'))}
                       className="text-blue-600 dark:text-blue-400 font-medium hover:underline cursor-pointer"
                     >
-                      复制
+                      {L('复制', 'Copy')}
                     </button>
                   </div>
                 ))}
@@ -840,14 +864,14 @@ export function ItemDetailView({
           <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 px-3.5 py-3">
             <div className="flex items-center justify-between mb-1">
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                安全备注
+                {L('安全备注', 'Secure notes')}
               </span>
               <button
                 type="button"
-                onClick={() => onCopy(item.notes, '备注')}
+                onClick={() => onCopy(item.notes, L('备注', 'Notes'))}
                 className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
               >
-                复制
+                {L('复制', 'Copy')}
               </button>
             </div>
             <p className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
@@ -858,7 +882,7 @@ export function ItemDetailView({
 
         {item.revisionDate && (
           <div className="text-center text-[10px] text-slate-400 pb-2">
-            最近更新：{new Date(item.revisionDate).toLocaleString('zh-CN')}
+            {L('最近更新', 'Updated')}: {new Date(item.revisionDate).toLocaleString(locale)}
           </div>
         )}
       </div>

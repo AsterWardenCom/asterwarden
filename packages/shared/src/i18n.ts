@@ -5,25 +5,25 @@ export type ResolvedLocale = 'zh-CN' | 'en' | ExtraLocale;
 export type LanguagePreference = 'auto' | ResolvedLocale;
 
 export const SUPPORTED_LOCALES: readonly ResolvedLocale[] = [
-  'zh-CN',
-  'zh-TW',
   'en',
-  'ja',
-  'ko',
   'es',
   'fr',
   'de',
+  'zh-CN',
+  'zh-TW',
+  'ko',
+  'ja',
 ] as const;
 
 export const LANGUAGE_LABELS: Record<ResolvedLocale, string> = {
-  'zh-CN': '简体中文',
-  'zh-TW': '繁體中文',
   en: 'English',
-  ja: '日本語',
-  ko: '한국어',
   es: 'Español',
   fr: 'Français',
   de: 'Deutsch',
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  ko: '한국어',
+  ja: '日本語',
 };
 
 export function getLanguageOptions(autoLabel: string): Array<{ value: LanguagePreference; label: string }> {
@@ -59,28 +59,42 @@ export function normalizeLocaleTag(raw?: string | null): ResolvedLocale | null {
 }
 
 export function detectSystemLocale(hint?: string): ResolvedLocale {
-  let raw = hint;
+  if (hint) {
+    return normalizeLocaleTag(hint) ?? 'en';
+  }
+  const candidates: string[] = [];
   const chromeApi = (
     globalThis as { chrome?: { i18n?: { getUILanguage?: () => string } } }
   ).chrome;
-  if (!raw && chromeApi?.i18n?.getUILanguage) {
+  if (chromeApi?.i18n?.getUILanguage) {
     try {
-      raw = chromeApi.i18n.getUILanguage();
+      const uiLang = chromeApi.i18n.getUILanguage();
+      if (uiLang) candidates.push(uiLang);
     } catch {
       // ignore outside extension context
     }
   }
-  if (!raw && typeof navigator !== 'undefined') {
-    raw = navigator.language || navigator.languages?.[0];
+  if (typeof navigator !== 'undefined') {
+    if (navigator.language) candidates.push(navigator.language);
+    if (Array.isArray(navigator.languages)) {
+      for (const lang of navigator.languages) {
+        if (lang) candidates.push(lang);
+      }
+    }
   }
-  if (!raw && typeof Intl !== 'undefined') {
+  if (candidates.length === 0 && typeof Intl !== 'undefined') {
     try {
-      raw = Intl.DateTimeFormat().resolvedOptions().locale;
+      const loc = Intl.DateTimeFormat().resolvedOptions().locale;
+      if (loc) candidates.push(loc);
     } catch {
       // ignore
     }
   }
-  return normalizeLocaleTag(raw) ?? 'en';
+  for (const tag of candidates) {
+    const matched = normalizeLocaleTag(tag);
+    if (matched) return matched;
+  }
+  return 'en';
 }
 
 export function resolveLocale(
