@@ -1,7 +1,7 @@
 {
   "version": "1.3.6",
   "coreVersion": "1.3.6",
-  "pubDate": "2026-12-28T19:16:12.025Z",
+  "pubDate": "2026-12-28T19:30:57.929Z",
   "protocolSupport": [
     "Bitwarden V1",
     "Bitwarden V2"
@@ -23,8 +23,8 @@
       "sha256": "05051d2a3d9cd731b4944d19378a28ff012398dd7d87ec69bdf137a9cc861eea"
     },
     "mac-arm64": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.6/asterwarden-desktop-1.3.6-mac-arm64.dmg",
+      "sha256": "8a494e7523562ca512dded3af57dd0a7a73cbccfe09ef496aece36f8a67ab680"
     },
     "linux-x64": {
       "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.6/asterwarden-desktop-1.3.6-linux-x86_64.AppImage",
