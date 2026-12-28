@@ -274,6 +274,18 @@ object NativeBridge {
             json.decodeFromJsonElement(snapElem)
         }
 
+    suspend fun resolveUnconfirmedOp(seq: Long, discard: Boolean): VaultSnapshot =
+        invoke(
+            "resolve_unconfirmed_op",
+            buildJsonObject {
+                put("seq", seq)
+                put("discard", discard)
+            },
+        ) { elem ->
+            val snapElem = elem.jsonObject["snapshot"] ?: elem
+            json.decodeFromJsonElement(snapElem)
+        }
+
     suspend fun saveItem(item: VaultItem, deferSync: Boolean = false): VaultSnapshot =
         invoke(
             "save_item",

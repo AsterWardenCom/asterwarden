@@ -71,6 +71,7 @@ fun VaultListScreen(
     syncing: Boolean,
     onSync: () -> Unit,
     onClearUnconfirmedWrites: () -> Unit = {},
+    onResolveUnconfirmedOp: (Long, Boolean) -> Unit = { _, _ -> },
     onLock: () -> Unit,
     onOpenBucket: (VaultBucket) -> Unit,
     onSelectItem: (VaultItem) -> Unit,
@@ -457,6 +458,124 @@ fun VaultListScreen(
                         }
                     }
                 } else {
+                    if (snapshot.unconfirmedPendingOps.isNotEmpty()) {
+                        item(key = "unconfirmed_pending_ops_warning") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AsterAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = AsterAmber,
+                                            modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "${i18n.l("待确认的新建操作", "Pending Create Needs Verification")} (${snapshot.unconfirmedPendingOps.size})",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = i18n.l(
+                                                    "新建同步结果未知，请先检查服务器确认是否已创建，再决定重试或丢弃。",
+                                                    "A pending create may already exist on the server. Check the server before retrying or discarding.",
+                                                ),
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 15.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    snapshot.unconfirmedPendingOps.forEach { op ->
+                                        val opLabel = when (op.opType) {
+                                            "create_cipher" -> i18n.l("新建项目", "Create Item")
+                                            "create_org_cipher" -> i18n.l("新建组织项目", "Create Org Item")
+                                            "create_folder" -> i18n.l("新建文件夹", "Create Folder")
+                                            else -> op.opType.ifBlank { i18n.l("新建操作", "Create Operation") }
+                                        }
+                                        val itemName = op.targetId?.let { tid ->
+                                            snapshot.items.firstOrNull { it.id == tid }?.name
+                                                ?: snapshot.folders.firstOrNull { it.id == tid }?.name
+                                        }
+                                        HorizontalDivider(color = AsterAmber.copy(alpha = 0.25f))
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = if (!itemName.isNullOrBlank()) "$opLabel · $itemName" else "$opLabel #${op.seq}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                TextButton(
+                                                    onClick = onSync,
+                                                    enabled = !syncing,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp),
+                                                ) {
+                                                    Text(
+                                                        i18n.l("检查服务器", "Check Server"),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = AsterAmber,
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = { onResolveUnconfirmedOp(op.seq, false) },
+                                                    enabled = !syncing,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp),
+                                                ) {
+                                                    Text(
+                                                        i18n.l("重试", "Retry"),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = { onResolveUnconfirmedOp(op.seq, true) },
+                                                    enabled = !syncing,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp),
+                                                ) {
+                                                    Text(
+                                                        i18n.l("丢弃", "Discard"),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (snapshot.unconfirmedWrites.isNotEmpty()) {
                         item(key = "unconfirmed_writes_warning") {
                             Surface(

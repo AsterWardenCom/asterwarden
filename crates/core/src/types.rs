@@ -453,6 +453,8 @@ pub struct DecryptedLogin {
     pub password_revision_date: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fido2_credentials: Vec<DecryptedFido2Credential>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fido2_credentials_modified: bool,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]

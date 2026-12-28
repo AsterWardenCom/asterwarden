@@ -73,6 +73,7 @@ import type {
   IncomingAuthRequest,
   SshSignApprovalRequest,
   ThemePreference,
+  UnconfirmedPendingOp,
   VaultItem,
   VaultItemSummary,
   VaultSnapshot,
@@ -486,6 +487,9 @@ export const App: React.FC = () => {
   const uncertain = useRef<string | null>(null);
   const [localUnconfirmed, setLocalUnconfirmed] = useState<string | null>(null);
   const [clearingUnconfirmed, setClearingUnconfirmed] = useState(false);
+  const [resolvingUnconfirmedSeq, setResolvingUnconfirmedSeq] = useState<number | null>(null);
+  const [confirmDiscardUnconfirmedOp, setConfirmDiscardUnconfirmedOp] =
+    useState<UnconfirmedPendingOp | null>(null);
   const active = useRef(snapshot);
   active.current = snapshot;
   const [manualSync, setManualSync] = useState(false);
@@ -530,6 +534,40 @@ export const App: React.FC = () => {
     }
   }, [clearingUnconfirmed, L, localizeError, showToast]);
 
+  const handleResolveUnconfirmedOp = useCallback(
+    async (seq: number, discard: boolean) => {
+      if (resolvingUnconfirmedSeq !== null) return;
+      setResolvingUnconfirmedSeq(seq);
+      try {
+        const res = await window.asterwarden.invoke<VaultSnapshot | { snapshot?: VaultSnapshot }>(
+          'resolve_unconfirmed_op',
+          { seq, discard },
+        );
+        if (res && typeof res === 'object' && 'status' in res && 'items' in res) {
+          setSnapshot(res as VaultSnapshot);
+        } else if (res && typeof res === 'object' && 'snapshot' in res && res.snapshot) {
+          setSnapshot(res.snapshot);
+        } else {
+          const fresh = await window.asterwarden.invoke<VaultSnapshot>('get_snapshot');
+          setSnapshot(fresh);
+        }
+        if (discard) {
+          showToast(L('已丢弃待确认的上传请求', 'Discarded pending upload request'));
+        } else {
+          showToast(L('已恢复队列，正在重新上传…', 'Queue resumed, retrying upload…'));
+          const synced = await window.asterwarden.invoke<VaultSnapshot>('sync');
+          setSnapshot(synced);
+          showToast(L('同步完成', 'Sync complete'));
+        }
+      } catch (e) {
+        showToast(localizeError(e));
+      } finally {
+        setResolvingUnconfirmedSeq(null);
+      }
+    },
+    [resolvingUnconfirmedSeq, L, localizeError, showToast],
+  );
+
   useEffect(() => {
     if (snapshot.status !== 'unlocked') {
       setCreatingFolder(false); setNewFolderName(''); setRenamingFolder(null); setBatchMode(false);
@@ -540,6 +578,7 @@ export const App: React.FC = () => {
       setRecentIds([]); setCopiedAction(''); setShowAccountMenu(false); setConfirmAppAction(null);
       setSearch(''); setInAppQuickQuery(''); setBatchSelected(new Set());
       uncertain.current = null; setLocalUnconfirmed(null);
+      setConfirmDiscardUnconfirmedOp(null);
     }
   }, [snapshot.status]);
 
@@ -1432,6 +1471,13 @@ export const App: React.FC = () => {
     persistentUnconfirmedWrites.length,
     localUnconfirmed !== null && localUnconfirmed === snapshot.accountId ? 1 : 0,
   );
+  const unconfirmedPendingOps = snapshot.unconfirmedPendingOps ?? [];
+  const firstUnconfirmedPendingOp = unconfirmedPendingOps[0] ?? null;
+  const firstUnconfirmedTargetName = firstUnconfirmedPendingOp?.targetId
+    ? (snapshot.items.find((it) => it.id === firstUnconfirmedPendingOp.targetId)?.name ??
+      snapshot.folders.find((f) => f.id === firstUnconfirmedPendingOp.targetId)?.name ??
+      null)
+    : null;
   const partialDecryptCount = snapshot.partialDecryptCount ?? 0;
   const webVault = isV2 && snapshot.account
     ? webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '') : null;
@@ -1588,6 +1634,53 @@ export const App: React.FC = () => {
               className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-900 dark:text-amber-100 font-semibold transition cursor-pointer disabled:opacity-50"
             >
               {L('标记已检查', 'Mark Checked')}
+            </button>
+          </div>
+        </div>
+      )}
+      {firstUnconfirmedPendingOp && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs bg-amber-500/12 text-amber-800 dark:text-amber-200 border-b border-amber-500/25 shrink-0"
+        >
+          <span
+            className="flex items-center gap-2 min-w-0"
+            title={firstUnconfirmedPendingOp.lastError || undefined}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="truncate">
+              {L(
+                '同步队列已暂停：一条新建项目请求未收到服务器确认，为避免重复创建已停止自动重试。',
+                'Sync queue paused: a create request lost server confirmation and automatic retry is paused to prevent duplicates.',
+              )}
+              {firstUnconfirmedTargetName ? ` · ${firstUnconfirmedTargetName}` : ''}
+              {` (${unconfirmedPendingOps.length})`}
+            </span>
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={manualSync || syncState === 'syncing' || resolvingUnconfirmedSeq !== null}
+              onClick={() => void handleSync()}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
+            >
+              {L('检查服务器（同步）', 'Check Server (Sync)')}
+            </button>
+            <button
+              type="button"
+              disabled={resolvingUnconfirmedSeq !== null || manualSync || syncState === 'syncing'}
+              onClick={() => void handleResolveUnconfirmedOp(firstUnconfirmedPendingOp.seq, false)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-900 dark:text-amber-100 font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              {L('重试上传', 'Retry Upload')}
+            </button>
+            <button
+              type="button"
+              disabled={resolvingUnconfirmedSeq !== null}
+              onClick={() => setConfirmDiscardUnconfirmedOp(firstUnconfirmedPendingOp)}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/30 text-rose-700 dark:text-rose-300 font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              {L('丢弃待上传项', 'Discard Pending')}
             </button>
           </div>
         </div>
@@ -3133,7 +3226,10 @@ export const App: React.FC = () => {
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
-              {((locale === 'zh-CN' || locale === 'zh-TW') ? updateState.notesZh || updateState.notesEn : updateState.notesEn || updateState.notesZh) ||
+              {updateState.notesByLocale?.[locale] ||
+                ((locale === 'zh-CN' || locale === 'zh-TW')
+                  ? updateState.notesZh || updateState.notesEn
+                  : updateState.notesEn || updateState.notesZh) ||
                 L('包含稳定性修复与安全改进。', 'Includes stability fixes and security improvements.')}
             </div>
 
@@ -3271,6 +3367,22 @@ export const App: React.FC = () => {
           setConfirmAppAction(null);
           if (act === 'empty_trash') void handleEmptyTrash();
           else if (act === 'logout') void handleLogout();
+        }}
+      />
+      <ConfirmDialog
+        open={confirmDiscardUnconfirmedOp !== null}
+        title={L('丢弃待确认的上传请求？', 'Discard pending upload request?')}
+        description={L(
+          '仅当您已通过同步确认该项目已在服务器上存在，或不再需要此新建项时才执行丢弃。丢弃后同步队列将继续处理后续操作。',
+          'Discard only if you confirmed via sync that the item already exists on the server, or if you no longer need it. The sync queue will resume afterward.',
+        )}
+        confirmLabel={L('确认丢弃', 'Confirm Discard')}
+        busy={resolvingUnconfirmedSeq !== null}
+        onCancel={() => setConfirmDiscardUnconfirmedOp(null)}
+        onConfirm={() => {
+          const op = confirmDiscardUnconfirmedOp;
+          setConfirmDiscardUnconfirmedOp(null);
+          if (op) void handleResolveUnconfirmedOp(op.seq, true);
         }}
       />
     </div>

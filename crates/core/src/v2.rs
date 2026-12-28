@@ -606,6 +606,7 @@ impl Content {
                 password_revision_date: data["passwordRevisionDate"].as_str().map(String::from),
                 has_passkey: !fido2_credentials.is_empty(),
                 fido2_credentials,
+                fido2_credentials_modified: false,
             })
         } else {
             None

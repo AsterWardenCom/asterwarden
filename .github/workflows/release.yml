@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.0)'
+        description: 'Release tag version (e.g. v1.3.1)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.3.1'
       prerelease:
         description: 'Mark as pre-release'
         type: boolean
@@ -29,10 +29,6 @@ on:
         default: true
       build_macos_arm64:
         description: 'Build macOS Apple Silicon (arm64) Desktop & CLI'
-        type: boolean
-        default: true
-      build_macos_intel:
-        description: 'Build macOS Intel (x64) Desktop & CLI'
         type: boolean
         default: true
       update_site_manifest:
@@ -254,7 +250,7 @@ jobs:
     needs: [verify-version]
     if: inputs.build_macos_arm64 != false
     continue-on-error: true
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -291,48 +287,6 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
-  build-macos-intel:
-    name: Build macOS Intel (x64)
-    needs: [verify-version]
-    if: inputs.build_macos_intel != false
-    continue-on-error: true
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'apps/desktop/package-lock.json'
-
-      - name: Build Rust macOS x64 Engine & CLI (release)
-        run: |
-          TAG="${{ inputs.version }}"
-          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
-          mkdir -p release-artifacts
-          tar -czf "release-artifacts/asterwarden-cli-macos-x64-${TAG}.tar.gz" \
-            -C target/release aw asterwarden-engine
-
-      - name: Build & Package macOS x64 Desktop (.dmg)
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm --prefix apps/desktop run build
-          (cd apps/desktop && npx --yes electron-builder --mac dmg --x64 --publish never)
-          cp apps/desktop/release/*.dmg release-artifacts/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-macos-intel
-          path: release-artifacts/*
-          if-no-files-found: error
-
   publish-release:
     name: Publish GitHub Release
     needs:
@@ -342,7 +296,6 @@ jobs:
       - build-android
       - build-windows-desktop
       - build-macos-arm64
-      - build-macos-intel
     if: >-
       always() &&
       needs.verify-version.result == 'success' &&
@@ -355,8 +308,7 @@ jobs:
         needs.build-linux-desktop.result == 'success' ||
         needs.build-android.result == 'success' ||
         needs.build-windows-desktop.result == 'success' ||
-        needs.build-macos-arm64.result == 'success' ||
-        needs.build-macos-intel.result == 'success'
+        needs.build-macos-arm64.result == 'success'
       )
     runs-on: ubuntu-latest
     steps:
@@ -384,9 +336,11 @@ jobs:
             --release-url "${REPO_URL}/releases/tag/${TAG}" \
             --merge apps/website/public/updates/latest.json \
             --out-manifest dist-release/latest.json \
-            --out-sums dist-release/SHA256SUMS.txt
+            --out-sums dist-release/SHA256SUMS.txt \
+            --out-release-notes release-body.md
           cat dist-release/SHA256SUMS.txt
           cat dist-release/latest.json
+          cat release-body.md
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -394,7 +348,8 @@ jobs:
           tag_name: ${{ inputs.version }}
           name: Aster Warden ${{ inputs.version }}
           prerelease: ${{ inputs.prerelease == true }}
-          generate_release_notes: true
+          body_path: release-body.md
+          generate_release_notes: false
           files: dist-release/*
 
       - name: Sync latest.json to website (stable releases only)

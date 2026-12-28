@@ -675,6 +675,7 @@ async fn main() -> Result<()> {
                     has_passkey: false,
                     password_revision_date: None,
                     fido2_credentials: vec![],
+                    fido2_credentials_modified: false,
                 }),
                 card: None,
                 identity: None,

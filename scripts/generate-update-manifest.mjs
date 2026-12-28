@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 /**
- * Generate `updates/latest.json` and `SHA256SUMS.txt` from a release artifacts directory.
+ * Generate `updates/latest.json`, `SHA256SUMS.txt`, and English GitHub Release notes (`RELEASE_NOTES.md`).
  *
  * Usage:
  *   node scripts/generate-update-manifest.mjs \
- *     --version 1.2.0 \
+ *     --version 1.3.1 \
  *     --artifacts-dir ./release-artifacts \
- *     --base-url https://github.com/<owner>/AsterWarden/releases/download/v1.2.0 \
- *     --release-url https://github.com/<owner>/AsterWarden/releases/tag/v1.2.0 \
+ *     --base-url https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.1 \
+ *     --release-url https://github.com/AsterWardenCom/asterwarden/releases/tag/v1.3.1 \
  *     --out-manifest apps/website/public/updates/latest.json \
- *     --out-sums ./release-artifacts/SHA256SUMS.txt
+ *     --out-sums ./release-artifacts/SHA256SUMS.txt \
+ *     --out-release-notes ./release-body.md
  */
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const SUPPORTED_LOCALES = ['en', 'es', 'fr', 'de', 'zh-CN', 'zh-TW', 'ko', 'ja'];
 
 function parseArgs(argv) {
   const out = {};
@@ -35,7 +38,7 @@ function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-function extractChangelogSection(changelogPath, version) {
+function extractRawChangelogSection(changelogPath, version) {
   if (!changelogPath || !fs.existsSync(changelogPath)) return '';
   const text = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -45,9 +48,11 @@ function extractChangelogSection(changelogPath, version) {
   const start = m.index + m[0].length;
   const rest = text.slice(start);
   const nextHeader = rest.search(/^##\s+\[/m);
-  const section = (nextHeader === -1 ? rest : rest.slice(0, nextHeader)).trim();
-  // Convert markdown bullets into clean plain-text notes for the Desktop update modal
-  return section
+  return (nextHeader === -1 ? rest : rest.slice(0, nextHeader)).trim();
+}
+
+function markdownToPlainNotes(md) {
+  return md
     .replace(/^###\s+(.+)$/gm, '$1:')
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
@@ -55,11 +60,61 @@ function extractChangelogSection(changelogPath, version) {
     .trim();
 }
 
+function loadMultilingualNotes(notesFilePath, baseVersion, fallbackEn, overrides = {}) {
+  let stored = {};
+  if (notesFilePath && fs.existsSync(notesFilePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(notesFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && parsed[baseVersion] && typeof parsed[baseVersion] === 'object') {
+        stored = parsed[baseVersion];
+      }
+    } catch {
+      // Fall back to English changelog notes
+    }
+  }
+  const en = overrides.en || stored.en || fallbackEn || `Aster Warden v${baseVersion} release.`;
+  const out = {};
+  for (const loc of SUPPORTED_LOCALES) {
+    if (loc === 'en') {
+      out[loc] = en;
+    } else if (loc === 'zh-CN' && overrides['zh-CN']) {
+      out[loc] = overrides['zh-CN'];
+    } else if (typeof stored[loc] === 'string' && stored[loc].trim()) {
+      out[loc] = stored[loc].trim();
+    } else {
+      out[loc] = en;
+    }
+  }
+  return out;
+}
+
 const args = parseArgs(process.argv);
 const rawVersion = (args.version || '').replace(/^v/i, '').trim();
 if (!rawVersion) {
-  console.error('Error: --version is required (e.g. --version 1.2.0)');
+  console.error('Error: --version is required (e.g. --version 1.3.1)');
   process.exit(1);
+}
+
+const baseVersion = rawVersion.split('-')[0];
+const changelogPath = args.changelog ? path.resolve(args.changelog) : path.resolve('CHANGELOG.md');
+const notesFilePath = args['notes-file'] ? path.resolve(args['notes-file']) : path.resolve('release-notes.json');
+const outReleaseNotes = args['out-release-notes'] ? path.resolve(args['out-release-notes']) : null;
+const notesOnly = args['notes-only'] === 'true';
+
+const rawMarkdownSection = extractRawChangelogSection(changelogPath, baseVersion);
+const plainEnFallback = markdownToPlainNotes(rawMarkdownSection);
+
+if (outReleaseNotes) {
+  const body = rawMarkdownSection
+    ? `## What's Changed in v${rawVersion}\n\n${rawMarkdownSection}\n\n---\n\n- **Checksums**: Verified \`SHA256SUMS.txt\` attached below.\n- **Website & Docs**: https://www.asterwarden.com\n`
+    : `## Aster Warden v${rawVersion}\n\nStability improvements and security updates.\n\n- **Website & Docs**: https://www.asterwarden.com\n`;
+  fs.mkdirSync(path.dirname(outReleaseNotes), { recursive: true });
+  fs.writeFileSync(outReleaseNotes, body, 'utf8');
+  console.log(`Wrote English release notes: ${outReleaseNotes}`);
+}
+
+if (notesOnly) {
+  process.exit(0);
 }
 
 const artifactsDir = path.resolve(args['artifacts-dir'] || 'release-artifacts');
@@ -68,11 +123,11 @@ const releaseUrl = (args['release-url'] || 'https://github.com/AsterWardenCom/as
 const outManifest = path.resolve(args['out-manifest'] || 'apps/website/public/updates/latest.json');
 const outSums = args['out-sums'] ? path.resolve(args['out-sums']) : null;
 const mergePath = args.merge ? path.resolve(args.merge) : null;
-const changelogPath = args.changelog ? path.resolve(args.changelog) : path.resolve('CHANGELOG.md');
-const autoNotes = extractChangelogSection(changelogPath, rawVersion.split('-')[0]);
 
-const notesZh = args['notes-zh'] || autoNotes || `Aster Warden v${rawVersion} 更新发布。`;
-const notesEn = args['notes-en'] || autoNotes || `Aster Warden v${rawVersion} release.`;
+const notes = loadMultilingualNotes(notesFilePath, baseVersion, plainEnFallback, {
+  en: args['notes-en'],
+  'zh-CN': args['notes-zh'],
+});
 
 const files = fs.existsSync(artifactsDir)
   ? fs.readdirSync(artifactsDir).filter((f) => fs.statSync(path.join(artifactsDir, f)).isFile())
@@ -82,7 +137,6 @@ const sumLines = [];
 const assets = {
   'win-x64': { url: '', sha256: '' },
   'mac-arm64': { url: '', sha256: '' },
-  'mac-x64': { url: '', sha256: '' },
   'linux-x64': { url: '', sha256: '' },
 };
 
@@ -105,7 +159,14 @@ if (mergePath && fs.existsSync(mergePath)) {
 }
 
 for (const file of files.sort()) {
-  if (file === 'SHA256SUMS.txt' || file === 'latest.json' || file.endsWith('.blockmap')) continue;
+  if (
+    file === 'SHA256SUMS.txt' ||
+    file === 'latest.json' ||
+    file === 'RELEASE_NOTES.md' ||
+    file.endsWith('.blockmap')
+  ) {
+    continue;
+  }
   const full = path.join(artifactsDir, file);
   const hash = sha256File(full);
   sumLines.push(`${hash}  ${file}`);
@@ -121,8 +182,6 @@ for (const file of files.sort()) {
     assets['win-x64'] = { url: assetUrl, sha256: hash };
   } else if (lower.endsWith('.dmg') && (lower.includes('arm64') || lower.includes('aarch64'))) {
     assets['mac-arm64'] = { url: assetUrl, sha256: hash };
-  } else if (lower.endsWith('.dmg')) {
-    assets['mac-x64'] = { url: assetUrl, sha256: hash };
   } else if (lower.endsWith('.appimage')) {
     assets['linux-x64'] = { url: assetUrl, sha256: hash };
   }
@@ -134,10 +193,7 @@ const manifest = {
   pubDate: new Date().toISOString(),
   protocolSupport: ['Bitwarden V1', 'Bitwarden V2'],
   releaseUrl,
-  notes: {
-    'zh-CN': notesZh,
-    en: notesEn,
-  },
+  notes,
   assets,
 };
 

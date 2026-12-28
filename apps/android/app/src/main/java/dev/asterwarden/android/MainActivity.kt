@@ -313,31 +313,20 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Enforce Monotonic-Clock Auto-Lock & Foreground SignalR/Sync Lifecycle
-            DisposableEffect(lifecycleOwner, snapshot.status, prefs.autoLockMinutes, prefsLoaded) {
+            // Foreground SignalR/Sync Lifecycle & Reactive Auto-Lock UI Refresh
+            // Process-wide background/foreground auto-lock timing is owned by AsterWardenApp.
+            DisposableEffect(lifecycleOwner, prefs.autoLockMinutes, prefsLoaded) {
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_STOP -> {
                             scope.launch {
                                 NativeBridge.stopRealtime()
-                                if (snapshot.status == "unlocked") {
-                                    runCatching { NativeBridge.notifyBackgrounded(prefs.autoLockMinutes) }
-                                        .onSuccess { updated ->
-                                            snapshot = updated
-                                            if (updated.status != "unlocked") {
-                                                selectedItem = null
-                                                editingItem = null
-                                                isCreating = false
-                                                activeVaultBucket = null
-                                                settingsSubRoute = null
-                                            }
-                                        }
-                                }
                             }
                         }
                         Lifecycle.Event.ON_RESUME -> {
                             if (prefsLoaded) {
                                 scope.launch {
+                                    (application as? AsterWardenApp)?.awaitPendingLifecycleTransitions()
                                     val updated = runCatching {
                                         NativeBridge.notifyForegrounded(prefs.autoLockMinutes)
                                     }.getOrNull()
@@ -1038,6 +1027,31 @@ class MainActivity : FragmentActivity() {
                                                                             toast(i18n.l("已清除待确认写入提醒", "Marked unconfirmed writes as checked"))
                                                                         }
                                                                         .onFailure { toast(i18n.localizeError(it.message)) }
+                                                                }
+                                                            },
+                                                            onResolveUnconfirmedOp = { seq, discard ->
+                                                                scope.launch {
+                                                                    syncing = true
+                                                                    runCatching { NativeBridge.resolveUnconfirmedOp(seq, discard) }
+                                                                        .onSuccess { snap ->
+                                                                            snapshot = snap
+                                                                            if (discard) {
+                                                                                toast(i18n.l("已丢弃待确认操作", "Discarded pending operation"))
+                                                                            } else {
+                                                                                runCatching { NativeBridge.sync() }
+                                                                                    .onSuccess { synced ->
+                                                                                        snapshot = synced
+                                                                                        toast(i18n.l("已重试并同步", "Retried and synced"))
+                                                                                    }
+                                                                                    .onFailure { err ->
+                                                                                        val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                                                                                        if (latest != null) snapshot = latest
+                                                                                        toast(i18n.localizeError(err.message))
+                                                                                    }
+                                                                            }
+                                                                        }
+                                                                        .onFailure { toast(i18n.localizeError(it.message)) }
+                                                                    syncing = false
                                                                 }
                                                             },
                                                             onLock = {

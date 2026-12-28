@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.0)'
+        description: 'Release tag version (e.g. v1.3.1)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.3.1'
       publish_release:
         description: 'Attach macOS DMG & CLI to GitHub Release'
         type: boolean
@@ -16,14 +16,13 @@ on:
         type: boolean
         default: false
       macos_runner:
-        description: 'GitHub-hosted macOS runner image (arm64 vs Intel x64)'
+        description: 'GitHub-hosted macOS runner image (Apple Silicon arm64)'
         type: choice
-        default: 'macos-15'
+        default: 'macos-latest'
         options:
-          - macos-15
-          - macos-15-intel
-          - macos-26
           - macos-latest
+          - macos-15
+          - macos-26
       update_site_manifest:
         description: 'Merge macOS asset into latest.json & redeploy GitHub Pages (stable releases only)'
         type: boolean
@@ -41,7 +40,7 @@ concurrency:
 jobs:
   build-macos:
     name: Build macOS Desktop & CLI
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -96,6 +95,16 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
+      - name: Generate English Release Notes
+        if: inputs.publish_release == true
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          node scripts/generate-update-manifest.mjs \
+            --version "${TAG}" \
+            --notes-only \
+            --out-release-notes release-body.md
+
       - name: Attach to GitHub Release
         if: inputs.publish_release == true
         uses: softprops/action-gh-release@v2
@@ -103,7 +112,8 @@ jobs:
           tag_name: ${{ inputs.version }}
           name: Aster Warden ${{ inputs.version }}
           prerelease: ${{ inputs.prerelease == true }}
-          generate_release_notes: true
+          body_path: release-body.md
+          generate_release_notes: false
           files: release-artifacts/*
 
       - name: Sync latest.json to website (stable releases only)

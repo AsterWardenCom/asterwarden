@@ -140,7 +140,7 @@ npm --prefix apps/desktop run package:linux
 
 ## CI/CD 与发布流程
 
-`.github/workflows/` 中全部工作流均运行在 **GitHub 官方托管 Runner**（`ubuntu-latest`、`windows-latest`、`macos-15`、`macos-15-intel`）上，通过 `workflow_dispatch` 手动触发：
+`.github/workflows/` 中全部工作流均运行在 **GitHub 官方托管 Runner**（`ubuntu-latest`、`windows-latest`、`macos-latest`）上，通过 `workflow_dispatch` 手动触发：
 
 - `ci.yml`：Rust 三套特性矩阵测试（默认 `v2-create` / 纯 V1 / V2 只读）与引擎/CLI 编译、浏览器扩展测试与打包、桌面端 UI 构建、官网构建及 Android JNI/APK 编译。
 - `release.yml`：全平台统一发版工作流，自动打包各端产物并生成 `SHA256SUMS.txt` 与 `latest.json` 上传至 GitHub Releases。

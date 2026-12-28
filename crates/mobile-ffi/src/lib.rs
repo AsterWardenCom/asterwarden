@@ -274,6 +274,10 @@ fn snapshot_json(v: &VaultService) -> Value {
         .active_account_id()
         .map(list_unconfirmed_writes)
         .unwrap_or_default();
+    let unconfirmed_pending_ops = v
+        .active_account_id()
+        .and_then(|id| asterwarden_core::outbox::list_unconfirmed_creates(id).ok())
+        .unwrap_or_default();
     json!({
         "status": status,
         "accountId": v.active_account_id(),
@@ -286,6 +290,7 @@ fn snapshot_json(v: &VaultService) -> Value {
         "partialDecryptCount": v.partial_decrypt_count,
         "decryptWarnings": v.decrypt_warnings,
         "unconfirmedWrites": unconfirmed_writes,
+        "unconfirmedPendingOps": unconfirmed_pending_ops,
         "account": v.account(),
         "accounts": v.list_accounts(),
         "items": v.items,
@@ -1544,19 +1549,27 @@ async fn dispatch_async(
         "resolve_unconfirmed_op" => {
             let seq = params["seq"].as_i64().ok_or("Missing seq")?;
             let discard = params["discard"].as_bool().unwrap_or(false);
+            let matched_remote_id = params["matchedRemoteId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let mut v = vault.lock().await;
             let account_id = params["accountId"]
                 .as_str()
                 .map(str::to_owned)
                 .or_else(|| v.active_account_id().map(str::to_owned))
                 .ok_or("No active account")?;
-            asterwarden_core::outbox::resolve_unconfirmed_op(&account_id, seq, discard)
+            v.resolve_unconfirmed_pending_op(&account_id, seq, discard, matched_remote_id)
                 .map_err(|e| e.to_string())?;
-            if v.active_account_id() == Some(account_id.as_str()) {
-                v.last_sync_error = None;
-            }
-            if !discard {
-                let _ = v.flush_pending_ops().await;
+            let active_unlocked = v.active_account_id() == Some(account_id.as_str())
+                && v.status() == VaultStatus::Unlocked
+                && v.account().is_some_and(|a| !a.is_demo);
+            if active_unlocked {
+                if !discard || v.sync_status().pending_count > 0 {
+                    let _ = v.flush_pending_ops().await;
+                } else if discard {
+                    let _ = v.sync().await;
+                }
             }
             Ok(json!({ "ok": true, "snapshot": snapshot_json(&v) }))
         }

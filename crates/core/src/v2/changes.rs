@@ -272,6 +272,29 @@ impl Content {
     fn merge(&mut self,item:&VaultItem)->Result<(),VaultError>{
         self.name=item.name.clone();
         if self.notes.as_deref().unwrap_or_default()!=item.notes{self.notes=Some(item.notes.clone());}
+        if item.id.is_empty() && !item.password_history.is_empty() {
+            let entries: Vec<Value> = item
+                .password_history
+                .iter()
+                .filter(|h| !h.password.is_empty())
+                .take(5)
+                .map(|h| {
+                    let date = if h.last_used_date.trim().is_empty() {
+                        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    } else {
+                        h.last_used_date.clone()
+                    };
+                    json!({
+                        "password": h.password,
+                        "lastUsedDate": date,
+                    })
+                })
+                .collect();
+            if !entries.is_empty() {
+                self.extra
+                    .insert("passwordHistory".into(), Value::Array(entries));
+            }
+        }
         // Keep unrepresented members, including passkeys, security options, history and
         // extensions. Reject ambiguous array edits rather than guessing element identity.
         let data=&mut self.type_data;
@@ -307,15 +330,31 @@ impl Content {
                     }
                     uris
                 };
-                let existing_fido2_len = data["fido2Credentials"]
-                    .as_array()
-                    .map(Vec::len)
-                    .unwrap_or(0);
-                if !login.fido2_credentials.is_empty()
-                    && login.fido2_credentials.len() > existing_fido2_len
-                {
-                    data["fido2Credentials"] =
-                        serde_json::to_value(&login.fido2_credentials).checked()?;
+                if login.fido2_credentials_modified {
+                    if login.fido2_credentials.is_empty() {
+                        if let Some(obj) = data.as_object_mut() {
+                            obj.remove("fido2Credentials");
+                        }
+                    } else {
+                        data["fido2Credentials"] =
+                            serde_json::to_value(&login.fido2_credentials).checked()?;
+                    }
+                } else if !login.fido2_credentials.is_empty() {
+                    let existing_ids: Vec<&str> = data["fido2Credentials"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|c| c["credentialId"].as_str().unwrap_or_default())
+                        .collect();
+                    let incoming_ids: Vec<&str> = login
+                        .fido2_credentials
+                        .iter()
+                        .map(|c| c.credential_id.as_str())
+                        .collect();
+                    if existing_ids != incoming_ids {
+                        data["fido2Credentials"] =
+                            serde_json::to_value(&login.fido2_credentials).checked()?;
+                    }
                 }
                 json!({"type":"login","username":login.username,"password":login.password,"totp":login.totp,"uris":uris})
             }
@@ -346,5 +385,339 @@ impl Content {
             Ok(json!({"type":f.field_type,"name":f.name,"value":f.value,"linkedId":f.linked_id}))
         }).collect::<Result<_,VaultError>>()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::BitwardenClient;
+    use crate::portability::{export_bitwarden_json, parse_bitwarden_any_json_import_full};
+    use crate::v2::tests::{EMAIL, PASSWORD, fixture};
+
+    fn v2_test_env() -> (Session, SyncResponse) {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+        let session = Session::open(&sync, &master).unwrap();
+        (session, sync)
+    }
+
+    fn apply_save_plan_to_sync(
+        sync: &mut SyncResponse,
+        plan: &Plan,
+        assigned_id: &str,
+        revision_date: &str,
+    ) {
+        let body = plan.body.as_ref().unwrap();
+        let cipher = V2Cipher {
+            attachments: Some(json!([])),
+            edit: Some(true),
+            id: assigned_id.to_owned(),
+            folder_id: body["folderId"].as_str().map(str::to_owned),
+            cipher_type: body["type"].as_u64().unwrap() as u8,
+            key: body["key"].as_str().unwrap().to_owned(),
+            data: body["data"].as_str().unwrap().to_owned(),
+            favorite: body["favorite"].as_bool().unwrap(),
+            reprompt: body["reprompt"].as_u64().unwrap() as u8,
+            revision_date: Some(revision_date.to_owned()),
+            creation_date: Some("2026-01-01T00:00:00Z".to_owned()),
+            deleted_date: None,
+            archived_date: body
+                .get("archivedDate")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let list = &mut sync.v2.as_mut().unwrap().ciphers;
+        if let Some(pos) = list.iter().position(|c| c.id == assigned_id) {
+            list[pos] = cipher;
+        } else {
+            list.push(cipher);
+        }
+    }
+
+    fn sample_cred(id: &str) -> DecryptedFido2Credential {
+        DecryptedFido2Credential {
+            credential_id: id.into(),
+            key_type: "public-key".into(),
+            key_algorithm: "ECDSA".into(),
+            key_curve: "P-256".into(),
+            key_value: format!("key-val-{id}"),
+            rp_id: "example.com".into(),
+            user_handle: "dXNlcg==".into(),
+            user_name: "alice@example.com".into(),
+            counter: "0".into(),
+            rp_name: "Example".into(),
+            user_display_name: "Alice".into(),
+            discoverable: "true".into(),
+            creation_date: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    #[test]
+    fn v2_fido2_create_append_replace_delete_and_preserve() {
+        let (session, mut sync) = v2_test_env();
+        let cred_a = sample_cred("cred-A");
+        let cred_b = sample_cred("cred-B");
+        let cred_c = sample_cred("cred-C");
+        let item_id = uuid::Uuid::new_v4().to_string();
+
+        // 1. First create passkey (credential A)
+        let item = VaultItem {
+            id: String::new(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: "V2 Passkey Site".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: String::new(),
+                totp: String::new(),
+                uris: vec!["https://example.com".into()],
+                uri_items: vec![],
+                has_passkey: true,
+                password_revision_date: None,
+                fido2_credentials: vec![cred_a.clone()],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+        };
+        let plan1 = session
+            .plan(ProjectChange::Save { item: Box::new(item.clone()) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan1, &item_id, "2026-01-01T00:00:01Z");
+        let view1 = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        let saved1 = view1.items.iter().find(|i| i.id == item_id).unwrap().clone();
+        assert_eq!(
+            saved1.login.as_ref().unwrap().fido2_credentials,
+            vec![cred_a.clone()]
+        );
+
+        // 2. Append second passkey ([A, B])
+        let mut edit2 = saved1.clone();
+        edit2.login.as_mut().unwrap().fido2_credentials = vec![cred_a.clone(), cred_b.clone()];
+        edit2.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let plan2 = session
+            .plan(ProjectChange::Save { item: Box::new(edit2) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan2, &item_id, "2026-01-01T00:00:02Z");
+        let view2 = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        let saved2 = view2.items.iter().find(|i| i.id == item_id).unwrap().clone();
+        assert_eq!(
+            saved2.login.as_ref().unwrap().fido2_credentials,
+            vec![cred_a.clone(), cred_b.clone()]
+        );
+
+        // 3. Same-length replacement (A -> B, count stays 1, starting from 1-passkey state)
+        // First set back to [cred_a] via modified = true
+        let mut reset_one = saved2.clone();
+        reset_one.login.as_mut().unwrap().fido2_credentials = vec![cred_a.clone()];
+        reset_one.login.as_mut().unwrap().fido2_credentials_modified = true;
+        let plan_one = session
+            .plan(ProjectChange::Save { item: Box::new(reset_one) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan_one, &item_id, "2026-01-01T00:00:03Z");
+        let saved_one = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .unwrap();
+        assert_eq!(
+            saved_one.login.as_ref().unwrap().fido2_credentials,
+            vec![cred_a.clone()]
+        );
+
+        // Now replace [A] -> [B] (count stays 1!) with fido2_credentials_modified = false
+        let mut replace_same_len = saved_one.clone();
+        replace_same_len.login.as_mut().unwrap().fido2_credentials = vec![cred_b.clone()];
+        replace_same_len.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let plan3 = session
+            .plan(ProjectChange::Save { item: Box::new(replace_same_len) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan3, &item_id, "2026-01-01T00:00:04Z");
+        let saved3 = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .unwrap();
+        assert_eq!(saved3.login.as_ref().unwrap().fido2_credentials.len(), 1);
+        assert_eq!(
+            saved3.login.as_ref().unwrap().fido2_credentials[0].credential_id,
+            "cred-B"
+        );
+
+        // Same-length replacement [B] -> [C] with fido2_credentials_modified = true
+        let mut replace_mod = saved3.clone();
+        replace_mod.login.as_mut().unwrap().fido2_credentials = vec![cred_c.clone()];
+        replace_mod.login.as_mut().unwrap().fido2_credentials_modified = true;
+        let plan3b = session
+            .plan(ProjectChange::Save { item: Box::new(replace_mod) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan3b, &item_id, "2026-01-01T00:00:05Z");
+        let saved3b = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .unwrap();
+        assert_eq!(saved3b.login.as_ref().unwrap().fido2_credentials.len(), 1);
+        assert_eq!(
+            saved3b.login.as_ref().unwrap().fido2_credentials[0].credential_id,
+            "cred-C"
+        );
+
+        // 4. Normal note edit (fido2_credentials_modified = false, empty vec) preserves cred-C!
+        let mut note_edit = saved3b.clone();
+        note_edit.notes = "Just a note edit".into();
+        note_edit.login.as_mut().unwrap().fido2_credentials.clear();
+        note_edit.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let plan4 = session
+            .plan(ProjectChange::Save { item: Box::new(note_edit) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan4, &item_id, "2026-01-01T00:00:06Z");
+        let saved4 = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .unwrap();
+        assert_eq!(saved4.notes, "Just a note edit");
+        assert_eq!(saved4.login.as_ref().unwrap().fido2_credentials.len(), 1);
+        assert_eq!(
+            saved4.login.as_ref().unwrap().fido2_credentials[0].credential_id,
+            "cred-C"
+        );
+
+        // 5. Explicit deletion (fido2_credentials_modified = true, empty vec) clears passkeys!
+        let mut del_edit = saved4.clone();
+        del_edit.login.as_mut().unwrap().fido2_credentials.clear();
+        del_edit.login.as_mut().unwrap().fido2_credentials_modified = true;
+        let plan5 = session
+            .plan(ProjectChange::Save { item: Box::new(del_edit) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &plan5, &item_id, "2026-01-01T00:00:07Z");
+        let saved5 = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == item_id)
+            .unwrap();
+        assert!(saved5.login.as_ref().unwrap().fido2_credentials.is_empty());
+        assert!(!saved5.login.as_ref().unwrap().has_passkey);
+    }
+
+    #[test]
+    fn imported_password_history_preserved_on_v2_create() {
+        let (session, mut sync) = v2_test_env();
+        let make_login = |id: &str, name: &str, hist: Vec<(&str, &str)>| VaultItem {
+            id: id.into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: name.into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: "CurrentPassword!".into(),
+                totp: String::new(),
+                uris: vec!["https://example.com".into()],
+                uri_items: vec![],
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: hist
+                .into_iter()
+                .map(|(p, d)| DecryptedPasswordHistory {
+                    password: p.into(),
+                    last_used_date: d.into(),
+                })
+                .collect(),
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+        };
+
+        let exported_items = vec![
+            make_login("src-0", "Zero History", vec![]),
+            make_login(
+                "src-1",
+                "One History",
+                vec![("OldPwd#1", "2025-11-01T08:00:00Z")],
+            ),
+            make_login(
+                "src-3",
+                "Three History",
+                vec![
+                    ("PrevPwd#3", "2026-03-01T12:00:00Z"),
+                    ("PrevPwd#2", "2026-02-01T12:00:00Z"),
+                    ("PrevPwd#1", "2026-01-01T12:00:00Z"),
+                ],
+            ),
+        ];
+
+        let json_str = export_bitwarden_json(&exported_items, &[]);
+        let parsed = parse_bitwarden_any_json_import_full(&json_str, None).unwrap();
+        assert_eq!(parsed.items.len(), 3);
+
+        for (idx, mut imported) in parsed.items.into_iter().enumerate() {
+            imported.id.clear();
+            imported.revision_date = None;
+            imported.archived_date = None;
+            let new_id = uuid::Uuid::new_v4().to_string();
+            let plan = session
+                .plan(ProjectChange::Save { item: Box::new(imported) }, &sync)
+                .unwrap();
+            apply_save_plan_to_sync(
+                &mut sync,
+                &plan,
+                &new_id,
+                &format!("2026-04-01T00:00:0{idx}Z"),
+            );
+            let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+            let dec = view.items.iter().find(|i| i.id == new_id).unwrap();
+            let expected = &exported_items[idx].password_history;
+            assert_eq!(dec.password_history.len(), expected.len());
+            for (got, exp) in dec.password_history.iter().zip(expected.iter()) {
+                assert_eq!(got.password, exp.password);
+                assert_eq!(got.last_used_date, exp.last_used_date);
+            }
+        }
     }
 }

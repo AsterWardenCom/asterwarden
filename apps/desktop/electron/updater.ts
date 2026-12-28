@@ -13,10 +13,7 @@ export interface UpdateManifest {
   pubDate?: string;
   protocolSupport?: string[];
   releaseUrl?: string;
-  notes?: {
-    'zh-CN'?: string;
-    en?: string;
-  };
+  notes?: Record<string, string>;
   assets?: Record<string, UpdateAsset>;
 }
 
@@ -37,6 +34,7 @@ export interface DesktopUpdateState {
   releaseUrl: string | null;
   notesZh: string;
   notesEn: string;
+  notesByLocale?: Record<string, string>;
   assetUrl: string | null;
   assetSha256: string | null;
   hasUpdate: boolean;
@@ -59,6 +57,7 @@ export function createInitialUpdateState(currentVersion: string): DesktopUpdateS
     releaseUrl: null,
     notesZh: '',
     notesEn: '',
+    notesByLocale: {},
     assetUrl: null,
     assetSha256: null,
     hasUpdate: false,

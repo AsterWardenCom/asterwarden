@@ -8642,5 +8642,77 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Sin confirmar",
     "fr": "Non confirmés",
     "de": "Unbestätigt"
+  },
+  "Sync queue paused: a create request lost server confirmation and automatic retry is paused to prevent duplicates.": {
+    "zh-TW": "同步佇列已暫停：一條新建項目請求未收到伺服器確認，為避免重複建立已停止自動重試。",
+    "ja": "同期キューを一時停止しました：新規作成リクエストのサーバー確認が途絶えたため、重複作成を防ぐため自動再試行を停止しています。",
+    "ko": "동기화 대기열이 일시 중지되었습니다. 새 항목 생성 요청의 서버 확인이 유실되어 중복 생성을 방지하기 위해 자동 재시도가 중지되었습니다.",
+    "es": "Cola de sincronización pausada: una solicitud de creación perdió la confirmación del servidor y el reintento automático está pausado para evitar duplicados.",
+    "fr": "File de synchronisation en pause : une requête de création a perdu la confirmation du serveur et la nouvelle tentative automatique est suspendue pour éviter les doublons.",
+    "de": "Synchronisierungswarteschlange pausiert: Eine Erstellungsanfrage hat keine Serverbestätigung erhalten, und der automatische Wiederholungsversuch wurde zur Vermeidung von Duplikaten pausiert."
+  },
+  "Check Server (Sync)": {
+    "zh-TW": "檢查伺服器（同步）",
+    "ja": "サーバーを確認（同期）",
+    "ko": "서버 확인(동기화)",
+    "es": "Comprobar servidor (Sincronizar)",
+    "fr": "Vérifier le serveur (Synchroniser)",
+    "de": "Server prüfen (Synchronisieren)"
+  },
+  "Retry Upload": {
+    "zh-TW": "重試上傳",
+    "ja": "アップロードを再試行",
+    "ko": "업로드 다시 시도",
+    "es": "Reintentar subida",
+    "fr": "Réessayer l'envoi",
+    "de": "Upload wiederholen"
+  },
+  "Discard Pending": {
+    "zh-TW": "捨棄待上傳項",
+    "ja": "保留中の項目を破棄",
+    "ko": "대기 항목 버리기",
+    "es": "Descartar pendiente",
+    "fr": "Ignorer l'élément en attente",
+    "de": "Ausstehendes verwerfen"
+  },
+  "Discard pending upload request?": {
+    "zh-TW": "捨棄待確認的上傳請求？",
+    "ja": "未確認のアップロードリクエストを破棄しますか？",
+    "ko": "미확인 업로드 요청을 버리시겠습니까?",
+    "es": "¿Descartar la solicitud de subida pendiente?",
+    "fr": "Ignorer la requête d'envoi en attente ?",
+    "de": "Ausstehende Upload-Anfrage verwerfen?"
+  },
+  "Discard only if you confirmed via sync that the item already exists on the server, or if you no longer need it. The sync queue will resume afterward.": {
+    "zh-TW": "僅當您已透過同步確認該項目已在伺服器上存在，或不再需要此新建項時才執行捨棄。捨棄後同步佇列將繼續處理後續操作。",
+    "ja": "同期によって項目がすでにサーバー上に存在することを確認した場合、または不要になった場合のみ破棄してください。破棄後、同期キューは再開されます。",
+    "ko": "동기화를 통해 해당 항목이 이미 서버에 있음을 확인했거나 더 이상 필요하지 않은 경우에만 버리세요. 이후 동기화 대기열이 재개됩니다.",
+    "es": "Descarta solo si confirmaste mediante sincronización que el elemento ya existe en el servidor o si ya no lo necesitas. La cola de sincronización se reanudará después.",
+    "fr": "N'ignorez cette demande que si vous avez vérifié par synchronisation que l'élément existe déjà sur le serveur ou que vous n'en avez plus besoin. La file de synchronisation reprendra ensuite.",
+    "de": "Verwerfen Sie den Vorgang nur, wenn Sie per Synchronisierung bestätigt haben, dass der Eintrag bereits auf dem Server existiert oder nicht mehr benötigt wird. Die Synchronisierungswarteschlange wird danach fortgesetzt."
+  },
+  "Confirm Discard": {
+    "zh-TW": "確認捨棄",
+    "ja": "破棄を確認",
+    "ko": "버리기 확인",
+    "es": "Confirmar descarte",
+    "fr": "Confirmer la suppression",
+    "de": "Verwerfen bestätigen"
+  },
+  "Discarded pending upload request": {
+    "zh-TW": "已捨棄待確認的上傳請求",
+    "ja": "未確認のアップロードリクエストを破棄しました",
+    "ko": "미확인 업로드 요청을 버렸습니다",
+    "es": "Solicitud de subida pendiente descartada",
+    "fr": "Requête d'envoi en attente ignorée",
+    "de": "Ausstehende Upload-Anfrage verworfen"
+  },
+  "Queue resumed, retrying upload…": {
+    "zh-TW": "已恢復佇列，正在重新上傳…",
+    "ja": "キューを再開しました。再アップロード中…",
+    "ko": "대기열이 재개되었습니다. 다시 업로드하는 중…",
+    "es": "Cola reanudada, reintentando subida…",
+    "fr": "File reprise, nouvelle tentative d'envoi…",
+    "de": "Warteschlange fortgesetzt, Upload wird wiederholt…"
   }
 };

@@ -154,8 +154,18 @@ let appPrefs: {
 const CUSTOM_UPDATE_URL = (process.env.ASTERWARDEN_UPDATE_URL || '').trim();
 const UPDATE_MANIFEST_URL = CUSTOM_UPDATE_URL || 'https://www.asterwarden.com/updates/latest.json';
 const ALLOW_LOOPBACK_UPDATES = Boolean(CUSTOM_UPDATE_URL);
+const FOREGROUND_UPDATE_THROTTLE_MS = 10 * 60 * 1000;
 let updateState: DesktopUpdateState = createInitialUpdateState(app.getVersion() || '1.1.0');
 let updateBusy = false;
+let lastAutoUpdateCheckAt = 0;
+
+function triggerForegroundUpdateCheck() {
+  if (!appPrefs.autoCheckUpdates || updateBusy) return;
+  const now = Date.now();
+  if (now - lastAutoUpdateCheckAt < FOREGROUND_UPDATE_THROTTLE_MS) return;
+  lastAutoUpdateCheckAt = now;
+  void checkForDesktopUpdates(false);
+}
 
 function broadcastUpdateState() {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -165,6 +175,7 @@ function broadcastUpdateState() {
 
 async function checkForDesktopUpdates(manual = false): Promise<DesktopUpdateState> {
   if (updateBusy) return updateState;
+  lastAutoUpdateCheckAt = Date.now();
   const currentVersion = app.getVersion() || '1.1.0';
   updateState = {
     ...updateState,
@@ -205,6 +216,7 @@ async function checkForDesktopUpdates(manual = false): Promise<DesktopUpdateStat
       releaseUrl: manifest.releaseUrl || 'https://github.com/AsterWardenCom/asterwarden/releases',
       notesZh: manifest.notes?.['zh-CN'] || '',
       notesEn: manifest.notes?.en || '',
+      notesByLocale: manifest.notes && typeof manifest.notes === 'object' ? { ...manifest.notes } : {},
       assetUrl: assetValid && asset ? asset.url : null,
       assetSha256: assetValid && asset ? asset.sha256 : null,
       hasUpdate,
@@ -775,8 +787,14 @@ function createMainWindow(showWhenReady = true) {
     void callEngine('sync_if_stale').catch(() => {});
   };
 
-  mainWindow.on('show', triggerRevisionCheck);
-  mainWindow.on('focus', triggerRevisionCheck);
+  mainWindow.on('show', () => {
+    triggerRevisionCheck();
+    triggerForegroundUpdateCheck();
+  });
+  mainWindow.on('focus', () => {
+    triggerRevisionCheck();
+    triggerForegroundUpdateCheck();
+  });
 
   mainWindow.on('close', (event) => {
     if (!isQuitting && appPrefs.closeToTray) {
@@ -1020,6 +1038,8 @@ app.whenReady().then(async () => {
   };
   powerMonitor.on('lock-screen', handleOsLock);
   powerMonitor.on('suspend', handleOsLock);
+  powerMonitor.on('resume', triggerForegroundUpdateCheck);
+  powerMonitor.on('unlock-screen', triggerForegroundUpdateCheck);
 
   // OS-level idle auto-lock watcher (stays 100% accurate even when minimized/hidden in tray!)
   let idleLockInFlight = false;
@@ -1211,9 +1231,7 @@ app.whenReady().then(async () => {
 
   // Silent background update check (only when enabled in settings)
   setTimeout(() => {
-    if (appPrefs.autoCheckUpdates) {
-      void checkForDesktopUpdates(false);
-    }
+    triggerForegroundUpdateCheck();
   }, 10000);
   setInterval(() => {
     if (appPrefs.autoCheckUpdates) {

@@ -194,6 +194,15 @@ export interface UnconfirmedWriteMarker {
   createdAt: number;
 }
 
+export interface UnconfirmedPendingOp {
+  seq: number;
+  opType: string;
+  targetId?: string | null;
+  createdAt: number;
+  attempts: number;
+  lastError: string;
+}
+
 export interface VaultSnapshot {
   readOnly?: boolean;
   encryptionVersion?: 1 | 2;
@@ -204,6 +213,7 @@ export interface VaultSnapshot {
   partialDecryptCount?: number;
   decryptWarnings?: string[];
   unconfirmedWrites?: UnconfirmedWriteMarker[];
+  unconfirmedPendingOps?: UnconfirmedPendingOp[];
   accountId: string | null;
 
   idChanges?: Record<string, string>;
@@ -342,6 +352,7 @@ export interface DesktopUpdateState {
   releaseUrl: string | null;
   notesZh: string;
   notesEn: string;
+  notesByLocale?: Record<string, string>;
   assetUrl: string | null;
   assetSha256: string | null;
   hasUpdate: boolean;

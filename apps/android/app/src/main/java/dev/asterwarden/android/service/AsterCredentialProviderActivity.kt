@@ -572,6 +572,7 @@ class AsterCredentialProviderActivity : FragmentActivity() {
                             uriItems = mergedUriItems,
                             hasPasskey = true,
                             fido2Credentials = prevCreds + newCred,
+                            fido2CredentialsModified = true,
                         ),
                     )
                 } else {
@@ -591,11 +592,22 @@ class AsterCredentialProviderActivity : FragmentActivity() {
                             uriItems = uris.map { DecryptedUri(uri = it) },
                             hasPasskey = true,
                             fido2Credentials = listOf(newCred),
+                            fido2CredentialsModified = true,
                         ),
                     )
                 }
 
-                NativeBridge.saveItem(toSave)
+                val savedSnapshot = NativeBridge.saveItem(toSave)
+                val persisted = savedSnapshot.status == "unlocked" &&
+                    savedSnapshot.items.any { item ->
+                        item.deletedDate.isNullOrBlank() &&
+                            (existing == null || existing.id.isBlank() || existing.id.startsWith("local-") || item.id == existing.id) &&
+                            item.login?.fido2Credentials?.any { it.credentialId == newCred.credentialId } == true
+                    }
+                if (!persisted) {
+                    finishWithError("Failed to verify passkey persistence")
+                    return
+                }
 
                 val resultIntent = Intent()
                 PendingIntentHandler.setCreateCredentialResponse(

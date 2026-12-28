@@ -2,6 +2,23 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.1] - 2026-12-28
+
+### Added
+- **Desktop Foreground Wakeup Update Checks**: Automatically checks for updates when the main window returns to focus/show, on OS sleep resume, and on screen unlock (with a 10-minute cooldown).
+- **8-Language Update Manifest & English GitHub Release Notes**: Populated `latest.json` with localized update notes across all 8 supported languages (`en`, `es`, `fr`, `de`, `zh-CN`, `zh-TW`, `ko`, `ja`), and configured GitHub Releases to publish formatted English changelog bodies directly instead of commit-range links.
+- **Unconfirmed V1 Create Resolution UI (Desktop & Android)**: Exposed paused `UNCONFIRMED_CREATE` queue items in snapshots with banners allowing users to sync/verify on the server, retry upload, or safely discard pending creates (with atomic temp-ID remapping or cleanup).
+
+### Fixed
+- **Passkey Same-Length Replacement & Persistence Verification**: Replaced array-length heuristics with explicit `fido2CredentialsModified` tracking and credential-ID comparison across V1 (`mapper.rs`) and V2 (`v2/changes.rs`), and verified persisted `credentialId` in Android Credential Manager before reporting success to the OS.
+- **Consecutive Offline V1 Edit Revision Baseline**: Preserved the earliest server-confirmed `lastKnownRevisionDate` across coalesced and post-restart offline V1 edits instead of overwriting it with local timestamps.
+- **Imported Password History Preservation**: Encrypted and preserved imported `passwordHistory` entries (up to 5 entries with original `lastUsedDate`) when creating new V1 and V2 login items from Bitwarden JSON backups.
+- **Android Standalone Unlock Background Auto-Lock**: Added process-wide `ActivityLifecycleCallbacks` visibility tracking in `AsterWardenApp` so standalone Autofill and Credential Manager unlocks start background lock timers accurately when exiting without interfering with a visible `MainActivity`.
+- **V2 Read-Only Preview Script**: Added `--no-default-features` to `build:desktop:v2` in `package.json` so preview builds remain strictly read-only.
+
+### Changed
+- **macOS Release CI**: Removed macOS Intel (`x64`) packaging and migrated macOS Apple Silicon release workflows to `macos-latest`.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

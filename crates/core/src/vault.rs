@@ -2113,7 +2113,16 @@ impl VaultService {
         if let Some(raw) = existing_raw.as_ref() {
             item.archived_date = raw.archived_date.clone();
         }
-        let payload = encrypt_cipher_request(&item, ring, existing_raw.as_ref())?;
+        let mut payload = encrypt_cipher_request(&item, ring, existing_raw.as_ref())?;
+        if !is_new {
+            if let Some(account_id) = self.active_record.as_ref().map(|r| r.id.as_str()) {
+                if let Some(server_rev) =
+                    crate::outbox::pending_server_revision(account_id, &item.id)?
+                {
+                    payload["lastKnownRevisionDate"] = serde_json::Value::String(server_rev);
+                }
+            }
+        }
 
         let now_iso = Utc::now().to_rfc3339();
         let local_id = if is_new {
@@ -2181,6 +2190,92 @@ impl VaultService {
         self.sort_items();
 
         Ok(decrypted)
+    }
+
+    pub fn resolve_unconfirmed_pending_op(
+        &mut self,
+        account_id: &str,
+        seq: i64,
+        discard: bool,
+        matched_remote_id: Option<&str>,
+    ) -> Result<crate::outbox::ResolvedUnconfirmedOp, VaultError> {
+        let resolved = crate::outbox::resolve_unconfirmed_op_with_remap(
+            account_id,
+            seq,
+            discard,
+            matched_remote_id,
+        )?;
+        if self.active_account_id() == Some(account_id) {
+            self.last_sync_error = None;
+            if resolved.discarded {
+                if let Some(temp_id) = resolved.target_id.as_deref() {
+                    let is_folder = resolved.op_type == "create_folder";
+                    if let Some(real_id) = resolved.remapped_to.as_deref() {
+                        if self.key_ring.is_some() {
+                            self.id_changes
+                                .insert(temp_id.to_owned(), real_id.to_owned());
+                        }
+                        for item in self.items.iter_mut().chain(&mut self.trashed_items) {
+                            if !is_folder && item.id == temp_id {
+                                item.id = real_id.to_owned();
+                            }
+                            if is_folder && item.folder_id.as_deref() == Some(temp_id) {
+                                item.folder_id = Some(real_id.to_owned());
+                            }
+                        }
+                        if is_folder {
+                            for f in &mut self.folders {
+                                if f.id == temp_id {
+                                    f.id = real_id.to_owned();
+                                }
+                            }
+                        }
+                        if let Some(rec) = self.active_record.as_mut() {
+                            if is_folder {
+                                for f in &mut rec.encrypted_sync.folders {
+                                    if f.id == temp_id {
+                                        f.id = real_id.to_owned();
+                                    }
+                                }
+                                for c in &mut rec.encrypted_sync.ciphers {
+                                    if c.folder_id.as_deref() == Some(temp_id) {
+                                        c.folder_id = Some(real_id.to_owned());
+                                    }
+                                }
+                            } else {
+                                for c in &mut rec.encrypted_sync.ciphers {
+                                    if c.id == temp_id {
+                                        c.id = real_id.to_owned();
+                                    }
+                                }
+                            }
+                        }
+                    } else if is_folder {
+                        self.folders.retain(|f| f.id != temp_id);
+                        for item in self.items.iter_mut().chain(&mut self.trashed_items) {
+                            if item.folder_id.as_deref() == Some(temp_id) {
+                                item.folder_id = None;
+                            }
+                        }
+                        if let Some(rec) = self.active_record.as_mut() {
+                            rec.encrypted_sync.folders.retain(|f| f.id != temp_id);
+                            for c in &mut rec.encrypted_sync.ciphers {
+                                if c.folder_id.as_deref() == Some(temp_id) {
+                                    c.folder_id = None;
+                                }
+                            }
+                        }
+                    } else {
+                        self.items.retain(|i| i.id != temp_id);
+                        self.trashed_items.retain(|i| i.id != temp_id);
+                        if let Some(rec) = self.active_record.as_mut() {
+                            rec.encrypted_sync.ciphers.retain(|c| c.id != temp_id);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(resolved)
     }
 
     pub async fn duplicate_item(&mut self, id: &str) -> Result<VaultItem, VaultError> {
@@ -3561,6 +3656,7 @@ mod origin_match_tests {
                 has_passkey: false,
                 password_revision_date: None,
                 fido2_credentials: vec![],
+                fido2_credentials_modified: false,
             }),
             card: None,
             identity: None,

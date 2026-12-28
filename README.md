@@ -138,7 +138,7 @@ npm --prefix apps/desktop run package:linux
 
 ## CI/CD & Releases
 
-All GitHub Actions workflows in `.github/workflows/` run on standard **GitHub-hosted runners** (`ubuntu-latest`, `windows-latest`, `macos-15`, `macos-15-intel`) via manual `workflow_dispatch`:
+All GitHub Actions workflows in `.github/workflows/` run on standard **GitHub-hosted runners** (`ubuntu-latest`, `windows-latest`, `macos-latest`) via manual `workflow_dispatch`:
 
 - `ci.yml` — Rust 3-configuration feature-matrix tests (`v2-create` default, V1-only, V2 read-only) & Engine/CLI build, Extension tests/build, Desktop UI build, Website build, and Android JNI/APK build.
 - `release.yml` — Unified multi-platform Release build that publishes installers, CLI archives, Extension `.zip`, Android `.apk`, `SHA256SUMS.txt`, and `latest.json` to GitHub Releases.

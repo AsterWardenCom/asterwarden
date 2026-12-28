@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.0)'
+        description: 'Release tag version (e.g. v1.3.1)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.3.1'
       publish_release:
         description: 'Attach Windows installers & CLI to GitHub Release'
         type: boolean
@@ -97,6 +97,19 @@ jobs:
           path: release-artifacts/*
           if-no-files-found: error
 
+      - name: Generate English Release Notes
+        if: inputs.publish_release == true
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/generate-update-manifest.mjs `
+            --version "$env:TAG" `
+            --notes-only `
+            --out-release-notes release-body.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Attach to GitHub Release
         if: inputs.publish_release == true
         uses: softprops/action-gh-release@v2
@@ -104,7 +117,8 @@ jobs:
           tag_name: ${{ inputs.version }}
           name: Aster Warden ${{ inputs.version }}
           prerelease: ${{ inputs.prerelease == true }}
-          generate_release_notes: true
+          body_path: release-body.md
+          generate_release_notes: false
           files: release-artifacts/*
 
       - name: Sync latest.json to website (stable releases only)

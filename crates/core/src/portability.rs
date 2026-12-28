@@ -755,6 +755,7 @@ pub fn parse_bitwarden_json_import_full(raw: &str) -> Result<ParsedBitwardenImpo
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
                     fido2_credentials,
+                    fido2_credentials_modified: false,
                 }
             })
         } else {
@@ -998,6 +999,7 @@ mod tests {
                 has_passkey: false,
                 password_revision_date: Some("2026-01-15T10:00:00Z".into()),
                 fido2_credentials: vec![],
+                fido2_credentials_modified: false,
             }),
             card: None,
             identity: None,
@@ -1197,6 +1199,7 @@ mod tests {
                 has_passkey: false,
                 password_revision_date: None,
                 fido2_credentials: vec![],
+                fido2_credentials_modified: false,
             }),
             card: None,
             identity: None,

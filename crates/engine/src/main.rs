@@ -97,6 +97,10 @@ impl EngineRuntime {
             .active_account_id()
             .map(list_unconfirmed_writes)
             .unwrap_or_default();
+        let unconfirmed_pending_ops = svc
+            .active_account_id()
+            .and_then(|id| asterwarden_core::outbox::list_unconfirmed_creates(id).ok())
+            .unwrap_or_default();
         json!({
             "status": status,
             "account": svc.account(),
@@ -109,6 +113,7 @@ impl EngineRuntime {
             "partialDecryptCount": svc.partial_decrypt_count,
             "decryptWarnings": svc.decrypt_warnings,
             "unconfirmedWrites": unconfirmed_writes,
+            "unconfirmedPendingOps": unconfirmed_pending_ops,
             "accounts": svc.list_accounts(),
             "idChanges": svc.id_changes(),
             "accountId": svc.active_account_id(),
@@ -1938,24 +1943,37 @@ async fn dispatch_rpc(
         "resolve_unconfirmed_op" => {
             let seq = params["seq"].as_i64().ok_or("Missing seq")?;
             let discard = params["discard"].as_bool().unwrap_or(false);
-            let account_id = {
-                let svc = engine.vault.lock().await;
-                params["accountId"]
+            let matched_remote_id = params["matchedRemoteId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (should_flush, should_pull) = {
+                let mut svc = engine.vault.lock().await;
+                let account_id = params["accountId"]
                     .as_str()
                     .map(str::to_owned)
                     .or_else(|| svc.active_account_id().map(str::to_owned))
-                    .ok_or("No active account")?
+                    .ok_or("No active account")?;
+                svc.resolve_unconfirmed_pending_op(&account_id, seq, discard, matched_remote_id)
+                    .map_err(|e| e.to_string())?;
+                let active = svc.active_account_id() == Some(account_id.as_str());
+                let pending = svc.sync_status().pending_count;
+                let is_unlocked_non_demo = active
+                    && svc.status() == VaultStatus::Unlocked
+                    && svc.account().is_some_and(|a| !a.is_demo);
+                (
+                    is_unlocked_non_demo && (!discard || pending > 0),
+                    is_unlocked_non_demo && discard && pending == 0,
+                )
             };
-            asterwarden_core::outbox::resolve_unconfirmed_op(&account_id, seq, discard)
-                .map_err(|e| e.to_string())?;
-            {
-                let mut svc = engine.vault.lock().await;
-                if svc.active_account_id() == Some(account_id.as_str()) {
-                    svc.last_sync_error = None;
-                }
-            }
-            if !discard {
+            if should_flush {
                 engine.flush_notify.notify_one();
+            } else if should_pull {
+                let engine_ref = Arc::clone(&engine);
+                tokio::spawn(async move {
+                    let _ = VaultService::sync_shared(&engine_ref.vault, true).await;
+                    engine_ref.emit_vault_updated().await;
+                });
             }
             engine.emit_vault_updated().await;
             Ok(json!({ "ok": true, "snapshot": engine.snapshot().await }))

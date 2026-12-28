@@ -580,6 +580,7 @@ mod tests {
         );
         exercise_http(v, &id).await;
         exercise_unconfirmed_create_dedup().await;
+        exercise_offline_revision_baseline().await;
         exercise_cipher_deltas().await;
         #[cfg(feature = "v2-preview")]
         super::super::preview::exercise_login().await;
@@ -859,14 +860,186 @@ mod tests {
             "must NOT blindly re-POST an unconfirmed create"
         );
 
-        // Resolve helper: reset for retry, then discard cleanly
+        // Expose unconfirmed creates via list_unconfirmed_creates (metadata only, zero secrets)
+        let unconfirmed = outbox::list_unconfirmed_creates(&account_id).unwrap();
+        assert_eq!(unconfirmed.len(), 1);
+        assert_eq!(unconfirmed[0].seq, create_seq);
+        assert_eq!(unconfirmed[0].op_type, "create_cipher");
+        assert!(unconfirmed[0].last_error.starts_with(outbox::UNCONFIRMED_CREATE_PREFIX));
+
+        // Resolve helper: reset for retry -> no longer listed as unconfirmed
         outbox::resolve_unconfirmed_op(&account_id, create_seq, false).unwrap();
         let reset_op = outbox::next(&account_id).unwrap().unwrap();
         assert_eq!(reset_op.attempts, 0);
         assert!(reset_op.last_error.is_none());
+        assert!(outbox::list_unconfirmed_creates(&account_id).unwrap().is_empty());
 
-        outbox::resolve_unconfirmed_op(&account_id, create_seq, true).unwrap();
-        assert!(outbox::next(&account_id).unwrap().is_none());
+        // Test discard WITH matched_remote_id remap: queue a follow-up update on temp_id
+        let temp_id = reset_op.target_id.clone().unwrap();
+        outbox::claim(&reset_op).unwrap();
+        mark_pending_op_error(create_seq, "UNCONFIRMED_CREATE:timeout");
+        let mut follow_up = vault.items.iter().find(|i| i.id == temp_id).unwrap().clone();
+        follow_up.name = "Follow-up Edit".into();
+        vault.save_item_optimistic(follow_up).unwrap();
+        assert_eq!(list_pending_ops(&account_id).len(), 2);
+
+        vault
+            .resolve_unconfirmed_pending_op(
+                &account_id,
+                create_seq,
+                true,
+                Some("remote-matched-123"),
+            )
+            .unwrap();
+        let remaining = list_pending_ops(&account_id);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].op_type, "update_cipher");
+        assert_eq!(remaining[0].target_id.as_deref(), Some("remote-matched-123"));
+        assert!(vault.items.iter().any(|i| i.id == "remote-matched-123"));
+        assert!(!vault.items.iter().any(|i| i.id == temp_id));
+        let reloaded = load_account_by_id(&account_id).unwrap();
+        assert!(
+            reloaded
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .any(|c| c.id == "remote-matched-123")
+        );
+        assert!(!reloaded.encrypted_sync.ciphers.iter().any(|c| c.id == temp_id));
+        outbox::acknowledge(&remaining[0], None).unwrap();
+
+        // Test discard WITHOUT matched_remote_id: removes create, dependent ops, AND temp delta cleanly
+        let mut draft2 = vault.items[0].clone();
+        draft2.id.clear();
+        draft2.name = "Discard Me".into();
+        draft2.revision_date = None;
+        let created2 = vault.save_item_optimistic(draft2).unwrap();
+        let temp_id2 = created2.id.clone();
+        let op2 = outbox::next(&account_id).unwrap().unwrap();
+        outbox::claim(&op2).unwrap();
+        mark_pending_op_error(op2.seq, "UNCONFIRMED_CREATE:drop");
+        let mut edited2 = created2.clone();
+        edited2.name = "Discard Me Follow-up".into();
+        vault.save_item_optimistic(edited2).unwrap();
+        assert_eq!(list_pending_ops(&account_id).len(), 2);
+
+        vault
+            .resolve_unconfirmed_pending_op(&account_id, op2.seq, true, None)
+            .unwrap();
+        assert!(list_pending_ops(&account_id).is_empty());
+        assert!(!vault.items.iter().any(|i| i.id == temp_id2));
+        let reloaded2 = load_account_by_id(&account_id).unwrap();
+        assert!(!reloaded2.encrypted_sync.ciphers.iter().any(|c| c.id == temp_id2));
+    }
+
+    async fn exercise_offline_revision_baseline() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+
+        // Pin an existing server item's revisionDate to a known server baseline.
+        let server_rev = "2026-01-01T00:00:00Z";
+        let target_id = rec.encrypted_sync.ciphers[0].id.clone();
+        rec.encrypted_sync.ciphers[0].revision_date = Some(server_rev.into());
+        upsert_account(rec).unwrap();
+
+        // Unlock cleanly from SQLite so in-memory item carries the exact server baseline.
+        vault.lock();
+        let mut vault = VaultService::load();
+        vault.unlock(crate::store::DEMO_PASSWORD).unwrap();
+
+        let mut item = vault
+            .items
+            .iter()
+            .find(|i| i.id == target_id)
+            .unwrap()
+            .clone();
+        assert_eq!(item.revision_date.as_deref(), Some(server_rev));
+
+        // Offline Edit #1
+        item.name = "Offline Edit #1".into();
+        let after_edit1 = vault.save_item_optimistic(item).unwrap();
+        assert_ne!(
+            after_edit1.revision_date.as_deref(),
+            Some(server_rev),
+            "optimistic local revision_date should advance to now"
+        );
+        let ops1 = list_pending_ops(&account_id);
+        assert_eq!(ops1.len(), 1);
+        let payload1: serde_json::Value = serde_json::from_str(&ops1[0].payload_json).unwrap();
+        assert_eq!(
+            payload1["lastKnownRevisionDate"].as_str(),
+            Some(server_rev)
+        );
+
+        // Offline Edit #2 (coalesced onto Edit #1, using the item returned by Edit #1)
+        let mut edit2 = after_edit1.clone();
+        edit2.name = "Offline Edit #2".into();
+        let after_edit2 = vault.save_item_optimistic(edit2).unwrap();
+        let ops2 = list_pending_ops(&account_id);
+        assert_eq!(ops2.len(), 1, "adjacent unattempted updates should coalesce");
+        let payload2: serde_json::Value = serde_json::from_str(&ops2[0].payload_json).unwrap();
+        assert_eq!(
+            payload2["lastKnownRevisionDate"].as_str(),
+            Some(server_rev),
+            "coalesced offline edit #2 must preserve server baseline lastKnownRevisionDate"
+        );
+
+        // Simulate app reload AND previous op already attempted (attempts > 0 -> cannot coalesce!)
+        outbox::claim(&ops2[0]).unwrap();
+        vault.lock();
+        let mut reloaded_vault = VaultService::load();
+        reloaded_vault.unlock(crate::store::DEMO_PASSWORD).unwrap();
+
+        let mut edit3 = reloaded_vault
+            .items
+            .iter()
+            .find(|i| i.id == target_id)
+            .unwrap()
+            .clone();
+        assert_eq!(edit3.revision_date, after_edit2.revision_date);
+        edit3.name = "Offline Edit #3 After Reload".into();
+        reloaded_vault.save_item_optimistic(edit3).unwrap();
+
+        let ops3 = list_pending_ops(&account_id);
+        assert_eq!(ops3.len(), 2);
+        let payload3: serde_json::Value = serde_json::from_str(&ops3[1].payload_json).unwrap();
+        assert_eq!(
+            payload3["lastKnownRevisionDate"].as_str(),
+            Some(server_rev),
+            "non-coalesced offline edit after reload must still preserve server baseline lastKnownRevisionDate"
+        );
+        assert_eq!(
+            outbox::pending_server_revision(&account_id, &target_id).unwrap().as_deref(),
+            Some(server_rev)
+        );
+
+        // Also verify create_cipher + update_cipher coalescing omits lastKnownRevisionDate.
+        let mut brand_new = reloaded_vault.items[0].clone();
+        brand_new.id.clear();
+        brand_new.revision_date = None;
+        brand_new.name = "New Offline Item".into();
+        let mut created_new = reloaded_vault.save_item_optimistic(brand_new).unwrap();
+        created_new.name = "New Offline Item Edited".into();
+        reloaded_vault.save_item_optimistic(created_new).unwrap();
+        let last_op = list_pending_ops(&account_id).pop().unwrap();
+        assert_eq!(last_op.op_type, "create_cipher");
+        let create_payload: serde_json::Value =
+            serde_json::from_str(&last_op.payload_json).unwrap();
+        assert!(
+            create_payload.get("lastKnownRevisionDate").is_none()
+                || create_payload["lastKnownRevisionDate"].is_null(),
+            "coalesced create_cipher + update_cipher must omit lastKnownRevisionDate"
+        );
+
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
     }
 
     async fn exercise_http(mut vault: VaultService, id: &str) {

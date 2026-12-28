@@ -62,6 +62,7 @@ data class DecryptedLogin(
     val uriItems: List<DecryptedUri> = emptyList(),
     val hasPasskey: Boolean = false,
     val fido2Credentials: List<DecryptedFido2Credential> = emptyList(),
+    val fido2CredentialsModified: Boolean = false,
     val passwordRevisionDate: String? = null,
 )
 
@@ -245,6 +246,16 @@ data class UnconfirmedWriteMarker(
 )
 
 @Serializable
+data class UnconfirmedPendingOp(
+    val seq: Long = 0L,
+    val opType: String = "",
+    val targetId: String? = null,
+    val createdAt: Long = 0L,
+    val attempts: Long = 0L,
+    val lastError: String = "",
+)
+
+@Serializable
 data class VaultSnapshot(
     val status: String = "logged_out", // logged_out | locked | unlocked
     val accountId: String? = null,
@@ -257,6 +268,7 @@ data class VaultSnapshot(
     val partialDecryptCount: Int = 0,
     val decryptWarnings: List<String> = emptyList(),
     val unconfirmedWrites: List<UnconfirmedWriteMarker> = emptyList(),
+    val unconfirmedPendingOps: List<UnconfirmedPendingOp> = emptyList(),
     val account: AccountMetadata? = null,
     val accounts: List<AccountSummary> = emptyList(),
     val items: List<VaultItem> = emptyList(),

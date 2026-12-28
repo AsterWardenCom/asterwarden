@@ -174,6 +174,7 @@ pub fn decrypt_cipher(raw: &RawCipher, ring: &KeyRing) -> Result<Option<VaultIte
                 has_passkey: !fido2_credentials.is_empty(),
                 password_revision_date: rl.password_revision_date.clone(),
                 fido2_credentials,
+                fido2_credentials_modified: false,
             })
         } else {
             None
@@ -405,21 +406,42 @@ pub fn encrypt_cipher_request(
         }));
     }
 
-    let mut password_history_entries: Vec<serde_json::Value> = existing_raw
-        .and_then(|r| r.password_history.as_ref())
-        .map(|list| {
-            list.iter()
-                .filter_map(|h| {
-                    let pwd = h.password.as_ref()?;
-                    let date = h.last_used_date.as_ref()?;
-                    Some(serde_json::json!({
-                        "password": pwd,
-                        "lastUsedDate": date,
-                    }))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut password_history_entries: Vec<serde_json::Value> = if let Some(raw) = existing_raw {
+        raw.password_history
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|h| {
+                        let pwd = h.password.as_ref()?;
+                        let date = h.last_used_date.as_ref()?;
+                        Some(serde_json::json!({
+                            "password": pwd,
+                            "lastUsedDate": date,
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        let mut entries = Vec::new();
+        for h in item
+            .password_history
+            .iter()
+            .filter(|h| !h.password.is_empty())
+            .take(5)
+        {
+            let date = if h.last_used_date.trim().is_empty() {
+                chrono::Utc::now().to_rfc3339()
+            } else {
+                h.last_used_date.clone()
+            };
+            entries.push(serde_json::json!({
+                "password": encrypt_string(&h.password, &key)?,
+                "lastUsedDate": date,
+            }));
+        }
+        entries
+    };
 
     let mut password_revision_date = existing_raw
         .and_then(|r| r.login.as_ref())
@@ -455,39 +477,65 @@ pub fn encrypt_cipher_request(
             .and_then(|r| r.login.as_ref())
             .and_then(|rl| rl.fido2_credentials.clone());
 
+        let encrypt_fido2_list = |creds: &[DecryptedFido2Credential]| -> Result<Option<Vec<RawFido2Credential>>, CryptoError> {
+            if creds.is_empty() {
+                return Ok(None);
+            }
+            let mut enc_list = Vec::with_capacity(creds.len());
+            for cred in creds {
+                enc_list.push(RawFido2Credential {
+                    credential_id: enc_opt(&cred.credential_id, &key)?,
+                    key_type: enc_opt(&cred.key_type, &key)?,
+                    key_algorithm: enc_opt(&cred.key_algorithm, &key)?,
+                    key_curve: enc_opt(&cred.key_curve, &key)?,
+                    key_value: enc_opt(&cred.key_value, &key)?,
+                    rp_id: enc_opt(&cred.rp_id, &key)?,
+                    user_handle: enc_opt(&cred.user_handle, &key)?,
+                    user_name: enc_opt(&cred.user_name, &key)?,
+                    counter: enc_opt(&cred.counter, &key)?,
+                    rp_name: enc_opt(&cred.rp_name, &key)?,
+                    user_display_name: enc_opt(&cred.user_display_name, &key)?,
+                    discoverable: enc_opt(&cred.discoverable, &key)?,
+                    creation_date: if cred.creation_date.is_empty() {
+                        Some(
+                            chrono::Utc::now()
+                                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                        )
+                    } else {
+                        Some(cred.creation_date.clone())
+                    },
+                });
+            }
+            Ok(Some(enc_list))
+        };
+
         let fido2_credentials = match l {
-            Some(login)
-                if !login.fido2_credentials.is_empty()
-                    && existing_fido2
-                        .as_ref()
-                        .is_none_or(|ex| ex.len() < login.fido2_credentials.len()) =>
-            {
-                let mut enc_list = Vec::with_capacity(login.fido2_credentials.len());
-                for cred in &login.fido2_credentials {
-                    enc_list.push(RawFido2Credential {
-                        credential_id: enc_opt(&cred.credential_id, &key)?,
-                        key_type: enc_opt(&cred.key_type, &key)?,
-                        key_algorithm: enc_opt(&cred.key_algorithm, &key)?,
-                        key_curve: enc_opt(&cred.key_curve, &key)?,
-                        key_value: enc_opt(&cred.key_value, &key)?,
-                        rp_id: enc_opt(&cred.rp_id, &key)?,
-                        user_handle: enc_opt(&cred.user_handle, &key)?,
-                        user_name: enc_opt(&cred.user_name, &key)?,
-                        counter: enc_opt(&cred.counter, &key)?,
-                        rp_name: enc_opt(&cred.rp_name, &key)?,
-                        user_display_name: enc_opt(&cred.user_display_name, &key)?,
-                        discoverable: enc_opt(&cred.discoverable, &key)?,
-                        creation_date: if cred.creation_date.is_empty() {
-                            Some(
-                                chrono::Utc::now()
-                                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                            )
-                        } else {
-                            Some(cred.creation_date.clone())
-                        },
-                    });
+            Some(login) if login.fido2_credentials_modified => {
+                encrypt_fido2_list(&login.fido2_credentials)?
+            }
+            Some(login) if !login.fido2_credentials.is_empty() => {
+                let differs = match existing_fido2.as_ref() {
+                    None => true,
+                    Some(ex) => {
+                        let existing_ids: Vec<String> = ex
+                            .iter()
+                            .map(|c| {
+                                decrypt_string(c.credential_id.as_deref(), &key)
+                                    .unwrap_or_default()
+                            })
+                            .collect();
+                        existing_ids.len() != login.fido2_credentials.len()
+                            || existing_ids
+                                .iter()
+                                .zip(login.fido2_credentials.iter())
+                                .any(|(ex_id, inc)| ex_id != &inc.credential_id)
+                    }
+                };
+                if differs {
+                    encrypt_fido2_list(&login.fido2_credentials)?
+                } else {
+                    existing_fido2
                 }
-                Some(enc_list)
             }
             _ => existing_fido2,
         };
@@ -653,6 +701,7 @@ mod tests {
                 has_passkey: false,
                 password_revision_date: None,
                 fido2_credentials: vec![],
+                fido2_credentials_modified: false,
             }),
             card: None,
             identity: None,
@@ -748,6 +797,7 @@ mod tests {
                 has_passkey: true,
                 password_revision_date: None,
                 fido2_credentials: vec![cred.clone()],
+                fido2_credentials_modified: false,
             }),
             card: None,
             identity: None,
@@ -773,11 +823,12 @@ mod tests {
         let dec1 = decrypt_cipher(&raw1, &ring).unwrap().unwrap();
         let dec_login = dec1.login.as_ref().unwrap();
         assert!(dec_login.has_passkey);
-        assert_eq!(dec_login.fido2_credentials, vec![cred]);
+        assert_eq!(dec_login.fido2_credentials, vec![cred.clone()]);
 
         // Normal edit (without fido2_credentials populated) preserves existing_fido2 untouched
         item.name = "Passkey Site Renamed".into();
         item.login.as_mut().unwrap().fido2_credentials.clear();
+        item.login.as_mut().unwrap().fido2_credentials_modified = false;
         let mut v2 = encrypt_cipher_request(&item, &ring, Some(&raw1)).unwrap();
         v2["id"] = serde_json::Value::String("cipher-fido2".into());
         let raw2: RawCipher = serde_json::from_value(v2).unwrap();
@@ -785,5 +836,155 @@ mod tests {
             raw2.login.as_ref().unwrap().fido2_credentials.as_ref().unwrap()[0].key_value,
             raw_fido1[0].key_value
         );
+
+        // Append second passkey
+        let mut cred_b = cred.clone();
+        cred_b.credential_id = "cred-456".into();
+        cred_b.key_value = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBBBB".into();
+        item.login.as_mut().unwrap().fido2_credentials = vec![cred.clone(), cred_b.clone()];
+        item.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let mut v3 = encrypt_cipher_request(&item, &ring, Some(&raw2)).unwrap();
+        v3["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw3: RawCipher = serde_json::from_value(v3).unwrap();
+        let dec3 = decrypt_cipher(&raw3, &ring).unwrap().unwrap();
+        let ids3: Vec<&str> = dec3
+            .login
+            .as_ref()
+            .unwrap()
+            .fido2_credentials
+            .iter()
+            .map(|c| c.credential_id.as_str())
+            .collect();
+        assert_eq!(ids3, vec!["cred-123", "cred-456"]);
+
+        // Same-length replacement (credential A -> credential B, count stays 1!)
+        // Works even when fido2_credentials_modified is false (detected via credential_id diff)
+        item.login.as_mut().unwrap().fido2_credentials = vec![cred_b.clone()];
+        item.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let mut v4 = encrypt_cipher_request(&item, &ring, Some(&raw1)).unwrap();
+        v4["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw4: RawCipher = serde_json::from_value(v4).unwrap();
+        let dec4 = decrypt_cipher(&raw4, &ring).unwrap().unwrap();
+        let creds4 = &dec4.login.as_ref().unwrap().fido2_credentials;
+        assert_eq!(creds4.len(), 1);
+        assert_eq!(creds4[0].credential_id, "cred-456");
+
+        // Same-length replacement with fido2_credentials_modified = true
+        let mut cred_c = cred.clone();
+        cred_c.credential_id = "cred-789".into();
+        item.login.as_mut().unwrap().fido2_credentials = vec![cred_c.clone()];
+        item.login.as_mut().unwrap().fido2_credentials_modified = true;
+        let mut v5 = encrypt_cipher_request(&item, &ring, Some(&raw4)).unwrap();
+        v5["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw5: RawCipher = serde_json::from_value(v5).unwrap();
+        let dec5 = decrypt_cipher(&raw5, &ring).unwrap().unwrap();
+        let creds5 = &dec5.login.as_ref().unwrap().fido2_credentials;
+        assert_eq!(creds5.len(), 1);
+        assert_eq!(creds5[0].credential_id, "cred-789");
+
+        // Normal note edit (fido2_credentials_modified = false, empty vec) preserves cred-789
+        item.notes = "Updated note only".into();
+        item.login.as_mut().unwrap().fido2_credentials.clear();
+        item.login.as_mut().unwrap().fido2_credentials_modified = false;
+        let mut v6 = encrypt_cipher_request(&item, &ring, Some(&raw5)).unwrap();
+        v6["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw6: RawCipher = serde_json::from_value(v6).unwrap();
+        let dec6 = decrypt_cipher(&raw6, &ring).unwrap().unwrap();
+        assert_eq!(dec6.login.as_ref().unwrap().fido2_credentials.len(), 1);
+        assert_eq!(
+            dec6.login.as_ref().unwrap().fido2_credentials[0].credential_id,
+            "cred-789"
+        );
+
+        // Explicit deletion (fido2_credentials_modified = true, empty vec) clears passkeys
+        item.login.as_mut().unwrap().fido2_credentials.clear();
+        item.login.as_mut().unwrap().fido2_credentials_modified = true;
+        let mut v7 = encrypt_cipher_request(&item, &ring, Some(&raw6)).unwrap();
+        v7["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw7: RawCipher = serde_json::from_value(v7).unwrap();
+        assert!(raw7.login.as_ref().unwrap().fido2_credentials.is_none());
+        let dec7 = decrypt_cipher(&raw7, &ring).unwrap().unwrap();
+        assert!(dec7.login.as_ref().unwrap().fido2_credentials.is_empty());
+        assert!(!dec7.login.as_ref().unwrap().has_passkey);
+    }
+
+    #[test]
+    fn imported_password_history_preserved_on_v1_create() {
+        use crate::portability::{export_bitwarden_json, parse_bitwarden_any_json_import_full};
+
+        let ring = test_ring();
+        let make_login = |id: &str, name: &str, hist: Vec<(&str, &str)>| VaultItem {
+            id: id.into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: name.into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: "CurrentPassword!".into(),
+                totp: String::new(),
+                uris: vec!["https://example.com".into()],
+                uri_items: vec![],
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: hist
+                .into_iter()
+                .map(|(p, d)| DecryptedPasswordHistory {
+                    password: p.into(),
+                    last_used_date: d.into(),
+                })
+                .collect(),
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+        };
+
+        let exported_items = vec![
+            make_login("src-0", "Zero History", vec![]),
+            make_login(
+                "src-1",
+                "One History",
+                vec![("OldPwd#1", "2025-11-01T08:00:00Z")],
+            ),
+            make_login(
+                "src-3",
+                "Three History",
+                vec![
+                    ("PrevPwd#3", "2026-03-01T12:00:00Z"),
+                    ("PrevPwd#2", "2026-02-01T12:00:00Z"),
+                    ("PrevPwd#1", "2026-01-01T12:00:00Z"),
+                ],
+            ),
+        ];
+
+        let json_str = export_bitwarden_json(&exported_items, &[]);
+        let parsed = parse_bitwarden_any_json_import_full(&json_str, None).unwrap();
+        assert_eq!(parsed.items.len(), 3);
+
+        for (idx, imported) in parsed.items.iter().enumerate() {
+            let mut req = encrypt_cipher_request(imported, &ring, None).unwrap();
+            req["id"] = serde_json::Value::String(format!("created-{idx}"));
+            let raw: RawCipher = serde_json::from_value(req).unwrap();
+            let dec = decrypt_cipher(&raw, &ring).unwrap().unwrap();
+            let expected = &exported_items[idx].password_history;
+            assert_eq!(dec.password_history.len(), expected.len());
+            for (got, exp) in dec.password_history.iter().zip(expected.iter()) {
+                assert_eq!(got.password, exp.password);
+                assert_eq!(got.last_used_date, exp.last_used_date);
+            }
+        }
     }
 }
