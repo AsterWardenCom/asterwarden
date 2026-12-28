@@ -33,13 +33,59 @@ object NativeBridge {
 
     private external fun nativeInit(dataDir: String): String
     private external fun nativeInvoke(method: String, paramsJson: String): String
+    private external fun nativeNotifyBackgrounded(autoLockMinutes: Int): String
+    private external fun nativeNotifyForegrounded(autoLockMinutes: Int): String
+    private external fun nativeSetAutoLockMinutes(autoLockMinutes: Int)
+    private external fun nativeEnforceAutoLock(): String
 
     fun ensureInitialized(context: Context) {
         if (initialized.compareAndSet(false, true)) {
             val dir = File(context.filesDir, "asterwarden")
             dir.mkdirs()
             nativeInit(dir.absolutePath)
+            runCatching {
+                val raw = invokeBlockingRaw("get_setting", buildJsonObject { put("key", "mobile_prefs") })
+                val valueElem = raw["data"]?.jsonObject?.get("value")
+                val prefs = if (valueElem == null || valueElem.toString() == "null") {
+                    MobilePrefs()
+                } else {
+                    json.decodeFromJsonElement<MobilePrefs>(valueElem)
+                }
+                nativeSetAutoLockMinutes(prefs.autoLockMinutes)
+            }
         }
+    }
+
+    private fun parseSnapshotResponse(raw: String): VaultSnapshot {
+        val obj = json.parseToJsonElement(raw).jsonObject
+        if (obj.containsKey("ok")) {
+            val ok = obj["ok"]?.jsonPrimitive?.boolean ?: false
+            if (!ok) {
+                val err = obj["error"]?.jsonPrimitive?.content ?: "Unknown native error"
+                throw RuntimeException(err)
+            }
+            val data = obj["data"] ?: throw RuntimeException("Missing data payload")
+            val snapElem = data.jsonObject["snapshot"] ?: data
+            return json.decodeFromJsonElement(snapElem)
+        }
+        val snapElem = obj["snapshot"] ?: obj
+        return json.decodeFromJsonElement(snapElem)
+    }
+
+    suspend fun notifyBackgrounded(autoLockMinutes: Int): VaultSnapshot = withContext(Dispatchers.IO) {
+        parseSnapshotResponse(nativeNotifyBackgrounded(autoLockMinutes))
+    }
+
+    suspend fun notifyForegrounded(autoLockMinutes: Int): VaultSnapshot = withContext(Dispatchers.IO) {
+        parseSnapshotResponse(nativeNotifyForegrounded(autoLockMinutes))
+    }
+
+    suspend fun setAutoLockMinutes(autoLockMinutes: Int) = withContext(Dispatchers.IO) {
+        nativeSetAutoLockMinutes(autoLockMinutes)
+    }
+
+    suspend fun enforceAutoLock(): VaultSnapshot = withContext(Dispatchers.IO) {
+        parseSnapshotResponse(nativeEnforceAutoLock())
     }
 
     suspend fun <T> invoke(
@@ -526,6 +572,8 @@ object NativeBridge {
         val content: String,
         val count: Int,
         val isBase64: Boolean,
+        val exportedCount: Int? = null,
+        val skippedCount: Int = 0,
     )
 
     suspend fun exportVault(format: String, password: String = ""): ExportVaultResult =
@@ -537,18 +585,28 @@ object NativeBridge {
             },
         ) {
             val o = it.jsonObject
+            val exported = o["exportedCount"]?.jsonPrimitive?.content?.toIntOrNull()
+            val skipped = o["skippedCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+            val count = exported ?: (o["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)
             ExportVaultResult(
                 content = o["content"]?.jsonPrimitive?.content ?: "",
-                count = o["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+                count = count,
                 isBase64 = o["isBase64"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false,
+                exportedCount = exported,
+                skippedCount = skipped,
             )
         }
 
-    suspend fun importVault(content: String, password: String? = null): Pair<Int, VaultSnapshot> =
+    suspend fun importVault(
+        content: String,
+        password: String? = null,
+        format: String? = null,
+    ): Pair<Int, VaultSnapshot> =
         invoke(
             "import_vault",
             buildJsonObject {
                 put("content", content)
+                if (!format.isNullOrBlank()) put("format", format)
                 if (!password.isNullOrBlank()) put("password", password)
             },
         ) {
@@ -577,6 +635,9 @@ object NativeBridge {
                 put("value", json.encodeToJsonElement(MobilePrefs.serializer(), prefs))
             },
         ) { true }
+        withContext(Dispatchers.IO) {
+            runCatching { nativeSetAutoLockMinutes(prefs.autoLockMinutes) }
+        }
     }
 
     suspend fun startRealtime() {

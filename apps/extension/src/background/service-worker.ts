@@ -20,6 +20,7 @@ import { StorageAdapter, VaultEngine } from './vault-engine';
 
 const AUTO_LOCK_ALARM = 'asterwarden_auto_lock';
 const CLIPBOARD_CLEAR_ALARM = 'asterwarden_clipboard_clear';
+const LAST_USER_ACTIVITY_KEY = 'aw_last_user_activity_at';
 const DESKTOP_NATIVE_HOST = 'com.asterwarden.desktop';
 
 let clipboardTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -528,6 +529,58 @@ async function scheduleAutoLock(minutes: number): Promise<void> {
   }
 }
 
+async function recordUserActivity(minutes: number): Promise<void> {
+  await chrome.storage.session.set({ [LAST_USER_ACTIVITY_KEY]: Date.now() }).catch(() => {});
+  await scheduleAutoLock(minutes);
+}
+
+async function clearAutoLockState(): Promise<void> {
+  await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
+  await chrome.storage.session.remove(LAST_USER_ACTIVITY_KEY).catch(() => {});
+}
+
+async function handleAutoLockAlarm(): Promise<void> {
+  try {
+    const state = await engine.getState(false);
+    if (state.status !== 'unlocked') {
+      await clearAutoLockState();
+      return;
+    }
+    const minutes = state.settings.autoLockMinutes;
+    if (minutes <= 0) {
+      await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
+      return;
+    }
+    const windowMs = minutes * 60_000;
+    const res = await chrome.storage.session
+      .get(LAST_USER_ACTIVITY_KEY)
+      .catch(() => ({} as Record<string, unknown>));
+    const lastActivity =
+      typeof res[LAST_USER_ACTIVITY_KEY] === 'number' ? res[LAST_USER_ACTIVITY_KEY] : 0;
+    const elapsed = lastActivity > 0 ? Date.now() - lastActivity : Infinity;
+
+    // Double-check whether real user activity occurred within the auto-lock window;
+    // allow a 1s tolerance for chrome.alarms firing slightly early, otherwise lock immediately.
+    if (lastActivity > 0 && elapsed + 1000 < windowMs) {
+      await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
+      chrome.alarms.create(AUTO_LOCK_ALARM, { when: lastActivity + windowMs });
+      return;
+    }
+
+    if (clipboardPendingClear) {
+      void clearClipboardViaOffscreen();
+    }
+    await clearAutoLockState();
+    await engine.lock();
+  } catch {
+    if (clipboardPendingClear) {
+      void clearClipboardViaOffscreen();
+    }
+    await clearAutoLockState();
+    await engine.lock().catch(() => {});
+  }
+}
+
 const UNLOCKED_ACTION_ICONS = {
   16: 'icons/icon-16.png',
   32: 'icons/icon-32.png',
@@ -565,7 +618,7 @@ async function updateBadgeForTab(tabId: number, url?: string): Promise<void> {
 
 async function refreshActiveTabBadge(): Promise<void> {
   try {
-    const st = await engine.getState();
+    const st = await engine.getState(false);
     await chrome.action.setIcon({ path: st.status === 'locked' ? LOCKED_ACTION_ICONS : UNLOCKED_ACTION_ICONS });
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
@@ -603,7 +656,7 @@ const chromeStorageAdapter: StorageAdapter = {
     refreshActiveTabBadge();
   },
   onActivity(autoLockMinutes: number) {
-    scheduleAutoLock(autoLockMinutes);
+    void recordUserActivity(autoLockMinutes);
   },
 };
 
@@ -616,8 +669,11 @@ void chrome.alarms.get(SYNC_ALARM).then(alarm => {
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== 'vault-popup' || !port.sender?.url?.startsWith(chrome.runtime.getURL('popup.html'))) return;
   port.onDisconnect.addListener(() => {
-    void engine.getSettings().then(settings => {
-      if (settings.autoLockMinutes === -1) return engine.lock();
+    void engine.getSettings().then(async settings => {
+      if (settings.autoLockMinutes === -1) {
+        await clearAutoLockState();
+        return engine.lock();
+      }
     });
   });
 });
@@ -628,10 +684,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     triggerBackgroundSync();
   }
   if (alarm.name === AUTO_LOCK_ALARM) {
-    if (clipboardPendingClear) {
-      void clearClipboardViaOffscreen();
-    }
-    engine.lock().catch(() => {});
+    void handleAutoLockAlarm();
   }
   if (alarm.name === CLIPBOARD_CLEAR_ALARM) {
     void clearClipboardViaOffscreen();
@@ -665,6 +718,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // Global keyboard commands
 chrome.commands.onCommand.addListener(async (command) => {
   if (command === 'lock_vault') {
+    await clearAutoLockState();
     await engine.lock();
     return;
   }
@@ -1093,17 +1147,17 @@ async function handleMessage(
       }
 
       case 'LOCK':
-        await chrome.alarms.clear(AUTO_LOCK_ALARM);
+        await clearAutoLockState();
         if (clipboardPendingClear) void clearClipboardViaOffscreen();
         return { ok: true, data: await engine.lock() };
 
       case 'LOGOUT':
-        await chrome.alarms.clear(AUTO_LOCK_ALARM);
+        await clearAutoLockState();
         if (clipboardPendingClear) void clearClipboardViaOffscreen();
         return { ok: true, data: await engine.logout() };
 
       case 'SWITCH_ACCOUNT': {
-        await chrome.alarms.clear(AUTO_LOCK_ALARM);
+        await clearAutoLockState();
         const switched = await engine.switchAccount(msg.payload.accountId);
         if (switched.state.account) {
           notifyDesktopAccountSwitch(switched.state.account.email, switched.state.account.server);
@@ -1209,9 +1263,14 @@ async function handleMessage(
       case 'UPDATE_SETTINGS':
         return { ok: true, data: await engine.updateSettings(msg.payload) };
 
-      case 'SCHEDULE_CLIPBOARD_CLEAR':
+      case 'SCHEDULE_CLIPBOARD_CLEAR': {
         await scheduleClipboardClear(msg.payload.seconds);
+        const st = await engine.getState(false);
+        if (st.status === 'unlocked') {
+          await recordUserActivity(st.settings.autoLockMinutes);
+        }
         return { ok: true, data: true };
+      }
 
       case 'AUTOFILL_ACTIVE_TAB': {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

@@ -1142,7 +1142,7 @@ impl VaultService {
             let web_base = self.web_vault_base();
             let session = crate::v2::Session::from_cache(rec, &mk)?;
             let view = session.read(&rec.encrypted_sync, &web_base)?;
-            self.publish_v2(session, view);
+            self.publish_v2(session, view, false);
             return Ok(());
         }
         self.require_v1()?;
@@ -2506,6 +2506,15 @@ impl VaultService {
                 }
             }
             "permanent_delete" => {
+                let is_trashed = self
+                    .trashed_items
+                    .iter()
+                    .any(|i| i.id == id && i.deleted_date.is_some());
+                if !is_trashed {
+                    return Err(VaultError::Custom(
+                        "只能彻底删除回收站中的项目，请先移入回收站".into(),
+                    ));
+                }
                 self.api.permanent_delete_cipher(&server, &token, id).await?;
             }
             _ => return Err(VaultError::Custom("未知操作".into())),
@@ -2715,72 +2724,124 @@ impl VaultService {
             .collect()
     }
 
-    /// Match Login items for a web domain/origin or Android package name (`androidapp://<pkg>`).
+    /// Match Login items for a web domain/origin or Android package name (`androidapp://<pkg>`),
+    /// strictly enforcing Bitwarden's 6 URI match modes and excluding archived/deleted items.
     pub fn match_items_for_origin(
         &self,
         web_domain: Option<&str>,
         android_package: Option<&str>,
     ) -> Vec<VaultItem> {
-        let norm_host = |raw: &str| -> Option<String> {
-            let trimmed = raw.trim().to_lowercase();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if let Ok(u) = url::Url::parse(&trimmed) {
-                return u.host_str().map(|h| h.to_lowercase());
-            }
-            if let Ok(u) = url::Url::parse(&format!("https://{trimmed}")) {
-                return u.host_str().map(|h| h.to_lowercase());
-            }
-            None
-        };
-
-        let base_domain = |host: &str| -> String {
-            let parts: Vec<&str> = host.split('.').collect();
-            if parts.len() >= 2 {
-                format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
-            } else {
-                host.to_string()
-            }
-        };
-
-        let target_host = web_domain.and_then(norm_host);
-        let target_base = target_host.as_deref().map(base_domain);
-        let target_pkg = android_package.map(|p| p.trim().to_lowercase());
-        let pkg_uri = target_pkg.as_deref().map(|p| format!("androidapp://{p}"));
-        let pkg_keyword = target_pkg.as_deref().and_then(|p| {
-            let parts: Vec<&str> = p.split('.').filter(|s| !s.is_empty()).collect();
-            parts.get(1).copied().or_else(|| parts.last().copied()).map(str::to_string)
-        });
+        let target_raw = web_domain
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let target_url = target_raw.and_then(parse_web_url_loose);
+        let target_host = target_url
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .map(normalize_host);
+        let target_base = target_host.as_deref().map(extract_base_domain);
+        let target_pkg_uri = android_package
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| format!("androidapp://{}", p.to_lowercase()));
 
         self.items
             .iter()
             .filter(|item| {
+                if item.archived_date.is_some() || item.deleted_date.is_some() {
+                    return false;
+                }
                 let Some(login) = &item.login else {
                     return false;
                 };
-                for u in &login.uris {
-                    let ul = u.trim().to_lowercase();
-                    if let Some(pu) = &pkg_uri {
-                        if &ul == pu {
+
+                let fallback_uris: Vec<crate::types::DecryptedUri>;
+                let candidates: &[crate::types::DecryptedUri] = if !login.uri_items.is_empty() {
+                    &login.uri_items
+                } else {
+                    fallback_uris = login
+                        .uris
+                        .iter()
+                        .map(|u| crate::types::DecryptedUri {
+                            uri: u.clone(),
+                            match_type: None,
+                        })
+                        .collect();
+                    &fallback_uris
+                };
+
+                for entry in candidates {
+                    // Mode 5 (Never): never auto-match
+                    if entry.match_type == Some(5) {
+                        continue;
+                    }
+                    let stored_raw = entry.uri.trim();
+                    if stored_raw.is_empty() {
+                        continue;
+                    }
+                    let stored_lower = stored_raw.to_lowercase();
+
+                    // Strict Android package match (`androidapp://<pkg>` exact, case-insensitive)
+                    if let Some(pkg_uri) = &target_pkg_uri {
+                        if stored_lower == *pkg_uri {
                             return true;
                         }
                     }
-                    if let (Some(th), Some(tb)) = (&target_host, &target_base) {
-                        if let Some(uh) = norm_host(&ul) {
-                            if &uh == th || base_domain(&uh) == *tb {
-                                return true;
+
+                    // Web domain / origin matching
+                    let Some(target_str) = target_raw else {
+                        continue;
+                    };
+                    if stored_lower.starts_with("androidapp://") {
+                        continue;
+                    }
+
+                    let matched = match entry.match_type {
+                        // Default (None) / BaseDomain (0)
+                        None | Some(0) => {
+                            if let (Some(tb), Some(stored_url)) =
+                                (&target_base, parse_web_url_loose(stored_raw))
+                            {
+                                stored_url
+                                    .host_str()
+                                    .map(normalize_host)
+                                    .is_some_and(|sh| extract_base_domain(&sh) == *tb)
+                            } else {
+                                false
                             }
                         }
-                    }
-                    if let Some(kw) = &pkg_keyword {
-                        if kw.len() >= 4 && ul.contains(kw) {
-                            return true;
+                        // Host (1): exact case-insensitive host (+ explicit port if specified on stored URI)
+                        Some(1) => {
+                            if let (Some(th), Some(turl), Some(surl)) =
+                                (&target_host, &target_url, parse_web_url_loose(stored_raw))
+                            {
+                                let sh = surl.host_str().map(normalize_host);
+                                if sh.as_deref() != Some(th.as_str()) {
+                                    false
+                                } else if let Some(stored_port) = surl.port() {
+                                    turl.port_or_known_default() == Some(stored_port)
+                                } else {
+                                    true
+                                }
+                            } else {
+                                false
+                            }
                         }
-                    }
-                }
-                if let Some(kw) = &pkg_keyword {
-                    if kw.len() >= 4 && item.name.to_lowercase().contains(kw) {
+                        // StartsWith (2): case-insensitive prefix match against target origin/URL
+                        Some(2) => {
+                            let target_lower = target_str.to_lowercase();
+                            target_lower.starts_with(&stored_lower)
+                                || (!target_lower.contains("://")
+                                    && format!("https://{target_lower}").starts_with(&stored_lower))
+                        }
+                        // Exact (3): exact match against target origin/URL (normalizing trailing slash for bare host)
+                        Some(3) => norm_exact_uri(stored_raw) == norm_exact_uri(target_str),
+                        // RegEx (4): safe bounded case-insensitive regex match
+                        Some(4) => safe_regex_match_ci(stored_raw, target_str),
+                        // Unknown match mode -> fail closed
+                        _ => false,
+                    };
+                    if matched {
                         return true;
                     }
                 }
@@ -2788,5 +2849,692 @@ impl VaultService {
             })
             .cloned()
             .collect()
+    }
+}
+
+fn parse_web_url_loose(raw: &str) -> Option<url::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        if scheme == "http" || scheme == "https" {
+            return Some(parsed);
+        }
+        return None;
+    }
+    url::Url::parse(&format!("https://{trimmed}")).ok()
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+fn norm_exact_uri(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(u) = url::Url::parse(trimmed) {
+        let s = u.as_str();
+        if u.path() == "/" && u.query().is_none() && u.fragment().is_none() {
+            return s.trim_end_matches('/').to_string();
+        }
+        return s.to_string();
+    }
+    trimmed.trim_end_matches('/').to_string()
+}
+
+fn is_two_level_public_suffix(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "co.uk"
+            | "org.uk"
+            | "ac.uk"
+            | "gov.uk"
+            | "me.uk"
+            | "net.uk"
+            | "com.cn"
+            | "net.cn"
+            | "org.cn"
+            | "gov.cn"
+            | "edu.cn"
+            | "com.au"
+            | "net.au"
+            | "org.au"
+            | "gov.au"
+            | "edu.au"
+            | "co.jp"
+            | "ne.jp"
+            | "or.jp"
+            | "ac.jp"
+            | "go.jp"
+            | "ed.jp"
+            | "co.kr"
+            | "or.kr"
+            | "com.tw"
+            | "org.tw"
+            | "net.tw"
+            | "com.hk"
+            | "org.hk"
+            | "gov.hk"
+            | "edu.hk"
+            | "com.br"
+            | "net.br"
+            | "org.br"
+            | "com.mx"
+            | "co.in"
+            | "net.in"
+            | "org.in"
+            | "co.nz"
+            | "net.nz"
+            | "org.nz"
+            | "co.za"
+            | "org.za"
+            | "com.sg"
+            | "org.sg"
+            | "com.tr"
+            | "com.ar"
+            | "com.my"
+            | "com.ph"
+            | "co.id"
+            | "co.th"
+            | "com.vn"
+            | "com.ua"
+            | "com.pl"
+            | "com.es"
+            | "com.fr"
+            | "com.de"
+            | "com.ru"
+            | "net.ru"
+            | "org.ru"
+    )
+}
+
+fn extract_base_domain(host: &str) -> String {
+    let norm = normalize_host(host);
+    if norm == "localhost"
+        || norm.parse::<std::net::Ipv4Addr>().is_ok()
+        || norm.parse::<std::net::Ipv6Addr>().is_ok()
+    {
+        return norm;
+    }
+    let parts: Vec<&str> = norm.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        return norm;
+    }
+    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    if is_two_level_public_suffix(&last_two) && parts.len() >= 3 {
+        format!("{}.{last_two}", parts[parts.len() - 3])
+    } else {
+        last_two
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RxClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    Word,
+    Space,
+}
+
+#[derive(Debug, Clone)]
+enum RxNode {
+    Seq(Vec<RxNode>),
+    Alt(Vec<RxNode>),
+    Repeat {
+        node: Box<RxNode>,
+        min: usize,
+        max: Option<usize>,
+        lazy: bool,
+    },
+    AnchorStart,
+    AnchorEnd,
+    Any,
+    Char(char),
+    Class {
+        negated: bool,
+        items: Vec<RxClassItem>,
+    },
+}
+
+fn parse_rx(chars: &[char], pos: &mut usize, depth: usize) -> Option<RxNode> {
+    if depth > 16 {
+        return None;
+    }
+    let mut branches = Vec::new();
+    loop {
+        branches.push(parse_rx_seq(chars, pos, depth)?);
+        if *pos < chars.len() && chars[*pos] == '|' {
+            *pos += 1;
+        } else {
+            break;
+        }
+    }
+    if branches.len() == 1 {
+        Some(branches.pop().unwrap())
+    } else {
+        Some(RxNode::Alt(branches))
+    }
+}
+
+fn parse_rx_seq(chars: &[char], pos: &mut usize, depth: usize) -> Option<RxNode> {
+    let mut items = Vec::new();
+    while *pos < chars.len() {
+        let ch = chars[*pos];
+        if ch == '|' || ch == ')' {
+            break;
+        }
+        let atom = match ch {
+            '^' => {
+                *pos += 1;
+                RxNode::AnchorStart
+            }
+            '$' => {
+                *pos += 1;
+                RxNode::AnchorEnd
+            }
+            '.' => {
+                *pos += 1;
+                RxNode::Any
+            }
+            '(' => {
+                *pos += 1;
+                if *pos + 1 < chars.len() && chars[*pos] == '?' && chars[*pos + 1] == ':' {
+                    *pos += 2;
+                }
+                let inner = parse_rx(chars, pos, depth + 1)?;
+                if *pos >= chars.len() || chars[*pos] != ')' {
+                    return None;
+                }
+                *pos += 1;
+                inner
+            }
+            '[' => {
+                *pos += 1;
+                let negated = if *pos < chars.len() && chars[*pos] == '^' {
+                    *pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut cls = Vec::new();
+                while *pos < chars.len() && chars[*pos] != ']' {
+                    let c = if chars[*pos] == '\\' {
+                        *pos += 1;
+                        if *pos >= chars.len() {
+                            return None;
+                        }
+                        let esc = chars[*pos];
+                        *pos += 1;
+                        match esc {
+                            'd' => {
+                                cls.push(RxClassItem::Digit);
+                                continue;
+                            }
+                            'w' => {
+                                cls.push(RxClassItem::Word);
+                                continue;
+                            }
+                            's' => {
+                                cls.push(RxClassItem::Space);
+                                continue;
+                            }
+                            other => other,
+                        }
+                    } else {
+                        let c = chars[*pos];
+                        *pos += 1;
+                        c
+                    };
+                    if *pos + 1 < chars.len() && chars[*pos] == '-' && chars[*pos + 1] != ']' {
+                        *pos += 1;
+                        let end = if chars[*pos] == '\\' && *pos + 1 < chars.len() {
+                            *pos += 1;
+                            let e = chars[*pos];
+                            *pos += 1;
+                            e
+                        } else {
+                            let e = chars[*pos];
+                            *pos += 1;
+                            e
+                        };
+                        cls.push(RxClassItem::Range(c, end));
+                    } else {
+                        cls.push(RxClassItem::Single(c));
+                    }
+                }
+                if *pos >= chars.len() || chars[*pos] != ']' {
+                    return None;
+                }
+                *pos += 1;
+                RxNode::Class {
+                    negated,
+                    items: cls,
+                }
+            }
+            '\\' => {
+                *pos += 1;
+                if *pos >= chars.len() {
+                    return None;
+                }
+                let esc = chars[*pos];
+                *pos += 1;
+                match esc {
+                    'd' => RxNode::Class {
+                        negated: false,
+                        items: vec![RxClassItem::Digit],
+                    },
+                    'D' => RxNode::Class {
+                        negated: true,
+                        items: vec![RxClassItem::Digit],
+                    },
+                    'w' => RxNode::Class {
+                        negated: false,
+                        items: vec![RxClassItem::Word],
+                    },
+                    'W' => RxNode::Class {
+                        negated: true,
+                        items: vec![RxClassItem::Word],
+                    },
+                    's' => RxNode::Class {
+                        negated: false,
+                        items: vec![RxClassItem::Space],
+                    },
+                    'S' => RxNode::Class {
+                        negated: true,
+                        items: vec![RxClassItem::Space],
+                    },
+                    other => RxNode::Char(other),
+                }
+            }
+            '*' | '+' | '?' => return None,
+            other => {
+                *pos += 1;
+                RxNode::Char(other)
+            }
+        };
+
+        let quantified = if *pos < chars.len() && matches!(chars[*pos], '*' | '+' | '?') {
+            let (min, max) = match chars[*pos] {
+                '*' => (0, None),
+                '+' => (1, None),
+                '?' => (0, Some(1)),
+                _ => unreachable!(),
+            };
+            *pos += 1;
+            let lazy = if *pos < chars.len() && chars[*pos] == '?' {
+                *pos += 1;
+                true
+            } else {
+                false
+            };
+            RxNode::Repeat {
+                node: Box::new(atom),
+                min,
+                max,
+                lazy,
+            }
+        } else {
+            atom
+        };
+        items.push(quantified);
+    }
+    Some(RxNode::Seq(items))
+}
+
+fn rx_class_matches(ch: char, negated: bool, items: &[RxClassItem]) -> bool {
+    let hit = items.iter().any(|it| match it {
+        RxClassItem::Single(c) => *c == ch,
+        RxClassItem::Range(a, b) => ch >= *a && ch <= *b,
+        RxClassItem::Digit => ch.is_ascii_digit(),
+        RxClassItem::Word => ch.is_ascii_alphanumeric() || ch == '_',
+        RxClassItem::Space => ch.is_whitespace(),
+    });
+    if negated { !hit } else { hit }
+}
+
+fn rx_eval(node: &RxNode, text: &[char], idx: usize, budget: &mut usize) -> Vec<usize> {
+    if *budget == 0 {
+        return Vec::new();
+    }
+    *budget -= 1;
+    match node {
+        RxNode::AnchorStart => {
+            if idx == 0 {
+                vec![idx]
+            } else {
+                vec![]
+            }
+        }
+        RxNode::AnchorEnd => {
+            if idx == text.len() {
+                vec![idx]
+            } else {
+                vec![]
+            }
+        }
+        RxNode::Any => {
+            if idx < text.len() {
+                vec![idx + 1]
+            } else {
+                vec![]
+            }
+        }
+        RxNode::Char(c) => {
+            if idx < text.len() && text[idx] == *c {
+                vec![idx + 1]
+            } else {
+                vec![]
+            }
+        }
+        RxNode::Class { negated, items } => {
+            if idx < text.len() && rx_class_matches(text[idx], *negated, items) {
+                vec![idx + 1]
+            } else {
+                vec![]
+            }
+        }
+        RxNode::Seq(nodes) => {
+            let mut states = vec![idx];
+            for n in nodes {
+                let mut next = Vec::new();
+                for s in states {
+                    for out in rx_eval(n, text, s, budget) {
+                        if !next.contains(&out) {
+                            next.push(out);
+                        }
+                    }
+                    if *budget == 0 {
+                        return Vec::new();
+                    }
+                }
+                if next.is_empty() {
+                    return Vec::new();
+                }
+                states = next;
+            }
+            states
+        }
+        RxNode::Alt(branches) => {
+            let mut out = Vec::new();
+            for b in branches {
+                for end in rx_eval(b, text, idx, budget) {
+                    if !out.contains(&end) {
+                        out.push(end);
+                    }
+                }
+                if *budget == 0 {
+                    return Vec::new();
+                }
+            }
+            out
+        }
+        RxNode::Repeat {
+            node,
+            min,
+            max,
+            lazy,
+        } => {
+            let mut results = Vec::new();
+            let mut frontier = vec![idx];
+            let mut count = 0usize;
+            if *min == 0 {
+                results.push(idx);
+            }
+            while max.is_none_or(|m| count < m) {
+                let mut next = Vec::new();
+                for s in &frontier {
+                    for end in rx_eval(node, text, *s, budget) {
+                        // Prevent zero-width infinite loops
+                        if end > *s && !next.contains(&end) {
+                            next.push(end);
+                        }
+                    }
+                    if *budget == 0 {
+                        return Vec::new();
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                count += 1;
+                if count >= *min {
+                    for &end in &next {
+                        if !results.contains(&end) {
+                            results.push(end);
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            if !*lazy {
+                results.reverse();
+            }
+            results
+        }
+    }
+}
+
+fn safe_regex_match_ci(pattern: &str, target: &str) -> bool {
+    if pattern.is_empty() || pattern.len() > 256 || target.len() > 4096 {
+        return false;
+    }
+    let pat_chars: Vec<char> = pattern.to_lowercase().chars().collect();
+    let mut pos = 0;
+    let Some(ast) = parse_rx(&pat_chars, &mut pos, 0) else {
+        return false;
+    };
+    if pos != pat_chars.len() {
+        return false;
+    }
+    let text_chars: Vec<char> = target.to_lowercase().chars().collect();
+    let mut budget = 10_000usize;
+    for start in 0..=text_chars.len() {
+        if !rx_eval(&ast, &text_chars, start, &mut budget).is_empty() {
+            return true;
+        }
+        if budget == 0 {
+            return false;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod origin_match_tests {
+    use super::*;
+    use crate::types::{CipherType, DecryptedLogin, DecryptedUri};
+
+    fn make_service_with_items(items: Vec<VaultItem>) -> VaultService {
+        VaultService {
+            api: BitwardenClient::new(),
+            active_record: None,
+            key_ring: None,
+            #[cfg(feature = "v2-preview")]
+            v2_session: None,
+            items,
+            trashed_items: Vec::new(),
+            folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
+            sends: Vec::new(),
+            id_changes: Default::default(),
+            session_epoch: 0,
+            lock_epoch: 0,
+            sync_in_flight: false,
+            realtime_connected: false,
+            last_sync_error: None,
+            last_revision_date: None,
+        }
+    }
+
+    fn make_login(
+        id: &str,
+        name: &str,
+        uri_items: Vec<(&str, Option<u8>)>,
+        archived: bool,
+        deleted: bool,
+    ) -> VaultItem {
+        let uris: Vec<String> = uri_items.iter().map(|(u, _)| (*u).to_string()).collect();
+        let items = uri_items
+            .into_iter()
+            .map(|(u, m)| DecryptedUri {
+                uri: u.to_string(),
+                match_type: m,
+            })
+            .collect();
+        VaultItem {
+            id: id.into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: name.into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "u".into(),
+                password: "p".into(),
+                totp: String::new(),
+                uris,
+                uri_items: items,
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: deleted.then(|| "2026-01-01T00:00:00Z".into()),
+            archived_date: archived.then(|| "2026-01-01T00:00:00Z".into()),
+        }
+    }
+
+    #[test]
+    fn excludes_archived_trashed_and_never_mode_items() {
+        let svc = make_service_with_items(vec![
+            make_login("never", "NeverMatch", vec![("https://github.com", Some(5))], false, false),
+            make_login("archived", "ArchivedItem", vec![("https://github.com", Some(0))], true, false),
+            make_login("trashed", "TrashedItem", vec![("https://github.com", Some(0))], false, true),
+            make_login("active", "ActiveItem", vec![("https://github.com", Some(0))], false, false),
+        ]);
+        let matched = svc.match_items_for_origin(Some("https://github.com/login"), None);
+        let ids: Vec<&str> = matched.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["active"]);
+    }
+
+    #[test]
+    fn base_domain_respects_two_level_public_suffixes_and_ip_localhost() {
+        let svc = make_service_with_items(vec![
+            make_login("a-uk", "A UK", vec![("https://a.co.uk", Some(0))], false, false),
+            make_login("b-uk", "B UK", vec![("https://b.co.uk", None)], false, false),
+            make_login("ip1", "IP1", vec![("http://192.168.1.10:8080", Some(0))], false, false),
+            make_login("ip2", "IP2", vec![("http://192.168.1.11:8080", Some(0))], false, false),
+            make_login("local", "Local", vec![("http://localhost:3000", Some(0))], false, false),
+        ]);
+        let uk_matches: Vec<String> = svc
+            .match_items_for_origin(Some("https://mail.a.co.uk/inbox"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(uk_matches, vec!["a-uk"]);
+
+        let ip_matches: Vec<String> = svc
+            .match_items_for_origin(Some("http://192.168.1.10/admin"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ip_matches, vec!["ip1"]);
+
+        let local_matches: Vec<String> = svc
+            .match_items_for_origin(Some("http://localhost:8080"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(local_matches, vec!["local"]);
+    }
+
+    #[test]
+    fn host_startswith_exact_and_regex_modes() {
+        let svc = make_service_with_items(vec![
+            make_login("host-noport", "Host", vec![("https://app.example.com", Some(1))], false, false),
+            make_login("host-port", "HostPort", vec![("https://app.example.com:8443", Some(1))], false, false),
+            make_login("starts", "StartsWith", vec![("https://example.com/admin", Some(2))], false, false),
+            make_login("exact", "Exact", vec![("https://example.com/", Some(3))], false, false),
+            make_login("regex", "RegEx", vec![(r"^https://(dev|stage)\.acme\.io/login$", Some(4))], false, false),
+        ]);
+
+        // Host mode must not match sibling subdomain
+        assert!(svc.match_items_for_origin(Some("https://other.example.com"), None).is_empty());
+        // Host without port matches default port, host with port requires port match
+        let h1: Vec<String> = svc
+            .match_items_for_origin(Some("https://app.example.com"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(h1, vec!["host-noport"]);
+        let h2: Vec<String> = svc
+            .match_items_for_origin(Some("https://app.example.com:8443/path"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(h2, vec!["host-noport", "host-port"]);
+
+        // StartsWith
+        let sw: Vec<String> = svc
+            .match_items_for_origin(Some("https://example.com/admin/users"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(sw, vec!["starts"]);
+
+        // Exact normalizes trailing slash for bare host
+        let ex: Vec<String> = svc
+            .match_items_for_origin(Some("https://example.com"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ex, vec!["exact"]);
+        assert!(svc.match_items_for_origin(Some("http://example.com"), None).is_empty());
+
+        // RegEx
+        let rx: Vec<String> = svc
+            .match_items_for_origin(Some("https://stage.acme.io/login"), None)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(rx, vec!["regex"]);
+        assert!(svc.match_items_for_origin(Some("https://prod.acme.io/login"), None).is_empty());
+    }
+
+    #[test]
+    fn android_package_requires_exact_androidapp_uri_without_keyword_leakage() {
+        let svc = make_service_with_items(vec![
+            make_login("exact-pkg", "Bank App", vec![("androidapp://com.bank.mobile", None)], false, false),
+            make_login("never-pkg", "Never Bank", vec![("androidapp://com.bank.mobile", Some(5))], false, false),
+            make_login("keyword-name", "My Bank Account", vec![("https://bank.example.com", None)], false, false),
+            make_login("keyword-url", "Portal", vec![("https://com.bank.example.com", None)], false, false),
+        ]);
+        let matched: Vec<String> = svc
+            .match_items_for_origin(None, Some("com.bank.mobile"))
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(matched, vec!["exact-pkg"]);
+
+        // Unrelated app with keyword "bank" must NOT match
+        assert!(svc.match_items_for_origin(None, Some("com.bank.evil")).is_empty());
     }
 }

@@ -2,6 +2,24 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.2.1] - 2026-12-28
+
+### Improved
+- **8-Language Localization Completeness**: Localized desktop OS approval notifications, localized vault search subtitle filtering, refreshed generator translations, and updated multilingual website screenshots and UI assets.
+- **Auto-Lock Clarity (Desktop)**: Clarified the "Never (no timer)" idle auto-lock option and added a warning callout when both idle timer and OS lock-screen auto-lock are disabled.
+
+### Fixed
+- **Updater Platform Asset Guard**: Prevented the desktop updater from surfacing a one-click download/install prompt when the release manifest lacks a valid HTTPS installer URL and `SHA-256` checksum for the current OS/architecture.
+
+## [1.2.0] - 2026-12-28
+
+### Added
+- **8-Language Support Across All Clients**: Added full UI localization for English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, and German across Desktop, Browser Extension, Android, and Website.
+- **Unified Auto-Lock Policy Options**: Aligned idle auto-lock intervals (`Immediately`, `5 min`, `15 min`, `30 min`, `1 hour`, `2 hours`, `4 hours`, and `Never`) consistently across Desktop, Extension, and Android.
+
+### Fixed
+- **Release Asset Naming & Manifest Sync**: Normalized GitHub Release download URLs for space-free installer filenames and enabled incremental `latest.json` merging across standalone platform release workflows.
+
 ## [1.1.1] - 2026-12-28
 
 ### Added

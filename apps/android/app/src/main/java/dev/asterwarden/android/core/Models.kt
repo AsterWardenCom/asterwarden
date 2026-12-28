@@ -37,6 +37,23 @@ data class DecryptedUri(
 )
 
 @Serializable
+data class DecryptedFido2Credential(
+    val credentialId: String = "",
+    val keyType: String = "public-key",
+    val keyAlgorithm: String = "ECDSA",
+    val keyCurve: String = "P-256",
+    val keyValue: String = "",
+    val rpId: String = "",
+    val userHandle: String = "",
+    val userName: String = "",
+    val counter: String = "0",
+    val rpName: String = "",
+    val userDisplayName: String = "",
+    val discoverable: String = "true",
+    val creationDate: String = "",
+)
+
+@Serializable
 data class DecryptedLogin(
     val username: String = "",
     val password: String = "",
@@ -44,6 +61,7 @@ data class DecryptedLogin(
     val uris: List<String> = emptyList(),
     val uriItems: List<DecryptedUri> = emptyList(),
     val hasPasskey: Boolean = false,
+    val fido2Credentials: List<DecryptedFido2Credential> = emptyList(),
     val passwordRevisionDate: String? = null,
 )
 

@@ -52,7 +52,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "${{ inputs.version }}"
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path target/release/aw.exe, target/release/asterwarden-engine.exe `

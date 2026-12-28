@@ -674,6 +674,7 @@ async fn main() -> Result<()> {
                     uri_items,
                     has_passkey: false,
                     password_revision_date: None,
+                    fido2_credentials: vec![],
                 }),
                 card: None,
                 identity: None,
@@ -696,6 +697,35 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            if svc.is_read_only() {
+                #[cfg(feature = "v2-create")]
+                {
+                    let account = svc
+                        .active_account_id()
+                        .map(str::to_owned)
+                        .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                    let shared = tokio::sync::Mutex::new(svc);
+                    let id = VaultService::change_project(
+                        &shared,
+                        &account,
+                        asterwarden_core::ProjectChange::Save {
+                            item: Box::new(item),
+                        },
+                    )
+                    .await?;
+                    let saved = shared
+                        .lock()
+                        .await
+                        .items
+                        .iter()
+                        .find(|i| i.id == id)
+                        .cloned();
+                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                    return Ok(());
+                }
+                #[cfg(not(feature = "v2-create"))]
+                bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+            }
             let saved = svc.save_item(item).await?;
             let _ = svc.flush_pending_ops().await;
             println!("{}", serde_json::to_string_pretty(&saved)?);
@@ -747,6 +777,40 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            if svc.is_read_only() {
+                #[cfg(feature = "v2-create")]
+                {
+                    if item.organization_id.is_some() {
+                        let saved = svc.save_org_item_v2(item).await?;
+                        println!("{}", serde_json::to_string_pretty(&saved)?);
+                        return Ok(());
+                    }
+                    let account = svc
+                        .active_account_id()
+                        .map(str::to_owned)
+                        .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                    let shared = tokio::sync::Mutex::new(svc);
+                    let id = VaultService::change_project(
+                        &shared,
+                        &account,
+                        asterwarden_core::ProjectChange::Save {
+                            item: Box::new(item),
+                        },
+                    )
+                    .await?;
+                    let saved = shared
+                        .lock()
+                        .await
+                        .items
+                        .iter()
+                        .find(|i| i.id == id)
+                        .cloned();
+                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                    return Ok(());
+                }
+                #[cfg(not(feature = "v2-create"))]
+                bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+            }
             let saved = svc.save_item(item).await?;
             let _ = svc.flush_pending_ops().await;
             println!("{}", serde_json::to_string_pretty(&saved)?);
@@ -768,6 +832,45 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            if permanent
+                && !svc
+                    .trashed_items
+                    .iter()
+                    .any(|i| i.id == id && i.deleted_date.is_some())
+            {
+                bail!("只能彻底删除回收站中的项目，请先移入回收站");
+            }
+            if svc.is_read_only() {
+                #[cfg(feature = "v2-create")]
+                {
+                    if svc.is_org_item(&id) {
+                        if permanent {
+                            svc.org_item_action_v2(&id, "permanent_delete", true).await?;
+                        } else {
+                            svc.org_item_action_v2(&id, "trash", true).await?;
+                        }
+                    } else {
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                        let shared = tokio::sync::Mutex::new(svc);
+                        let change = if permanent {
+                            asterwarden_core::ProjectChange::PermanentDelete { id: id.clone() }
+                        } else {
+                            asterwarden_core::ProjectChange::Trash {
+                                id: id.clone(),
+                                deleted: true,
+                            }
+                        };
+                        VaultService::change_project(&shared, &account, change).await?;
+                    }
+                    println!("✅ 已删除条目 `{id}`");
+                    return Ok(());
+                }
+                #[cfg(not(feature = "v2-create"))]
+                bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+            }
             if permanent {
                 svc.permanent_delete_item(&id).await?;
             } else {
@@ -788,6 +891,33 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            if svc.is_read_only() {
+                #[cfg(feature = "v2-create")]
+                {
+                    if svc.is_org_item(&id) {
+                        svc.org_item_action_v2(&id, "trash", false).await?;
+                    } else {
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                        let shared = tokio::sync::Mutex::new(svc);
+                        VaultService::change_project(
+                            &shared,
+                            &account,
+                            asterwarden_core::ProjectChange::Trash {
+                                id: id.clone(),
+                                deleted: false,
+                            },
+                        )
+                        .await?;
+                    }
+                    println!("✅ 已恢复条目 `{id}`");
+                    return Ok(());
+                }
+                #[cfg(not(feature = "v2-create"))]
+                bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+            }
             svc.restore_item(&id).await?;
             let _ = svc.flush_pending_ops().await;
             println!("✅ 已恢复条目 `{id}`");
@@ -818,6 +948,33 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
+                if svc.is_read_only() {
+                    #[cfg(feature = "v2-create")]
+                    {
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                        let shared = tokio::sync::Mutex::new(svc);
+                        let id = VaultService::change_project(
+                            &shared,
+                            &account,
+                            asterwarden_core::ProjectChange::CreateFolder { name },
+                        )
+                        .await?;
+                        let folder = shared
+                            .lock()
+                            .await
+                            .folders
+                            .iter()
+                            .find(|f| f.id == id)
+                            .cloned();
+                        println!("{}", serde_json::to_string_pretty(&folder)?);
+                        return Ok(());
+                    }
+                    #[cfg(not(feature = "v2-create"))]
+                    bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+                }
                 let f = svc.create_folder(&name).await?;
                 let _ = svc.flush_pending_ops().await;
                 println!("{}", serde_json::to_string_pretty(&f)?);
@@ -838,6 +995,36 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
+                if svc.is_read_only() {
+                    #[cfg(feature = "v2-create")]
+                    {
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                        let shared = tokio::sync::Mutex::new(svc);
+                        VaultService::change_project(
+                            &shared,
+                            &account,
+                            asterwarden_core::ProjectChange::RenameFolder {
+                                id: id.clone(),
+                                name,
+                            },
+                        )
+                        .await?;
+                        let folder = shared
+                            .lock()
+                            .await
+                            .folders
+                            .iter()
+                            .find(|f| f.id == id)
+                            .cloned();
+                        println!("{}", serde_json::to_string_pretty(&folder)?);
+                        return Ok(());
+                    }
+                    #[cfg(not(feature = "v2-create"))]
+                    bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+                }
                 let f = svc.rename_folder(&id, &name).await?;
                 let _ = svc.flush_pending_ops().await;
                 println!("{}", serde_json::to_string_pretty(&f)?);
@@ -853,6 +1040,26 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
+                if svc.is_read_only() {
+                    #[cfg(feature = "v2-create")]
+                    {
+                        let account = svc
+                            .active_account_id()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("尚未登录任何账号"))?;
+                        let shared = tokio::sync::Mutex::new(svc);
+                        VaultService::change_project(
+                            &shared,
+                            &account,
+                            asterwarden_core::ProjectChange::DeleteFolder { id: id.clone() },
+                        )
+                        .await?;
+                        println!("✅ 已删除文件夹 `{id}`");
+                        return Ok(());
+                    }
+                    #[cfg(not(feature = "v2-create"))]
+                    bail!("当前构建未启用 V2 写入能力（仅支持只读预览）");
+                }
                 svc.delete_folder(&id).await?;
                 let _ = svc.flush_pending_ops().await;
                 println!("✅ 已删除文件夹 `{id}`");

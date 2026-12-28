@@ -71,8 +71,8 @@ impl Plan {
     }
 
     pub fn response_id(&self, response:Option<&str>, before:&SyncResponse)->Result<String,VaultError>{
-        if matches!(self.expect, Expect::EmptiedTrash(_)) {
-            return Ok(String::new());
+        if let Expect::EmptiedTrash(ids) = &self.expect {
+            return Ok(ids.len().to_string());
         }
         if let Some(id)=&self.id {return Ok(id.clone());}
         let id=response.ok_or_else(invalid)?;
@@ -132,7 +132,7 @@ impl Session {
             PermanentDelete{id}=>{
                 valid_id(&id)?;
                 let old=cipher(sync,&id).ok_or_else(conflict)?;
-                if !(1..=5).contains(&old.cipher_type) {
+                if !(1..=5).contains(&old.cipher_type) || old.deleted_date.is_none() {
                     return Err(conflict());
                 }
                 return Ok(Plan{
@@ -266,6 +266,16 @@ impl Content {
                     }
                     uris
                 };
+                let existing_fido2_len = data["fido2Credentials"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                if !login.fido2_credentials.is_empty()
+                    && login.fido2_credentials.len() > existing_fido2_len
+                {
+                    data["fido2Credentials"] =
+                        serde_json::to_value(&login.fido2_credentials).checked()?;
+                }
                 json!({"type":"login","username":login.username,"password":login.password,"totp":login.totp,"uris":uris})
             }
             CipherType::SecureNote=>json!({"type":"secureNote","secureNoteType":0}),

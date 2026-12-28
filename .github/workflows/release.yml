@@ -114,8 +114,8 @@ jobs:
           TAG: ${{ inputs.version }}
         run: |
           mkdir -p release-artifacts
-          cargo test -p asterwarden-core
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo test --locked -p asterwarden-core --features v2-create
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           tar -czf "release-artifacts/asterwarden-cli-linux-x64-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine
 
@@ -221,7 +221,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "${{ inputs.version }}"
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
           Compress-Archive -Path target/release/aw.exe, target/release/asterwarden-engine.exe `
@@ -271,7 +271,7 @@ jobs:
       - name: Build Rust macOS arm64 Engine & CLI (release)
         run: |
           TAG="${{ inputs.version }}"
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
           tar -czf "release-artifacts/asterwarden-cli-macos-arm64-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine
@@ -313,7 +313,7 @@ jobs:
       - name: Build Rust macOS x64 Engine & CLI (release)
         run: |
           TAG="${{ inputs.version }}"
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
           tar -czf "release-artifacts/asterwarden-cli-macos-x64-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine

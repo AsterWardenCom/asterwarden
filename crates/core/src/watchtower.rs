@@ -383,6 +383,7 @@ mod tests {
                 uri_items: vec![],
                 has_passkey: false,
                 password_revision_date: None,
+                fido2_credentials: vec![],
             }),
             card: None,
             identity: None,

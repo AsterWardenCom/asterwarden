@@ -20,11 +20,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
@@ -32,6 +38,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -75,6 +84,15 @@ private sealed class ScreenRoute(val depth: Int, val routeKey: String) {
         val defaultOrganizationId: String? = null,
         val defaultCollectionIds: List<String> = emptyList(),
     ) : ScreenRoute(3, "item_editor")
+}
+
+private fun isPasswordProtectedBitwardenJson(raw: String): Boolean {
+    val trimmed = raw.trimStart()
+    if (!trimmed.startsWith("{")) return false
+    return runCatching {
+        val obj = org.json.JSONObject(trimmed)
+        obj.optBoolean("encrypted", false) && obj.optBoolean("passwordProtected", false)
+    }.getOrDefault(false)
 }
 
 class MainActivity : FragmentActivity() {
@@ -139,11 +157,18 @@ class MainActivity : FragmentActivity() {
             var activeVaultBucket by remember { mutableStateOf<VaultBucket?>(null) }
             var settingsSubRoute by remember { mutableStateOf<SettingsSubRoute?>(null) }
             var syncing by remember { mutableStateOf(false) }
-            var backgroundedAtMs by remember { mutableLongStateOf(0L) }
+            var prefsLoaded by remember { mutableStateOf(false) }
 
             // Pending export choice for Android SAF CreateDocument launcher
             var pendingExportFormat by remember { mutableStateOf("encrypted_json") }
             var pendingExportPassword by remember { mutableStateOf("") }
+
+            // Pending password-protected encrypted JSON import dialog state
+            var pendingEncryptedImportRaw by remember { mutableStateOf<String?>(null) }
+            var importPasswordInput by remember { mutableStateOf("") }
+            var importPasswordVisible by remember { mutableStateOf(false) }
+            var importPasswordError by remember { mutableStateOf<String?>(null) }
+            var importingEncrypted by remember { mutableStateOf(false) }
 
             val i18n = remember(prefs.language) { AppI18n(prefs.language) }
             val iconBaseUrl = remember(snapshot.account?.server) {
@@ -188,6 +213,9 @@ class MainActivity : FragmentActivity() {
                     activeVaultBucket = null
                     settingsSubRoute = null
                     pendingExportPassword = ""
+                    pendingEncryptedImportRaw = null
+                    importPasswordInput = ""
+                    importPasswordError = null
                     NativeBridge.stopRealtime()
                 } else if (!wasUnlocked) {
                     // Vault just unlocked: start SignalR foreground push & immediately pull fresh updates if cache > 5s old
@@ -237,46 +265,48 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Enforce Auto-Lock & Foreground SignalR/Sync Lifecycle
-            DisposableEffect(lifecycleOwner, snapshot.status, prefs.autoLockMinutes) {
+            // Enforce Monotonic-Clock Auto-Lock & Foreground SignalR/Sync Lifecycle
+            DisposableEffect(lifecycleOwner, snapshot.status, prefs.autoLockMinutes, prefsLoaded) {
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_STOP -> {
-                            scope.launch { NativeBridge.stopRealtime() }
-                            if (snapshot.status == "unlocked") {
-                                backgroundedAtMs = System.currentTimeMillis()
-                                if (prefs.autoLockMinutes == 0) {
-                                    scope.launch {
-                                        runCatching { NativeBridge.lock() }.onSuccess { snapshot = it }
-                                    }
+                            scope.launch {
+                                NativeBridge.stopRealtime()
+                                if (snapshot.status == "unlocked") {
+                                    runCatching { NativeBridge.notifyBackgrounded(prefs.autoLockMinutes) }
+                                        .onSuccess { updated ->
+                                            snapshot = updated
+                                            if (updated.status != "unlocked") {
+                                                selectedItem = null
+                                                editingItem = null
+                                                isCreating = false
+                                                activeVaultBucket = null
+                                                settingsSubRoute = null
+                                            }
+                                        }
                                 }
                             }
                         }
                         Lifecycle.Event.ON_RESUME -> {
-                            val bgAt = backgroundedAtMs
-                            backgroundedAtMs = 0L
-                            if (snapshot.status == "unlocked") {
-                                val shouldLock = bgAt > 0L && prefs.autoLockMinutes >= 0 && (
-                                    prefs.autoLockMinutes == 0 ||
-                                        (System.currentTimeMillis() - bgAt) >= prefs.autoLockMinutes * 60_000L
-                                    )
-                                if (shouldLock) {
-                                    scope.launch {
-                                        runCatching { NativeBridge.lock() }.onSuccess {
-                                            snapshot = it
+                            if (prefsLoaded) {
+                                scope.launch {
+                                    val updated = runCatching {
+                                        NativeBridge.notifyForegrounded(prefs.autoLockMinutes)
+                                    }.getOrNull()
+                                    if (updated != null) {
+                                        snapshot = updated
+                                        if (updated.status != "unlocked") {
                                             selectedItem = null
                                             editingItem = null
                                             isCreating = false
                                             activeVaultBucket = null
                                             settingsSubRoute = null
-                                        }
-                                    }
-                                } else {
-                                    scope.launch {
-                                        NativeBridge.startRealtime()
-                                        if (snapshot.account?.isDemo != true && snapshot.syncStatus.pendingCount == 0) {
-                                            val updated = NativeBridge.checkRevisionAndSync()
-                                            if (updated != null) snapshot = updated
+                                        } else {
+                                            NativeBridge.startRealtime()
+                                            if (updated.account?.isDemo != true && updated.syncStatus.pendingCount == 0) {
+                                                val synced = NativeBridge.checkRevisionAndSync()
+                                                if (synced != null) snapshot = synced
+                                            }
                                         }
                                     }
                                 }
@@ -305,10 +335,26 @@ class MainActivity : FragmentActivity() {
                         } else {
                             res.content.toByteArray(Charsets.UTF_8)
                         }
-                        contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        res.count
-                    }.onSuccess { count ->
-                        toast(i18n.l("已导出 $count 项凭证", "Exported $count items"))
+                        val out = contentResolver.openOutputStream(uri)
+                            ?: throw java.io.IOException("Failed to open output stream")
+                        out.use { stream ->
+                            stream.write(bytes)
+                            stream.flush()
+                        }
+                        res
+                    }.onSuccess { res ->
+                        val msg = if (res.skippedCount > 0) {
+                            i18n.l(
+                                "已导出 {n} 项凭证（跳过 {s} 项非登录条目）",
+                                "Exported {n} items ({s} skipped)",
+                            )
+                                .replace("{n}", res.count.toString())
+                                .replace("{s}", res.skippedCount.toString())
+                        } else {
+                            i18n.l("已导出 {n} 项凭证", "Exported {n} items")
+                                .replace("{n}", res.count.toString())
+                        }
+                        toast(msg)
                     }.onFailure { toast(i18n.localizeError(it.message)) }
                 }
             }
@@ -319,12 +365,22 @@ class MainActivity : FragmentActivity() {
                 if (uri == null) return@rememberLauncherForActivityResult
                 scope.launch {
                     runCatching {
-                        val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                            ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
-                        NativeBridge.importVault(raw)
-                    }.onSuccess { (count, snap) ->
-                        snapshot = snap
-                        toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                        contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: throw java.io.IOException(i18n.l("无法读取所选文件", "Cannot read selected file"))
+                    }.onSuccess { raw ->
+                        if (isPasswordProtectedBitwardenJson(raw)) {
+                            pendingEncryptedImportRaw = raw
+                            importPasswordInput = ""
+                            importPasswordVisible = false
+                            importPasswordError = null
+                        } else {
+                            runCatching { NativeBridge.importVault(raw) }
+                                .onSuccess { (count, snap) ->
+                                    snapshot = snap
+                                    toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                                }
+                                .onFailure { toast(i18n.localizeError(it.message)) }
+                        }
                     }.onFailure { toast(i18n.localizeError(it.message)) }
                 }
             }
@@ -373,8 +429,11 @@ class MainActivity : FragmentActivity() {
                     val tempFile = java.io.File(cacheDir, "aw_att_dl_${System.currentTimeMillis()}")
                     try {
                         val (fileName, _) = NativeBridge.downloadAttachmentToPath(cipherId, attachmentId, tempFile.absolutePath)
-                        contentResolver.openOutputStream(uri)?.use { output ->
+                        val out = contentResolver.openOutputStream(uri)
+                            ?: throw java.io.IOException("Failed to open output stream")
+                        out.use { output ->
                             tempFile.inputStream().use { input -> input.copyTo(output) }
+                            output.flush()
                         }
                         toast(i18n.l("已解密保存附件「$fileName」", "Decrypted & saved \"$fileName\""))
                     } catch (e: Throwable) {
@@ -386,8 +445,12 @@ class MainActivity : FragmentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                prefs = NativeBridge.loadPrefs()
-                snapshot = runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot())
+                val loadedPrefs = NativeBridge.loadPrefs()
+                prefs = loadedPrefs
+                prefsLoaded = true
+                runCatching { NativeBridge.setAutoLockMinutes(loadedPrefs.autoLockMinutes) }
+                snapshot = runCatching { NativeBridge.notifyForegrounded(loadedPrefs.autoLockMinutes) }
+                    .getOrElse { runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot()) }
             }
 
             // System Back / Swipe-Right Gesture Navigation (never jump straight to home screen!)
@@ -711,8 +774,14 @@ class MainActivity : FragmentActivity() {
                                         i18n = i18n,
                                         onBack = { settingsSubRoute = null },
                                         onUpdatePrefs = { next ->
+                                            val autoLockChanged = next.autoLockMinutes != prefs.autoLockMinutes
                                             prefs = next
-                                            scope.launch { runCatching { NativeBridge.savePrefs(next) } }
+                                            scope.launch {
+                                                runCatching { NativeBridge.savePrefs(next) }
+                                                if (autoLockChanged) {
+                                                    runCatching { NativeBridge.setAutoLockMinutes(next.autoLockMinutes) }
+                                                }
+                                            }
                                         },
                                         onToast = ::toast,
                                     )
@@ -889,6 +958,125 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
                             }
+                        }
+
+                        if (pendingEncryptedImportRaw != null) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    if (!importingEncrypted) {
+                                        pendingEncryptedImportRaw = null
+                                        importPasswordInput = ""
+                                        importPasswordError = null
+                                    }
+                                },
+                                title = {
+                                    Text(
+                                        i18n.l("输入加密备份密码", "Enter Import Password"),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            i18n.l(
+                                                "此 Bitwarden 加密 JSON 文件受密码保护，请输入导出时设置的密码进行解密导入。",
+                                                "This Bitwarden encrypted JSON file is password-protected. Enter the export password to decrypt and import it.",
+                                            ),
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        OutlinedTextField(
+                                            value = importPasswordInput,
+                                            onValueChange = {
+                                                importPasswordInput = it
+                                                importPasswordError = null
+                                            },
+                                            label = {
+                                                Text(
+                                                    i18n.l("导出密码", "Export Password"),
+                                                    fontSize = 12.sp,
+                                                )
+                                            },
+                                            visualTransformation = if (importPasswordVisible) {
+                                                VisualTransformation.None
+                                            } else {
+                                                PasswordVisualTransformation()
+                                            },
+                                            trailingIcon = {
+                                                IconButton(onClick = { importPasswordVisible = !importPasswordVisible }) {
+                                                    Icon(
+                                                        if (importPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            },
+                                            singleLine = true,
+                                            enabled = !importingEncrypted,
+                                            isError = importPasswordError != null,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (importPasswordError != null) {
+                                            Text(
+                                                importPasswordError!!,
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            val raw = pendingEncryptedImportRaw ?: return@Button
+                                            val pwd = importPasswordInput
+                                            if (pwd.isEmpty() || importingEncrypted) return@Button
+                                            importingEncrypted = true
+                                            importPasswordError = null
+                                            scope.launch {
+                                                runCatching {
+                                                    NativeBridge.importVault(raw, password = pwd, format = "encrypted_json")
+                                                }.onSuccess { (count, snap) ->
+                                                    snapshot = snap
+                                                    pendingEncryptedImportRaw = null
+                                                    importPasswordInput = ""
+                                                    importPasswordError = null
+                                                    toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                                                }.onFailure { err ->
+                                                    importPasswordError = i18n.localizeError(err.message)
+                                                }
+                                                importingEncrypted = false
+                                            }
+                                        },
+                                        enabled = importPasswordInput.isNotEmpty() && !importingEncrypted,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        if (importingEncrypted) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        } else {
+                                            Text(i18n.l("解密并导入", "Decrypt & Import"), fontSize = 12.5.sp)
+                                        }
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = {
+                                            pendingEncryptedImportRaw = null
+                                            importPasswordInput = ""
+                                            importPasswordError = null
+                                        },
+                                        enabled = !importingEncrypted,
+                                    ) {
+                                        Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                                    }
+                                },
+                            )
                         }
 
                         SnackbarHost(

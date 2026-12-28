@@ -1714,10 +1714,21 @@ export const SettingsStudio: React.FC<{
                 { value: '60', label: L('1 小时', '1 hour') },
                 { value: '120', label: L('2 小时', '2 hours') },
                 { value: '240', label: L('4 小时', '4 hours') },
-                { value: '0', label: L('无限（随系统锁定）', 'Unlimited (OS lock)') },
+                { value: '0', label: L('永不按时间锁定', 'Never (no timer)') },
               ]}
             />
           </div>
+          {autoLockMins === 0 && !shellPrefs.lockOnSleep && (
+            <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <span>
+                {L(
+                  '已同时关闭定时锁定与系统锁屏锁定，密码库将保持解锁直至手动锁定或退出应用。',
+                  'Both idle timer and OS lock-screen auto-lock are disabled. Your vault will stay unlocked until you lock or quit manually.',
+                )}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* 2. Biometric & PIN Unlock */}

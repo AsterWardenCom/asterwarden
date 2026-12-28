@@ -431,6 +431,26 @@ impl Content {
                     })
                 })
                 .collect();
+            let fido2_credentials: Vec<DecryptedFido2Credential> = data["fido2Credentials"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| DecryptedFido2Credential {
+                    credential_id: c["credentialId"].as_str().unwrap_or_default().into(),
+                    key_type: c["keyType"].as_str().unwrap_or_default().into(),
+                    key_algorithm: c["keyAlgorithm"].as_str().unwrap_or_default().into(),
+                    key_curve: c["keyCurve"].as_str().unwrap_or_default().into(),
+                    key_value: c["keyValue"].as_str().unwrap_or_default().into(),
+                    rp_id: c["rpId"].as_str().unwrap_or_default().into(),
+                    user_handle: c["userHandle"].as_str().unwrap_or_default().into(),
+                    user_name: c["userName"].as_str().unwrap_or_default().into(),
+                    counter: c["counter"].as_str().unwrap_or_default().into(),
+                    rp_name: c["rpName"].as_str().unwrap_or_default().into(),
+                    user_display_name: c["userDisplayName"].as_str().unwrap_or_default().into(),
+                    discoverable: c["discoverable"].as_str().unwrap_or_default().into(),
+                    creation_date: c["creationDate"].as_str().unwrap_or_default().into(),
+                })
+                .collect();
             Some(DecryptedLogin {
                 username: data["username"].as_str().unwrap_or_default().into(),
                 password: data["password"].as_str().unwrap_or_default().into(),
@@ -438,9 +458,8 @@ impl Content {
                 uris: uri_items.iter().map(|u| u.uri.clone()).collect(),
                 uri_items,
                 password_revision_date: data["passwordRevisionDate"].as_str().map(String::from),
-                has_passkey: data["fido2Credentials"]
-                    .as_array()
-                    .is_some_and(|xs| !xs.is_empty()),
+                has_passkey: !fido2_credentials.is_empty(),
+                fido2_credentials,
             })
         } else {
             None

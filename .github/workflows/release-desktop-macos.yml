@@ -62,7 +62,7 @@ jobs:
           RAW_ARCH="$(uname -m)"
           ARCH=$([ "$RAW_ARCH" = "arm64" ] && echo "arm64" || echo "x64")
           echo "MAC_ARCH=${ARCH}" >> "$GITHUB_ENV"
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
           tar -czf "release-artifacts/asterwarden-cli-macos-${ARCH}-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine

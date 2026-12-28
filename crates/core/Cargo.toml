@@ -7,6 +7,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [features]
+default = ["v2-create"]
 v2-create = ["v2-preview"]
 v2-preview = ["dep:bitwarden-core", "dep:bitwarden-crypto"]
 

@@ -200,9 +200,9 @@ async fn execute_command(
     vault: Arc<Mutex<VaultService>>,
     on_change: Option<&Arc<dyn Fn() + Send + Sync>>,
 ) -> IpcResponse {
-    let mut svc = vault.lock().await;
     match cmd {
         IpcCommand::Status => {
+            let svc = vault.lock().await;
             let status_str = match svc.status() {
                 VaultStatus::LoggedOut => "logged_out",
                 VaultStatus::Locked => "locked",
@@ -216,6 +216,8 @@ async fn execute_command(
                     "name": svc.account().map(|a| a.name.clone()),
                     "server": svc.account().map(|a| a.server.clone()),
                     "isV2": svc.is_read_only(),
+                    "v2Read": cfg!(feature = "v2-preview"),
+                    "v2Write": cfg!(feature = "v2-create"),
                     "accounts": svc.list_accounts(),
                     "itemCount": svc.items.len(),
                     "sendCount": svc.sends.len(),
@@ -229,6 +231,7 @@ async fn execute_command(
             email,
             server,
         } => {
+            let mut svc = vault.lock().await;
             let resolved_id = if let Some(id) = account_id.filter(|s| !s.trim().is_empty()) {
                 Some(id)
             } else if let (Some(em), Some(srv)) = (email.as_deref(), server.as_ref()) {
@@ -297,6 +300,7 @@ async fn execute_command(
             }
         }
         IpcCommand::UnlockBiometric => {
+            let mut svc = vault.lock().await;
             if svc.status() == VaultStatus::Unlocked {
                 // Desktop is already unlocked: still verify user presence with Windows Hello
                 // before handing the session UserKey over Native Messaging to Chrome Extension.
@@ -337,6 +341,7 @@ async fn execute_command(
             }
         }
         IpcCommand::ExtensionSnapshot => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定".into(),
@@ -352,6 +357,7 @@ async fn execute_command(
             }
         }
         IpcCommand::List { query } => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
@@ -363,6 +369,7 @@ async fn execute_command(
             }
         }
         IpcCommand::Get { query } => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
@@ -379,6 +386,7 @@ async fn execute_command(
             }
         }
         IpcCommand::Totp { query } => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定，请先在桌面端解锁".into(),
@@ -405,62 +413,373 @@ async fn execute_command(
                 message: format!("未找到匹配「{query}」且配置了 TOTP 的账号"),
             }
         }
-        IpcCommand::SaveItem { item } => match svc.save_item(item).await {
-            Ok(saved) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::to_value(saved).unwrap_or_default(),
+        IpcCommand::SaveItem { item } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    if item.organization_id.is_some() {
+                        let res = vault.lock().await.save_org_item_v2(item).await;
+                        return match res {
+                            Ok(saved) => {
+                                if let Some(cb) = on_change {
+                                    cb();
+                                }
+                                IpcResponse::Ok {
+                                    data: serde_json::to_value(saved).unwrap_or_default(),
+                                }
+                            }
+                            Err(e) => IpcResponse::Err {
+                                message: e.to_string(),
+                            },
+                        };
+                    }
+                    let Some(account) = vault.lock().await.active_account_id().map(str::to_owned) else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    return match VaultService::change_project(
+                        &vault,
+                        &account,
+                        asterwarden_core::ProjectChange::Save {
+                            item: Box::new(item),
+                        },
+                    )
+                    .await
+                    {
+                        Ok(id) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            let saved = vault
+                                .lock()
+                                .await
+                                .items
+                                .iter()
+                                .find(|i| i.id == id)
+                                .cloned();
+                            IpcResponse::Ok {
+                                data: serde_json::to_value(saved).unwrap_or_default(),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    let _ = item;
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::DeleteItem { id } => match svc.delete_item(&id).await {
-            Ok(()) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::json!({ "deleted": true }),
+            let mut svc = vault.lock().await;
+            match svc.save_item(item).await {
+                Ok(saved) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::to_value(saved).unwrap_or_default(),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::DeleteItem { id } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, is_org) = {
+                        let svc = vault.lock().await;
+                        (
+                            svc.active_account_id().map(str::to_owned),
+                            svc.is_org_item(&id),
+                        )
+                    };
+                    let Some(account) = account else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    let res = if is_org {
+                        vault
+                            .lock()
+                            .await
+                            .org_item_action_v2(&id, "trash", true)
+                            .await
+                            .map(|_| String::new())
+                    } else {
+                        VaultService::change_project(
+                            &vault,
+                            &account,
+                            asterwarden_core::ProjectChange::Trash { id, deleted: true },
+                        )
+                        .await
+                    };
+                    return match res {
+                        Ok(_) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            IpcResponse::Ok {
+                                data: serde_json::json!({ "deleted": true }),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::RestoreItem { id } => match svc.restore_item(&id).await {
-            Ok(()) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::json!({ "restored": true }),
+            let mut svc = vault.lock().await;
+            match svc.delete_item(&id).await {
+                Ok(()) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({ "deleted": true }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::RestoreItem { id } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, is_org) = {
+                        let svc = vault.lock().await;
+                        (
+                            svc.active_account_id().map(str::to_owned),
+                            svc.is_org_item(&id),
+                        )
+                    };
+                    let Some(account) = account else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    let res = if is_org {
+                        vault
+                            .lock()
+                            .await
+                            .org_item_action_v2(&id, "trash", false)
+                            .await
+                            .map(|_| String::new())
+                    } else {
+                        VaultService::change_project(
+                            &vault,
+                            &account,
+                            asterwarden_core::ProjectChange::Trash { id, deleted: false },
+                        )
+                        .await
+                    };
+                    return match res {
+                        Ok(_) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            IpcResponse::Ok {
+                                data: serde_json::json!({ "restored": true }),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::PermanentDeleteItem { id } => match svc.permanent_delete_item(&id).await {
-            Ok(()) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::json!({ "permanentlyDeleted": true }),
+            let mut svc = vault.lock().await;
+            match svc.restore_item(&id).await {
+                Ok(()) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({ "restored": true }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::PermanentDeleteItem { id } => {
+            let (is_v2, is_trashed) = {
+                let svc = vault.lock().await;
+                (
+                    svc.is_read_only(),
+                    svc.trashed_items
+                        .iter()
+                        .any(|i| i.id == id && i.deleted_date.is_some()),
+                )
+            };
+            if !is_trashed {
+                return IpcResponse::Err {
+                    message: "只能彻底删除回收站中的项目，请先移入回收站".into(),
+                };
+            }
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, is_org) = {
+                        let svc = vault.lock().await;
+                        (
+                            svc.active_account_id().map(str::to_owned),
+                            svc.is_org_item(&id),
+                        )
+                    };
+                    let Some(account) = account else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    let res = if is_org {
+                        vault
+                            .lock()
+                            .await
+                            .org_item_action_v2(&id, "permanent_delete", true)
+                            .await
+                            .map(|_| String::new())
+                    } else {
+                        VaultService::change_project(
+                            &vault,
+                            &account,
+                            asterwarden_core::ProjectChange::PermanentDelete { id },
+                        )
+                        .await
+                    };
+                    return match res {
+                        Ok(_) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            IpcResponse::Ok {
+                                data: serde_json::json!({ "permanentlyDeleted": true }),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::EmptyTrash => match svc.empty_trash() {
-            Ok(count) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::json!({ "emptied": count }),
+            let mut svc = vault.lock().await;
+            match svc.permanent_delete_item(&id).await {
+                Ok(()) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({ "permanentlyDeleted": true }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::EmptyTrash => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let (account, eligible_count) = {
+                        let svc = vault.lock().await;
+                        (
+                            svc.active_account_id().map(str::to_owned),
+                            svc.v2_eligible_personal_trash_ids().len(),
+                        )
+                    };
+                    let Some(account) = account else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    if eligible_count == 0 {
+                        return IpcResponse::Ok {
+                            data: serde_json::json!({ "emptied": 0 }),
+                        };
+                    }
+                    return match VaultService::change_project(
+                        &vault,
+                        &account,
+                        asterwarden_core::ProjectChange::EmptyTrash,
+                    )
+                    .await
+                    {
+                        Ok(deleted_str) => {
+                            let deleted = deleted_str.parse::<usize>().unwrap_or(eligible_count);
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            IpcResponse::Ok {
+                                data: serde_json::json!({ "emptied": deleted }),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
+            let mut svc = vault.lock().await;
+            match svc.empty_trash() {
+                Ok(count) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({ "emptied": count }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
         IpcCommand::FolderList => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定".into(),
@@ -470,54 +789,201 @@ async fn execute_command(
                 data: serde_json::to_value(&svc.folders).unwrap_or_default(),
             }
         }
-        IpcCommand::CreateFolder { name } => match svc.create_folder(&name).await {
-            Ok(f) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::to_value(f).unwrap_or_default(),
+        IpcCommand::CreateFolder { name } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let Some(account) = vault.lock().await.active_account_id().map(str::to_owned) else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    return match VaultService::change_project(
+                        &vault,
+                        &account,
+                        asterwarden_core::ProjectChange::CreateFolder { name },
+                    )
+                    .await
+                    {
+                        Ok(id) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            let folder = vault
+                                .lock()
+                                .await
+                                .folders
+                                .iter()
+                                .find(|f| f.id == id)
+                                .cloned();
+                            IpcResponse::Ok {
+                                data: serde_json::to_value(folder).unwrap_or_default(),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::RenameFolder { id, name } => match svc.rename_folder(&id, &name).await {
-            Ok(f) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::to_value(f).unwrap_or_default(),
+            let mut svc = vault.lock().await;
+            match svc.create_folder(&name).await {
+                Ok(f) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::to_value(f).unwrap_or_default(),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::RenameFolder { id, name } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let Some(account) = vault.lock().await.active_account_id().map(str::to_owned) else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    return match VaultService::change_project(
+                        &vault,
+                        &account,
+                        asterwarden_core::ProjectChange::RenameFolder {
+                            id: id.clone(),
+                            name,
+                        },
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            let folder = vault
+                                .lock()
+                                .await
+                                .folders
+                                .iter()
+                                .find(|f| f.id == id)
+                                .cloned();
+                            IpcResponse::Ok {
+                                data: serde_json::to_value(folder).unwrap_or_default(),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
-        IpcCommand::DeleteFolder { id } => match svc.delete_folder(&id).await {
-            Ok(()) => {
-                let _ = svc.flush_pending_ops().await;
-                IpcResponse::Ok {
-                    data: serde_json::json!({ "deleted": true }),
+            let mut svc = vault.lock().await;
+            match svc.rename_folder(&id, &name).await {
+                Ok(f) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::to_value(f).unwrap_or_default(),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcCommand::DeleteFolder { id } => {
+            let is_v2 = vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    let Some(account) = vault.lock().await.active_account_id().map(str::to_owned) else {
+                        return IpcResponse::Err {
+                            message: "尚未登录任何账号".into(),
+                        };
+                    };
+                    return match VaultService::change_project(
+                        &vault,
+                        &account,
+                        asterwarden_core::ProjectChange::DeleteFolder { id },
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            if let Some(cb) = on_change {
+                                cb();
+                            }
+                            IpcResponse::Ok {
+                                data: serde_json::json!({ "deleted": true }),
+                            }
+                        }
+                        Err(e) => IpcResponse::Err {
+                            message: e.to_string(),
+                        },
+                    };
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    return IpcResponse::Err {
+                        message: "当前构建未启用 V2 写入能力（仅支持只读预览）".into(),
+                    };
                 }
             }
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
+            let mut svc = vault.lock().await;
+            match svc.delete_folder(&id).await {
+                Ok(()) => {
+                    let _ = svc.flush_pending_ops().await;
+                    if let Some(cb) = on_change {
+                        cb();
+                    }
+                    IpcResponse::Ok {
+                        data: serde_json::json!({ "deleted": true }),
+                    }
+                }
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
         IpcCommand::DownloadAttachment {
             cipher_id,
             attachment_id,
-        } => match svc.download_attachment(&cipher_id, &attachment_id).await {
-            Ok((file_name, bytes)) => IpcResponse::Ok {
-                data: serde_json::json!({
-                    "fileName": file_name,
-                    "dataBase64": B64.encode(bytes),
-                }),
-            },
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
+        } => {
+            let mut svc = vault.lock().await;
+            match svc.download_attachment(&cipher_id, &attachment_id).await {
+                Ok((file_name, bytes)) => IpcResponse::Ok {
+                    data: serde_json::json!({
+                        "fileName": file_name,
+                        "dataBase64": B64.encode(bytes),
+                    }),
+                },
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
         IpcCommand::ExportVault { format, password } => {
+            let svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定".into(),
@@ -540,6 +1006,7 @@ async fn execute_command(
             }
         }
         IpcCommand::SendList => {
+            let mut svc = vault.lock().await;
             if svc.status() != VaultStatus::Unlocked {
                 return IpcResponse::Err {
                     message: "桌面端密码库已锁定".into(),
@@ -551,15 +1018,19 @@ async fn execute_command(
                 data: serde_json::to_value(sends).unwrap_or_default(),
             }
         }
-        IpcCommand::Sync => match svc.sync().await {
-            Ok(()) => IpcResponse::Ok {
-                data: serde_json::json!({ "synced": true, "items": svc.items.len() }),
-            },
-            Err(e) => IpcResponse::Err {
-                message: e.to_string(),
-            },
-        },
+        IpcCommand::Sync => {
+            let mut svc = vault.lock().await;
+            match svc.sync().await {
+                Ok(()) => IpcResponse::Ok {
+                    data: serde_json::json!({ "synced": true, "items": svc.items.len() }),
+                },
+                Err(e) => IpcResponse::Err {
+                    message: e.to_string(),
+                },
+            }
+        }
         IpcCommand::Lock => {
+            let mut svc = vault.lock().await;
             svc.lock();
             if let Some(cb) = on_change {
                 cb();

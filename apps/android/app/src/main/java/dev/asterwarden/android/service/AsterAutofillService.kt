@@ -70,6 +70,7 @@ class AsterAutofillService : AutofillService() {
 
         scope.launch {
             try {
+                runCatching { NativeBridge.enforceAutoLock() }
                 val prefs = NativeBridge.loadPrefs()
                 val i18n = AppI18n(prefs.language)
                 val matchRes = NativeBridge.matchForOrigin(parsed.webDomain, parsed.packageName)
@@ -222,6 +223,10 @@ class AsterAutofillService : AutofillService() {
 
         scope.launch {
             try {
+                val lockSnap = runCatching { NativeBridge.enforceAutoLock() }.getOrNull()
+                if (lockSnap != null && lockSnap.status != "unlocked") {
+                    return@launch
+                }
                 val uri = when {
                     !parsed.webDomain.isNullOrBlank() -> "https://${parsed.webDomain}"
                     !parsed.packageName.isNullOrBlank() -> "androidapp://${parsed.packageName}"

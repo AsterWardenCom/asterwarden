@@ -1664,6 +1664,8 @@ export class VaultEngine {
     }
     const encBlob = await downloadBinaryUrlApi(url);
     const plain = await decryptBinaryBuffer(encBlob, decryptKey);
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
     return { fileName, dataBase64: toBase64(plain) };
   }
 
@@ -2149,6 +2151,8 @@ export class VaultEngine {
       }
       return respondAuthRequestApi(server, token, deviceId, requestId, encryptedKey, approved);
     });
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
     return { ok: true, approved };
   }
 
@@ -2337,6 +2341,8 @@ export class VaultEngine {
       }
     }
 
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
     return signVaultPasskeyAssertion({
       credential: cred,
       rpId: cred.rpId,
@@ -2603,6 +2609,8 @@ export class VaultEngine {
         throw new Error('缺少加密密钥，无法保存通行密钥');
       }
 
+      const settings = await this.getSettings();
+      this.storage.onActivity?.(settings.autoLockMinutes);
       return attestation;
     }
 
@@ -2709,6 +2717,8 @@ export class VaultEngine {
       throw new Error('缺少加密密钥，无法保存通行密钥');
     }
 
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
     return attestation;
   }
 
@@ -2809,6 +2819,9 @@ export class VaultEngine {
       const res = await generateTotp(item.login.totp);
       totpCode = res?.code;
     }
+
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
 
     return {
       name: item.name,

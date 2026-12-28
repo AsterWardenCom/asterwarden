@@ -65,8 +65,17 @@ class AsterAutofillAuthActivity : FragmentActivity() {
         val directItemId = intent.getStringExtra(EXTRA_DIRECT_ITEM_ID)
         if (!directItemId.isNullOrBlank()) {
             lifecycleScope.launch {
-                val snap = runCatching { NativeBridge.getSnapshot() }.getOrNull()
-                val item = snap?.items?.find { it.id == directItemId }
+                val snap = runCatching { NativeBridge.enforceAutoLock() }
+                    .getOrElse { runCatching { NativeBridge.getSnapshot() }.getOrNull() }
+                val item = if (snap?.status == "unlocked") {
+                    snap.items.find {
+                        it.id == directItemId &&
+                            it.archivedDate.isNullOrBlank() &&
+                            it.deletedDate.isNullOrBlank()
+                    }
+                } else {
+                    null
+                }
                 if (item != null) {
                     completeFillWithItem(item)
                 } else {
@@ -91,7 +100,8 @@ class AsterAutofillAuthActivity : FragmentActivity() {
 
             LaunchedEffect(Unit) {
                 prefs = NativeBridge.loadPrefs()
-                snapshot = runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot())
+                snapshot = runCatching { NativeBridge.enforceAutoLock() }
+                    .getOrElse { runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot()) }
                 if (snapshot.status == "locked" && BiometricKeystoreManager.isEnrolled(this@AsterAutofillAuthActivity)) {
                     BiometricKeystoreManager.unlockWithPrompt(
                         activity = this@AsterAutofillAuthActivity,
@@ -190,7 +200,11 @@ class AsterAutofillAuthActivity : FragmentActivity() {
                     } else {
                         val logins = remember(snapshot.items, query) {
                             val q = query.trim().lowercase()
-                            snapshot.items.filter { it.cipherType == "Login" }.filter {
+                            snapshot.items.filter {
+                                it.cipherType == "Login" &&
+                                    it.archivedDate.isNullOrBlank() &&
+                                    it.deletedDate.isNullOrBlank()
+                            }.filter {
                                 q.isBlank() ||
                                     it.name.lowercase().contains(q) ||
                                     (it.login?.username?.lowercase()?.contains(q) == true) ||

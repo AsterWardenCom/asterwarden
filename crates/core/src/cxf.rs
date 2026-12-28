@@ -344,6 +344,7 @@ pub fn import_cxf_json(raw: &str) -> Result<(Vec<VaultItem>, Vec<String>), Strin
                                 .collect(),
                             has_passkey: false,
                             password_revision_date: None,
+                            fido2_credentials: vec![],
                         });
                         if let Some(u) = user_name {
                             entry.username = u.value;
@@ -368,6 +369,7 @@ pub fn import_cxf_json(raw: &str) -> Result<(Vec<VaultItem>, Vec<String>), Strin
                                 .collect(),
                             has_passkey: false,
                             password_revision_date: None,
+                            fido2_credentials: vec![],
                         });
                         entry.totp = secret;
                     }
@@ -389,6 +391,7 @@ pub fn import_cxf_json(raw: &str) -> Result<(Vec<VaultItem>, Vec<String>), Strin
                                 .collect(),
                             has_passkey: true,
                             password_revision_date: None,
+                            fido2_credentials: vec![],
                         });
                         entry.has_passkey = true;
                         if entry.username.is_empty() && !user_name.is_empty() {
@@ -513,6 +516,7 @@ mod tests {
                 uri_items: vec![],
                 has_passkey: true,
                 password_revision_date: None,
+                fido2_credentials: vec![],
             }),
             card: None,
             identity: None,

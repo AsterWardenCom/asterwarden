@@ -43,6 +43,13 @@
             android:excludeFromRecents="true"
             android:theme="@style/Theme.AsterWarden" />
 
+        <!-- Android 14+ Credential Manager Unlock, Password & Passkey Activity -->
+        <activity
+            android:name=".service.AsterCredentialProviderActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.AsterWarden" />
+
         <!-- Android System Autofill Service (with Auto-Copy OTP + Notification!) -->
         <service
             android:name=".service.AsterAutofillService"

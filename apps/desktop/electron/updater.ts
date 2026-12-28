@@ -152,16 +152,35 @@ export async function fetchUpdateManifest(
   }
 }
 
+function isUsableAsset(
+  asset: UpdateAsset | undefined,
+  allowLoopback = false,
+): asset is UpdateAsset {
+  return Boolean(
+    asset &&
+      typeof asset.url === 'string' &&
+      typeof asset.sha256 === 'string' &&
+      validateAssetUrl(asset.url.trim(), allowLoopback) &&
+      isValidSha256Hex(asset.sha256),
+  );
+}
+
 export function pickPlatformAsset(
   manifest: UpdateManifest,
   platform: string = process.platform,
   arch: string = process.arch,
+  allowLoopback = false,
 ): UpdateAsset | null {
   const key = currentPlatformAssetKey(platform, arch);
   const direct = manifest.assets?.[key];
-  if (direct && direct.url && direct.sha256) return direct;
-  if (platform === 'darwin' && manifest.assets?.['mac-x64']?.url) {
-    return manifest.assets['mac-x64'];
+  if (isUsableAsset(direct, allowLoopback)) {
+    return { url: direct.url.trim(), sha256: direct.sha256.trim().toLowerCase() };
+  }
+  if (platform === 'darwin') {
+    const fallback = manifest.assets?.['mac-x64'];
+    if (isUsableAsset(fallback, allowLoopback)) {
+      return { url: fallback.url.trim(), sha256: fallback.sha256.trim().toLowerCase() };
+    }
   }
   return null;
 }

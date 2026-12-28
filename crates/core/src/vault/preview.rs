@@ -67,13 +67,17 @@ impl VaultService {
             save_remembered_2fa(&rec.account.server, email, &two_factor);
         }
         self.active_record = Some(rec);
-        self.publish_v2(session, view);
+        self.publish_v2(session, view, false);
         self.last_sync_error = None;
         Ok(VaultLoginOutcome::Unlocked)
     }
 
-    pub(super) fn publish_v2(&mut self, session: Session, view: View) {
-        self.lock();
+    pub(super) fn publish_v2(&mut self, session: Session, view: View, is_refresh: bool) {
+        self.clear_unlocked_memory();
+        self.session_epoch += 1;
+        if !is_refresh {
+            self.lock_epoch += 1;
+        }
         self.v2_session = Some(session);
         self.items = view.items;
         self.trashed_items = view.trash;
@@ -81,6 +85,20 @@ impl VaultService {
         self.sends = view.sends;
         self.organizations = view.organizations;
         self.collections = view.collections;
+    }
+
+    pub fn v2_eligible_personal_trash_ids(&self) -> Vec<String> {
+        self.active_record
+            .as_ref()
+            .and_then(|r| r.encrypted_sync.v2.as_ref())
+            .map(|v| {
+                v.ciphers
+                    .iter()
+                    .filter(|c| c.deleted_date.is_some() && (1..=5).contains(&c.cipher_type))
+                    .map(|c| c.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn apply_remote_v2(&mut self, mut sync: SyncResponse) -> Result<(), VaultError> {
@@ -106,7 +124,7 @@ impl VaultService {
             return Err(err.into());
         }
         let session = self.v2_session.take().ok_or(VaultError::Locked)?;
-        self.publish_v2(session, view);
+        self.publish_v2(session, view, true);
         Ok(())
     }
 }
@@ -299,8 +317,14 @@ pub(super) async fn exercise_login() {
     assert_eq!(svc.items[0].name, "synthetic-item");
     let mut svc = VaultService::load();
     svc.unlock(PASSWORD).unwrap();
+    let lock_epoch_before_sync = svc.lock_generation();
     let shared = tokio::sync::Mutex::new(svc);
     VaultService::sync_shared(&shared, true).await.unwrap();
+    assert_eq!(
+        shared.lock().await.lock_generation(),
+        lock_epoch_before_sync,
+        "V2 sync refresh must preserve lock_epoch"
+    );
     #[cfg(feature = "v2-create")]
     {
         let base=shared.lock().await.items[0].clone();
@@ -328,4 +352,65 @@ pub(super) async fn exercise_login() {
     assert_eq!(shared.lock().await.status(), VaultStatus::LoggedOut);
     assert_eq!(VaultService::load().status(), VaultStatus::LoggedOut);
     task.await.unwrap();
+}
+
+#[cfg(test)]
+mod lock_epoch_tests {
+    use super::*;
+    use crate::v2::tests::{EMAIL, PASSWORD, fixture};
+
+    #[test]
+    fn v2_refresh_preserves_lock_epoch_while_lock_increments_it() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        v2::bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+
+        let session1 = Session::open(&sync, &master).unwrap();
+        let view1 = session1.read(&sync, "https://vault.bitwarden.com").unwrap();
+        let session2 = Session::open(&sync, &master).unwrap();
+        let view2 = session2.read(&sync, "https://vault.bitwarden.com").unwrap();
+
+        let mut svc = VaultService {
+            api: BitwardenClient::new(),
+            active_record: None,
+            key_ring: None,
+            v2_session: None,
+            items: Vec::new(),
+            trashed_items: Vec::new(),
+            folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
+            sends: Vec::new(),
+            id_changes: Default::default(),
+            session_epoch: 0,
+            lock_epoch: 0,
+            sync_in_flight: false,
+            realtime_connected: false,
+            last_sync_error: None,
+            last_revision_date: None,
+        };
+
+        // Initial unlock increments lock_epoch
+        svc.publish_v2(session1, view1, false);
+        let after_unlock = svc.lock_generation();
+        let gen_after_unlock = svc.generation();
+        assert_eq!(after_unlock, 1);
+
+        // In-place V2 refresh preserves lock_epoch while incrementing session_epoch
+        svc.publish_v2(session2, view2, true);
+        assert_eq!(svc.lock_generation(), after_unlock);
+        assert_eq!(svc.generation(), gen_after_unlock + 1);
+        assert_eq!(svc.items.len(), 1);
+
+        // Explicit lock() increments lock_epoch and clears memory
+        svc.lock();
+        assert_eq!(svc.lock_generation(), after_unlock + 1);
+        assert!(svc.items.is_empty());
+    }
 }

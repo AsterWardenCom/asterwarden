@@ -1,7 +1,8 @@
 param(
   [switch]$Release,
   [switch]$KeepSymbols,
-  [switch]$V2Create
+  [switch]$V2Create,
+  [switch]$NoV2
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,7 +21,11 @@ Write-Host "Using Android NDK $ndkVer ($toolchain)"
 
 $profile = if ($Release) { "release" } else { "debug" }
 $cargoFlags = @("build", "--locked", "-p", "asterwarden-mobile-ffi")
-if ($V2Create) { $cargoFlags += @("--features", "v2-create") }
+if ($NoV2) {
+  $cargoFlags += "--no-default-features"
+} else {
+  $cargoFlags += @("--features", "v2-create")
+}
 if ($Release) { $cargoFlags += "--release" }
 
 $targets = @(

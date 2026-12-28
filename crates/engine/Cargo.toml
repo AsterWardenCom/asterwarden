@@ -9,12 +9,13 @@ name = "asterwarden-engine"
 path = "src/main.rs"
 
 [features]
-v2-create = ["v2-preview", "asterwarden-core/v2-create"]
-v2-preview = ["asterwarden-core/v2-preview"]
+default = ["v2-create"]
+v2-create = ["v2-preview", "asterwarden-core/v2-create", "asterwarden-ipc/v2-create"]
+v2-preview = ["asterwarden-core/v2-preview", "asterwarden-ipc/v2-preview"]
 
 [dependencies]
-asterwarden-core = { path = "../core" }
-asterwarden-ipc = { path = "../ipc" }
+asterwarden-core = { path = "../core", default-features = false }
+asterwarden-ipc = { path = "../ipc", default-features = false }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

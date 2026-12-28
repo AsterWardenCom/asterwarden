@@ -176,12 +176,19 @@ async function checkForDesktopUpdates(manual = false): Promise<DesktopUpdateStat
 
   try {
     const manifest = await fetchUpdateManifest(UPDATE_MANIFEST_URL, ALLOW_LOOPBACK_UPDATES);
-    const hasUpdate = compareSemver(manifest.version, currentVersion) > 0;
-    const asset = pickPlatformAsset(manifest);
-    const assetValid =
+    const hasNewerVersion = compareSemver(manifest.version, currentVersion) > 0;
+    const asset = pickPlatformAsset(
+      manifest,
+      process.platform,
+      process.arch,
+      ALLOW_LOOPBACK_UPDATES,
+    );
+    const assetValid = Boolean(
       asset &&
-      validateAssetUrl(asset.url, ALLOW_LOOPBACK_UPDATES) &&
-      isValidSha256Hex(asset.sha256);
+        validateAssetUrl(asset.url, ALLOW_LOOPBACK_UPDATES) &&
+        isValidSha256Hex(asset.sha256),
+    );
+    const hasUpdate = hasNewerVersion && assetValid;
     const skipped =
       hasUpdate &&
       !manual &&
@@ -198,8 +205,8 @@ async function checkForDesktopUpdates(manual = false): Promise<DesktopUpdateStat
       releaseUrl: manifest.releaseUrl || 'https://github.com/AsterWardenCom/asterwarden/releases',
       notesZh: manifest.notes?.['zh-CN'] || '',
       notesEn: manifest.notes?.en || '',
-      assetUrl: assetValid ? asset.url : null,
-      assetSha256: assetValid ? asset.sha256 : null,
+      assetUrl: assetValid && asset ? asset.url : null,
+      assetSha256: assetValid && asset ? asset.sha256 : null,
       hasUpdate,
       skipped,
       progress: 0,
@@ -235,10 +242,11 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
     return {
       ok: false,
       state: updateState,
-      error:
-        currentLocale() === 'en'
-          ? 'Direct installer package is not published for this platform yet.'
-          : '当前平台暂未提供直链安装包。',
+      error: translatePair(
+        currentLocale(),
+        '当前平台暂未提供直链安装包。',
+        'Direct installer package is not published for this platform yet.',
+      ),
     };
   }
 
@@ -298,12 +306,13 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
     return { ok: true, state: updateState };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    const msg =
-      rawMsg.includes('SHA-256 verification failed')
-        ? currentLocale() === 'en'
-          ? 'SHA-256 checksum mismatch. The downloaded installer has been deleted for your safety.'
-          : 'SHA-256 校验失败，已自动删除不安全的安装包。'
-        : rawMsg;
+    const msg = rawMsg.includes('SHA-256 verification failed')
+      ? translatePair(
+          currentLocale(),
+          'SHA-256 校验失败，已自动删除不安全的安装包。',
+          'SHA-256 checksum mismatch. The downloaded installer has been deleted for your safety.',
+        )
+      : rawMsg;
     updateState = {
       ...updateState,
       status: 'error',
@@ -446,7 +455,11 @@ async function installCliToPath(): Promise<{ ok: boolean; status: CliInstallStat
     return {
       ok: false,
       status: await getCliStatus(),
-      error: currentLocale() === 'en' ? 'Bundled aw CLI binary was not found.' : '未找到内置的 aw CLI 可执行文件。',
+      error: translatePair(
+        currentLocale(),
+        '未找到内置的 aw CLI 可执行文件。',
+        'Bundled aw CLI binary was not found.',
+      ),
     };
   }
 
@@ -595,9 +608,15 @@ function broadcastEvent(payload: { event: string; data: unknown }) {
     mainWindow?.show();
     mainWindow?.focus();
     if (Notification.isSupported()) {
-      const zh = currentLocale() !== 'en';
-      const note = new Notification({title:'Aster Warden · SSH Agent',
-        body: zh ? 'SSH 正在请求密钥，请在 30 秒内解锁保险库。' : 'Unlock your vault within 30 seconds to use SSH.'});
+      const loc = currentLocale();
+      const note = new Notification({
+        title: 'Aster Warden · SSH Agent',
+        body: translatePair(
+          loc,
+          'SSH 正在请求密钥，请在 30 秒内解锁保险库。',
+          'Unlock your vault within 30 seconds to use SSH.',
+        ),
+      });
       note.on('click', () => mainWindow?.show());
       note.show();
     }
@@ -616,12 +635,16 @@ function broadcastEvent(payload: { event: string; data: unknown }) {
     if (payload.event === 'auth_request_push' && Notification.isSupported()) {
       const req = payload.data as { requestDeviceType?: string; fingerprintPhrase?: string } | null;
       const loc = currentLocale();
+      const device = req?.requestDeviceType || translatePair(loc, '新设备', 'New device');
+      const fp = req?.fingerprintPhrase ? ` (${req.fingerprintPhrase})` : '';
       new Notification({
-        title: loc === 'en' ? 'New Device Login Request' : '新设备登录请求',
+        title: translatePair(loc, '新设备登录请求', 'New Device Login Request'),
         body:
-          loc === 'en'
-            ? `${req?.requestDeviceType || 'New device'} wants to sign in (${req?.fingerprintPhrase || ''})`
-            : `${req?.requestDeviceType || '新设备'} 正在请求批准登录（${req?.fingerprintPhrase || ''}）`,
+          translatePair(
+            loc,
+            '{device} 正在请求批准登录',
+            '{device} wants to sign in',
+          ).replace('{device}', device) + fp,
         icon: createWindowIcon(),
       }).show();
     }

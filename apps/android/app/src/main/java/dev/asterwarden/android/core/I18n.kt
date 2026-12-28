@@ -279,6 +279,8 @@ class AppI18n(val pref: String) {
                 l("目标资源不存在或已被删除", "Requested resource was not found.")
             "500" in lower || "502" in lower || "503" in lower || "504" in lower ->
                 l("服务器暂时不可用，请稍后重试", "Server temporarily unavailable. Please try again later.")
+            "failed to open output stream" in lower ->
+                l("无法写入目标文件，请重新选择保存位置", "Failed to write target file. Please choose another location.")
             "no activity found to handle intent" in lower ->
                 l("未找到可用的系统浏览器来打开验证页面，请检查服务器地址是否有效", "No browser app found to open verification page. Please check server URL.")
             "error sending request" in lower || "dns error" in lower || "timed out" in lower || "timeout" in lower || "failed to connect" in lower ->

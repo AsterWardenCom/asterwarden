@@ -14,8 +14,8 @@ use asterwarden_core::{
     },
     portability::{
         export_1password_1pux_base64, export_1password_csv, export_bitwarden_csv,
-        export_bitwarden_encrypted_json, export_bitwarden_json, export_chrome_csv,
-        parse_bitwarden_any_json_import,
+        export_bitwarden_encrypted_json, export_bitwarden_json, export_chrome_csv_with_stats,
+        parse_bitwarden_any_json_import_full,
     },
     realtime::{spawn_realtime_listener_with_provider, RealtimeEvent},
     send::{NewFileSendParams, NewTextSendParams},
@@ -36,14 +36,128 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch, Mutex};
 use zeroize::Zeroizing;
 
+struct AutoLockState {
+    auto_lock_minutes: i32,
+    backgrounded_at: Option<std::time::Instant>,
+}
+
+impl Default for AutoLockState {
+    fn default() -> Self {
+        Self {
+            auto_lock_minutes: 15,
+            backgrounded_at: None,
+        }
+    }
+}
+
 struct MobileRuntime {
     rt: Runtime,
     vault: Arc<Mutex<VaultService>>,
     realtime_stop: Mutex<Option<watch::Sender<bool>>>,
     realtime_seq: Arc<AtomicU64>,
+    auto_lock: std::sync::Mutex<AutoLockState>,
 }
 
 static RUNTIME: OnceLock<MobileRuntime> = OnceLock::new();
+
+fn enforce_auto_lock_locked(vault: &mut VaultService, auto_lock: &mut AutoLockState) -> bool {
+    if vault.status() != VaultStatus::Unlocked {
+        auto_lock.backgrounded_at = None;
+        return false;
+    }
+    if auto_lock.auto_lock_minutes < 0 {
+        return false;
+    }
+    if let Some(bg_at) = auto_lock.backgrounded_at {
+        if auto_lock.auto_lock_minutes == 0
+            || bg_at.elapsed()
+                >= std::time::Duration::from_secs(auto_lock.auto_lock_minutes as u64 * 60)
+        {
+            vault.lock();
+            auto_lock.backgrounded_at = None;
+            return true;
+        }
+    }
+    false
+}
+
+async fn enforce_auto_lock(runtime: &MobileRuntime) -> bool {
+    let locked_now = {
+        let mut v = runtime.vault.lock().await;
+        let mut al = runtime
+            .auto_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        enforce_auto_lock_locked(&mut v, &mut al)
+    };
+    if locked_now {
+        stop_mobile_realtime(runtime).await;
+    }
+    locked_now
+}
+
+pub fn notify_backgrounded(auto_lock_minutes: i32) -> String {
+    let Ok(rt) = init_runtime(None) else {
+        return json!({ "status": "logged_out" }).to_string();
+    };
+    rt.rt.block_on(async {
+        let locked_now = {
+            let mut v = rt.vault.lock().await;
+            let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+            al.auto_lock_minutes = auto_lock_minutes;
+            al.backgrounded_at = Some(std::time::Instant::now());
+            if auto_lock_minutes == 0 {
+                enforce_auto_lock_locked(&mut v, &mut al)
+            } else {
+                false
+            }
+        };
+        if locked_now {
+            stop_mobile_realtime(rt).await;
+        }
+        let v = rt.vault.lock().await;
+        snapshot_json(&v).to_string()
+    })
+}
+
+pub fn notify_foregrounded(auto_lock_minutes: i32) -> String {
+    let Ok(rt) = init_runtime(None) else {
+        return json!({ "status": "logged_out" }).to_string();
+    };
+    rt.rt.block_on(async {
+        let locked_now = {
+            let mut v = rt.vault.lock().await;
+            let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+            al.auto_lock_minutes = auto_lock_minutes;
+            let locked = enforce_auto_lock_locked(&mut v, &mut al);
+            al.backgrounded_at = None;
+            locked
+        };
+        if locked_now {
+            stop_mobile_realtime(rt).await;
+        }
+        let v = rt.vault.lock().await;
+        snapshot_json(&v).to_string()
+    })
+}
+
+pub fn set_auto_lock_minutes(auto_lock_minutes: i32) {
+    if let Ok(rt) = init_runtime(None) {
+        let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+        al.auto_lock_minutes = auto_lock_minutes;
+    }
+}
+
+pub fn enforce_auto_lock_snapshot() -> String {
+    let Ok(rt) = init_runtime(None) else {
+        return json!({ "status": "logged_out" }).to_string();
+    };
+    rt.rt.block_on(async {
+        enforce_auto_lock(rt).await;
+        let v = rt.vault.lock().await;
+        snapshot_json(&v).to_string()
+    })
+}
 
 fn init_runtime(data_path: Option<String>) -> Result<&'static MobileRuntime, String> {
     if let Some(p) = data_path {
@@ -65,6 +179,7 @@ fn init_runtime(data_path: Option<String>) -> Result<&'static MobileRuntime, Str
         vault,
         realtime_stop: Mutex::new(None),
         realtime_seq: Arc::new(AtomicU64::new(0)),
+        auto_lock: std::sync::Mutex::new(AutoLockState::default()),
     });
     Ok(RUNTIME.get().expect("runtime initialized"))
 }
@@ -162,6 +277,8 @@ fn snapshot_json(v: &VaultService) -> Value {
         "encryptionVersion": v.encryption_version(),
         "serverVersion": v.account().and_then(|a| a.server_version.clone()),
         "v2Create": v2_create_enabled(v),
+        "v2Read": cfg!(feature = "v2-preview"),
+        "v2Write": cfg!(feature = "v2-create"),
         "account": v.account(),
         "accounts": v.list_accounts(),
         "items": v.items,
@@ -663,24 +780,43 @@ async fn dispatch_async(
 
         "permanent_delete_item" => {
             let id = params["id"].as_str().unwrap_or("").to_owned();
+            let is_trashed = vault
+                .lock()
+                .await
+                .trashed_items
+                .iter()
+                .any(|i| i.id == id && i.deleted_date.is_some());
+            if !is_trashed {
+                return Err("只能彻底删除回收站中的项目，请先移入回收站".into());
+            }
             #[cfg(feature = "v2-create")]
             {
-                let v2_acc = {
+                let v2_info = {
                     let v = vault.lock().await;
                     if v.is_read_only() {
-                        v.active_account_id().map(str::to_owned)
+                        v.active_account_id()
+                            .map(|a| (a.to_owned(), v.is_org_item(&id)))
                     } else {
                         None
                     }
                 };
-                if let Some(account) = v2_acc {
-                    VaultService::change_project(
-                        &vault,
-                        &account,
-                        asterwarden_core::ProjectChange::PermanentDelete { id },
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                if let Some((account, is_org)) = v2_info {
+                    if is_org {
+                        vault
+                            .lock()
+                            .await
+                            .org_item_action_v2(&id, "permanent_delete", true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        VaultService::change_project(
+                            &vault,
+                            &account,
+                            asterwarden_core::ProjectChange::PermanentDelete { id },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
                     return Ok(snapshot_json(&*vault.lock().await));
                 }
             }
@@ -698,23 +834,28 @@ async fn dispatch_async(
                 let v2_info = {
                     let v = vault.lock().await;
                     if v.is_read_only() {
-                        v.active_account_id()
-                            .map(|acc| (acc.to_owned(), v.trashed_items.len()))
+                        v.active_account_id().map(|acc| {
+                            (acc.to_owned(), v.v2_eligible_personal_trash_ids().len())
+                        })
                     } else {
                         None
                     }
                 };
-                if let Some((account, count)) = v2_info {
-                    if count > 0 {
+                if let Some((account, eligible_count)) = v2_info {
+                    let deleted = if eligible_count > 0 {
                         VaultService::change_project(
                             &vault,
                             &account,
                             asterwarden_core::ProjectChange::EmptyTrash,
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
-                    }
-                    return Ok(json!({ "count": count, "snapshot": snapshot_json(&*vault.lock().await) }));
+                        .map_err(|e| e.to_string())?
+                        .parse::<usize>()
+                        .unwrap_or(eligible_count)
+                    } else {
+                        0
+                    };
+                    return Ok(json!({ "count": deleted, "snapshot": snapshot_json(&*vault.lock().await) }));
                 }
             }
             let mut v = vault.lock().await;
@@ -1109,19 +1250,49 @@ async fn dispatch_async(
             let password = params["password"].as_str().unwrap_or("");
             let v = vault.lock().await;
             let email = v.account().map(|a| a.email.as_str()).unwrap_or("");
-            let (content, is_base64) = match format {
-                "csv" => (export_bitwarden_csv(&v.items, &v.folders), false),
-                "1pux" => (export_1password_1pux_base64(&v.items, &v.folders, email), true),
-                "1password_csv" => (export_1password_csv(&v.items), false),
-                "chrome_csv" => (export_chrome_csv(&v.items), false),
+            let (content, is_base64, exported_count, skipped_count) = match format {
+                "csv" => (
+                    export_bitwarden_csv(&v.items, &v.folders),
+                    false,
+                    v.items.len(),
+                    0,
+                ),
+                "1pux" => (
+                    export_1password_1pux_base64(&v.items, &v.folders, email),
+                    true,
+                    v.items.len(),
+                    0,
+                ),
+                "1password_csv" => (export_1password_csv(&v.items), false, v.items.len(), 0),
+                "chrome_csv" => {
+                    let (csv, exported, skipped) = export_chrome_csv_with_stats(&v.items);
+                    (csv, false, exported, skipped)
+                }
                 "encrypted_json" => (
                     export_bitwarden_encrypted_json(&v.items, &v.folders, password)?,
                     false,
+                    v.items.len(),
+                    0,
                 ),
-                "cxf" => (export_cxf_json(&v.items, &v.folders, email), false),
-                _ => (export_bitwarden_json(&v.items, &v.folders), false),
+                "cxf" => (
+                    export_cxf_json(&v.items, &v.folders, email),
+                    false,
+                    v.items.len(),
+                    0,
+                ),
+                _ => (
+                    export_bitwarden_json(&v.items, &v.folders),
+                    false,
+                    v.items.len(),
+                    0,
+                ),
             };
-            Ok(json!({ "content": content, "count": v.items.len(), "isBase64": is_base64 }))
+            Ok(json!({
+                "content": content,
+                "count": exported_count,
+                "skippedCount": skipped_count,
+                "isBase64": is_base64,
+            }))
         }
 
         "share_item_to_org" => {
@@ -1176,11 +1347,13 @@ async fn dispatch_async(
             let content = params["content"].as_str().unwrap_or("");
             let password = params["password"].as_str();
             // Auto-detect FIDO CXF JSON vs Bitwarden (Plain or Password-Encrypted) JSON
-            let items = if content.contains("\"accounts\"") && content.contains("\"collections\"") {
-                import_cxf_json(content)?.0
-            } else {
-                parse_bitwarden_any_json_import(content, password)?
-            };
+            let (import_folders, items) =
+                if content.contains("\"accounts\"") && content.contains("\"collections\"") {
+                    (Vec::new(), import_cxf_json(content)?.0)
+                } else {
+                    let parsed = parse_bitwarden_any_json_import_full(content, password)?;
+                    (parsed.folders, parsed.items)
+                };
             let mut imported = 0usize;
             #[cfg(feature = "v2-create")]
             {
@@ -1193,23 +1366,65 @@ async fn dispatch_async(
                     }
                 };
                 if let Some(account) = v2_acc {
+                    let mut folder_id_map: std::collections::HashMap<String, String> =
+                        std::collections::HashMap::new();
+                    for folder in import_folders {
+                        let existing_id = {
+                            let v = vault.lock().await;
+                            v.folders
+                                .iter()
+                                .find(|f| f.name.trim().eq_ignore_ascii_case(folder.name.trim()))
+                                .map(|f| f.id.clone())
+                        };
+                        if let Some(real_id) = existing_id {
+                            folder_id_map.insert(folder.id, real_id);
+                        } else if let Ok(created_id) = VaultService::change_project(
+                            &vault,
+                            &account,
+                            asterwarden_core::ProjectChange::CreateFolder {
+                                name: folder.name.clone(),
+                            },
+                        )
+                        .await
+                        {
+                            folder_id_map.insert(folder.id, created_id);
+                        }
+                    }
+
                     for mut item in items {
+                        let remapped_folder = item
+                            .folder_id
+                            .as_deref()
+                            .and_then(|old_id| folder_id_map.get(old_id))
+                            .cloned();
+                        let was_archived = item.archived_date.take().is_some();
                         item.id.clear();
-                        item.folder_id = None;
+                        item.folder_id = remapped_folder;
                         item.organization_id = None;
                         item.collection_ids.clear();
                         item.attachments.clear();
                         item.revision_date = None;
-                        item.archived_date = None;
                         item.deleted_date = None;
-                        if VaultService::change_project(
+                        if let Ok(created_id) = VaultService::change_project(
                             &vault,
                             &account,
-                            asterwarden_core::ProjectChange::Save { item: Box::new(item) },
+                            asterwarden_core::ProjectChange::Save {
+                                item: Box::new(item),
+                            },
                         )
                         .await
-                        .is_ok()
                         {
+                            if was_archived {
+                                let _ = VaultService::change_project(
+                                    &vault,
+                                    &account,
+                                    asterwarden_core::ProjectChange::Archive {
+                                        id: created_id,
+                                        archived: true,
+                                    },
+                                )
+                                .await;
+                            }
                             imported += 1;
                         }
                     }
@@ -1217,12 +1432,91 @@ async fn dispatch_async(
                 }
             }
             let mut v = vault.lock().await;
-            for item in items {
+            let mut folder_id_map: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for folder in import_folders {
+                if let Some(existing) = v
+                    .folders
+                    .iter()
+                    .find(|f| f.name.trim().eq_ignore_ascii_case(folder.name.trim()))
+                {
+                    folder_id_map.insert(folder.id, existing.id.clone());
+                } else if let Ok(created) = v.create_folder(&folder.name).await {
+                    folder_id_map.insert(folder.id, created.id);
+                }
+            }
+            for mut item in items {
+                item.folder_id = item
+                    .folder_id
+                    .as_deref()
+                    .and_then(|old_id| folder_id_map.get(old_id))
+                    .cloned();
+                item.id.clear();
+                item.organization_id = None;
+                item.collection_ids.clear();
+                item.attachments.clear();
+                item.revision_date = None;
+                item.deleted_date = None;
                 v.save_item_optimistic(item).map_err(|e| e.to_string())?;
                 imported += 1;
             }
             let _ = v.flush_pending_ops().await;
             Ok(json!({ "imported": imported, "snapshot": snapshot_json(&v) }))
+        }
+
+        "notify_backgrounded" => {
+            let mins = params["autoLockMinutes"].as_i64().unwrap_or(15) as i32;
+            if let Some(rt) = RUNTIME.get() {
+                let locked_now = {
+                    let mut v = rt.vault.lock().await;
+                    let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    al.auto_lock_minutes = mins;
+                    al.backgrounded_at = Some(std::time::Instant::now());
+                    if mins == 0 {
+                        enforce_auto_lock_locked(&mut v, &mut al)
+                    } else {
+                        false
+                    }
+                };
+                if locked_now {
+                    stop_mobile_realtime(rt).await;
+                }
+            }
+            Ok(snapshot_json(&*vault.lock().await))
+        }
+
+        "notify_foregrounded" => {
+            let mins = params["autoLockMinutes"].as_i64().unwrap_or(15) as i32;
+            if let Some(rt) = RUNTIME.get() {
+                let locked_now = {
+                    let mut v = rt.vault.lock().await;
+                    let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    al.auto_lock_minutes = mins;
+                    let locked = enforce_auto_lock_locked(&mut v, &mut al);
+                    al.backgrounded_at = None;
+                    locked
+                };
+                if locked_now {
+                    stop_mobile_realtime(rt).await;
+                }
+            }
+            Ok(snapshot_json(&*vault.lock().await))
+        }
+
+        "set_auto_lock_minutes" => {
+            let mins = params["autoLockMinutes"].as_i64().unwrap_or(15) as i32;
+            if let Some(rt) = RUNTIME.get() {
+                let mut al = rt.auto_lock.lock().unwrap_or_else(|e| e.into_inner());
+                al.auto_lock_minutes = mins;
+            }
+            Ok(json!({ "ok": true }))
+        }
+
+        "enforce_auto_lock" => {
+            if let Some(rt) = RUNTIME.get() {
+                enforce_auto_lock(rt).await;
+            }
+            Ok(snapshot_json(&*vault.lock().await))
         }
 
         "get_setting" => {
@@ -1254,7 +1548,15 @@ pub fn invoke_json(method: &str, params_json: &str) -> String {
     };
     let params: Value = serde_json::from_str(params_json).unwrap_or_else(|_| json!({}));
     let vault = rt.vault.clone();
-    match rt.rt.block_on(dispatch_async(vault, method, params)) {
+    match rt.rt.block_on(async {
+        if !matches!(
+            method,
+            "notify_backgrounded" | "notify_foregrounded" | "set_auto_lock_minutes"
+        ) {
+            enforce_auto_lock(rt).await;
+        }
+        dispatch_async(vault, method, params).await
+    }) {
         Ok(data) => json!({ "ok": true, "data": data }).to_string(),
         Err(error) => json!({ "ok": false, "error": error }).to_string(),
     }
@@ -1313,9 +1615,12 @@ pub extern "C" fn aw_mobile_free(ptr: *mut c_char) {
 
 #[cfg(target_os = "android")]
 mod android_jni {
-    use super::{init_runtime, invoke_json};
+    use super::{
+        enforce_auto_lock_snapshot, init_runtime, invoke_json, notify_backgrounded,
+        notify_foregrounded, set_auto_lock_minutes,
+    };
     use jni::objects::{JClass, JString};
-    use jni::sys::jstring;
+    use jni::sys::{jint, jstring};
     use jni::JNIEnv;
 
     #[unsafe(no_mangle)]
@@ -1356,5 +1661,96 @@ mod android_jni {
         env.new_string(out)
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_asterwarden_android_core_NativeBridge_nativeNotifyBackgrounded(
+        mut env: JNIEnv,
+        _class: JClass,
+        auto_lock_minutes: jint,
+    ) -> jstring {
+        let out = notify_backgrounded(auto_lock_minutes);
+        env.new_string(out)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_asterwarden_android_core_NativeBridge_nativeNotifyForegrounded(
+        mut env: JNIEnv,
+        _class: JClass,
+        auto_lock_minutes: jint,
+    ) -> jstring {
+        let out = notify_foregrounded(auto_lock_minutes);
+        env.new_string(out)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_asterwarden_android_core_NativeBridge_nativeSetAutoLockMinutes(
+        _env: JNIEnv,
+        _class: JClass,
+        auto_lock_minutes: jint,
+    ) {
+        set_auto_lock_minutes(auto_lock_minutes);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_asterwarden_android_core_NativeBridge_nativeEnforceAutoLock(
+        mut env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        let out = enforce_auto_lock_snapshot();
+        env.new_string(out)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monotonic_auto_lock_enforces_immediate_and_expired_timeouts() {
+        let dir = std::env::temp_dir().join(format!("aw-ffi-autolock-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
+
+        // -1 (unlimited) never locks
+        let mut state = AutoLockState {
+            auto_lock_minutes: -1,
+            backgrounded_at: Some(
+                std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(3600))
+                    .unwrap_or_else(std::time::Instant::now),
+            ),
+        };
+        assert!(!enforce_auto_lock_locked(&mut vault, &mut state));
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
+
+        // 0 (immediate) locks right away
+        state.auto_lock_minutes = 0;
+        state.backgrounded_at = Some(std::time::Instant::now());
+        assert!(enforce_auto_lock_locked(&mut vault, &mut state));
+        assert_eq!(vault.status(), VaultStatus::Locked);
+        assert!(state.backgrounded_at.is_none());
+
+        // Re-unlock and test elapsed > 1 min
+        vault.unlock(asterwarden_core::store::DEMO_PASSWORD).unwrap();
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
+        state.auto_lock_minutes = 1;
+        state.backgrounded_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(120));
+        if state.backgrounded_at.is_some() {
+            assert!(enforce_auto_lock_locked(&mut vault, &mut state));
+            assert_eq!(vault.status(), VaultStatus::Locked);
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

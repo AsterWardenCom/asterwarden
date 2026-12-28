@@ -84,6 +84,16 @@ export function App() {
     [localizeError],
   );
 
+  // Keep popup visibility port decoupled from language/i18n dependencies so switching language
+  // never disconnects the port and triggers immediate auto-lock when autoLockMinutes === -1.
+  useEffect(() => {
+    if (!vaultClient.isExtension) return;
+    const visibilityPort = chrome.runtime.connect({ name: 'vault-popup' });
+    return () => {
+      visibilityPort.disconnect();
+    };
+  }, []);
+
   // Load initial state + active tab URL, and react live when background finishes WebAuthn unlock, sync, or auto-lock
   useEffect(() => {
     const refreshState = (checkStaleSync = false) => {
@@ -106,7 +116,6 @@ export function App() {
     getActiveTabInfo().then((info) => setActiveUrl(info.url));
 
     if (vaultClient.isExtension) {
-      const visibilityPort = chrome.runtime.connect({name: 'vault-popup'});
       const onRuntimeMsg = (msg: { type?: string; state?: VaultStateSnapshot; reason?: string }) => {
         if (msg?.type === 'VAULT_STATE_UPDATED' && msg.state) {
           setState(msg.state);
@@ -130,7 +139,6 @@ export function App() {
       chrome.runtime.onMessage.addListener(onRuntimeMsg);
       chrome.storage?.onChanged?.addListener(onStorageChange);
       return () => {
-        visibilityPort.disconnect();
         chrome.runtime.onMessage.removeListener(onRuntimeMsg);
         chrome.storage?.onChanged?.removeListener(onStorageChange);
       };

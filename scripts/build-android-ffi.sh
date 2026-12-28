@@ -45,7 +45,7 @@ fi
 echo "Using Android NDK: ${NDK_DIR} (${PREBUILT_TAG})"
 
 PROFILE="debug"
-CARGO_FLAGS=("build" "-p" "asterwarden-mobile-ffi")
+CARGO_FLAGS=("build" "--locked" "-p" "asterwarden-mobile-ffi" "--features" "v2-create")
 if [[ "${RELEASE_MODE}" == "true" ]]; then
   PROFILE="release"
   CARGO_FLAGS+=("--release")

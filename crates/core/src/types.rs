@@ -408,6 +408,37 @@ pub struct DecryptedUri {
     pub match_type: Option<u8>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecryptedFido2Credential {
+    #[serde(default)]
+    pub credential_id: String,
+    #[serde(default)]
+    pub key_type: String,
+    #[serde(default)]
+    pub key_algorithm: String,
+    #[serde(default)]
+    pub key_curve: String,
+    #[serde(default)]
+    pub key_value: String,
+    #[serde(default)]
+    pub rp_id: String,
+    #[serde(default)]
+    pub user_handle: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub counter: String,
+    #[serde(default)]
+    pub rp_name: String,
+    #[serde(default)]
+    pub user_display_name: String,
+    #[serde(default)]
+    pub discoverable: String,
+    #[serde(default)]
+    pub creation_date: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedLogin {
@@ -420,6 +451,8 @@ pub struct DecryptedLogin {
     pub has_passkey: bool,
     #[serde(default)]
     pub password_revision_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fido2_credentials: Vec<DecryptedFido2Credential>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -559,6 +592,9 @@ impl VaultItem {
         if let Some(l) = self.login.as_mut() {
             l.password.zeroize();
             l.totp.zeroize();
+            for cred in &mut l.fido2_credentials {
+                cred.key_value.zeroize();
+            }
         }
         if let Some(c) = self.card.as_mut() {
             c.number.zeroize();

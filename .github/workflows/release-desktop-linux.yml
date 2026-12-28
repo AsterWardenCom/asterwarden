@@ -54,8 +54,8 @@ jobs:
           TAG: ${{ inputs.version }}
         run: |
           mkdir -p release-artifacts
-          cargo test -p asterwarden-core
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo test --locked -p asterwarden-core --features v2-create
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           tar -czf "release-artifacts/asterwarden-cli-linux-x64-${TAG}.tar.gz" \
             -C target/release aw asterwarden-engine
 

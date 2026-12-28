@@ -160,6 +160,94 @@ it('archives, restores and syncs without extending idle on a background read', a
   expect(touches).toBe(before);
 });
 
+it('does not invoke onActivity or extend auto-lock timer during background sync and badge refresh', async () => {
+  const { adapter, local } = createMemoryStorage();
+  let activityCalls = 0;
+  let lastAutoLockScheduledAt: number | null = null;
+  let badgeRefreshCalls = 0;
+  const pendingBadgeRefreshes: Promise<unknown>[] = [];
+
+  adapter.onActivity = (minutes: number) => {
+    activityCalls++;
+    if (minutes > 0) {
+      lastAutoLockScheduledAt = Date.now() + minutes * 60_000;
+    }
+  };
+
+  const engine = new VaultEngine(adapter);
+  // Mirror service-worker.ts refreshActiveTabBadge() -> engine.getState(false)
+  adapter.onLockStateChange = () => {
+    badgeRefreshCalls++;
+    pendingBadgeRefreshes.push(engine.getState(false));
+  };
+
+  const demo = await engine.startDemo();
+  const encryptedSync = local.get('aw_encrypted_sync');
+  local.set('aw_account', {
+    ...demo.account,
+    isDemo: false,
+    serverVersion: '2025.1.0',
+  });
+  local.set('aw_tokens', {
+    accessToken: 'fixture-token',
+    refreshToken: 'fixture-refresh',
+    expiresAt: Date.now() + 3600_000,
+  });
+
+  await Promise.all(pendingBadgeRefreshes.splice(0));
+
+  const activityBefore = activityCalls;
+  const deadlineBefore = lastAutoLockScheduledAt;
+  const badgeBefore = badgeRefreshCalls;
+
+  let revision = Date.now() + 10_000;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/accounts/revision-date')) {
+      return Response.json(revision);
+    }
+    if (url.includes('/sync')) {
+      return Response.json(encryptedSync);
+    }
+    return Response.json({ version: '2025.1.0' });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  try {
+    // 1. Direct background sync triggers onLockStateChange -> getState(false)
+    await engine.sync(true);
+    await Promise.all(pendingBadgeRefreshes.splice(0));
+    expect(badgeRefreshCalls).toBeGreaterThan(badgeBefore);
+    expect(activityCalls).toBe(activityBefore);
+    expect(lastAutoLockScheduledAt).toBe(deadlineBefore);
+
+    // 2. Background revision check when revision changed triggers full sync + badge refresh
+    revision += 5_000;
+    const revChanged = await engine.syncIfRevisionChanged(true);
+    await Promise.all(pendingBadgeRefreshes.splice(0));
+    expect(revChanged.changed).toBe(true);
+    expect(activityCalls).toBe(activityBefore);
+    expect(lastAutoLockScheduledAt).toBe(deadlineBefore);
+
+    // 3. Background revision check when revision unchanged + passive badge/match reads
+    const revUnchanged = await engine.syncIfRevisionChanged(true);
+    await engine.getState(false);
+    await engine.getMatchSummariesForUrl('https://github.com/login');
+    await Promise.all(pendingBadgeRefreshes.splice(0));
+    expect(revUnchanged.changed).toBe(false);
+    expect(activityCalls).toBe(activityBefore);
+    expect(lastAutoLockScheduledAt).toBe(deadlineBefore);
+
+    // 4. Genuine user activity (popup read / autofill) DOES invoke onActivity
+    const { matches } = await engine.getMatchSummariesForUrl('https://github.com/login');
+    expect(matches.length).toBeGreaterThan(0);
+    await engine.getFillPayloadForUrl(matches[0].id, 'https://github.com/login', false);
+    expect(activityCalls).toBe(activityBefore + 1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps the cache on a transient outage and revokes it on invalid_grant', async () => {
   const {adapter, local, session} = createMemoryStorage();
   const engine = new VaultEngine(adapter);

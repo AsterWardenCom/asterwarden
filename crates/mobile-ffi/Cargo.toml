@@ -9,11 +9,12 @@ name = "asterwarden_mobile"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
+default = ["v2-create"]
 v2-create = ["v2-preview", "asterwarden-core/v2-create"]
 v2-preview = ["asterwarden-core/v2-preview"]
 
 [dependencies]
-asterwarden-core = { path = "../core" }
+asterwarden-core = { path = "../core", default-features = false }
 base64.workspace = true
 tokio.workspace = true
 serde.workspace = true

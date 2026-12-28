@@ -23,8 +23,8 @@ use asterwarden_core::{
     },
     portability::{
         export_1password_1pux, export_1password_csv, export_bitwarden_csv,
-        export_bitwarden_encrypted_json, export_bitwarden_json, export_chrome_csv,
-        parse_bitwarden_any_json_import,
+        export_bitwarden_encrypted_json, export_bitwarden_json, export_chrome_csv_with_stats,
+        parse_bitwarden_any_json_import_full,
     },
     realtime::{spawn_realtime_listener_with_provider, RealtimeEvent},
     send::{NewFileSendParams, NewTextSendParams, UpdateSendParams},
@@ -97,6 +97,8 @@ impl EngineRuntime {
             "encryptionVersion": svc.encryption_version(),
             "serverVersion": svc.account().and_then(|a| a.server_version.clone()),
             "v2Create": v2_create,
+            "v2Read": cfg!(feature = "v2-preview"),
+            "v2Write": cfg!(feature = "v2-create"),
             "accounts": svc.list_accounts(),
             "idChanges": svc.id_changes(),
             "accountId": svc.active_account_id(),
@@ -1068,6 +1070,58 @@ async fn dispatch_rpc(
         "save_item" => {
             let item: VaultItem =
                 serde_json::from_value(params["item"].clone()).map_err(|e| e.to_string())?;
+            let is_v2 = engine.vault.lock().await.is_read_only();
+            if is_v2 {
+                #[cfg(feature = "v2-create")]
+                {
+                    if item.organization_id.is_some() {
+                        let saved = engine
+                            .vault
+                            .lock()
+                            .await
+                            .save_org_item_v2(item)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        engine.emit_vault_updated().await;
+                        return Ok(json!({ "item": quick::list_item(&saved), "snapshot": engine.snapshot().await }));
+                    }
+                    let account = engine
+                        .vault
+                        .lock()
+                        .await
+                        .active_account_id()
+                        .map(str::to_owned)
+                        .ok_or_else(|| "尚未登录任何账号".to_string())?;
+                    let id = VaultService::change_project(
+                        &engine.vault,
+                        &account,
+                        asterwarden_core::ProjectChange::Save {
+                            item: Box::new(item),
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    let saved = engine
+                        .vault
+                        .lock()
+                        .await
+                        .items
+                        .iter()
+                        .find(|i| i.id == id)
+                        .cloned();
+                    engine.emit_vault_updated().await;
+                    return Ok(json!({
+                        "id": id,
+                        "item": saved.as_ref().map(quick::list_item),
+                        "snapshot": engine.snapshot().await
+                    }));
+                }
+                #[cfg(not(feature = "v2-create"))]
+                {
+                    let _ = item;
+                    return Err("当前构建未启用 V2 写入能力（仅支持只读预览）".into());
+                }
+            }
             let saved = engine
                 .vault
                 .lock()
@@ -1148,6 +1202,16 @@ async fn dispatch_rpc(
 
         "permanent_delete_item" => {
             let id = params["id"].as_str().unwrap_or("").to_string();
+            let is_trashed = engine
+                .vault
+                .lock()
+                .await
+                .trashed_items
+                .iter()
+                .any(|i| i.id == id && i.deleted_date.is_some());
+            if !is_trashed {
+                return Err("只能彻底删除回收站中的项目，请先移入回收站".into());
+            }
             #[cfg(feature = "v2-create")]
             {
                 let v2_info = {
@@ -1225,24 +1289,29 @@ async fn dispatch_rpc(
                 let v2_info = {
                     let svc = engine.vault.lock().await;
                     if svc.is_read_only() {
-                        svc.active_account_id()
-                            .map(|acc| (acc.to_owned(), svc.trashed_items.len()))
+                        svc.active_account_id().map(|acc| {
+                            (acc.to_owned(), svc.v2_eligible_personal_trash_ids().len())
+                        })
                     } else {
                         None
                     }
                 };
-                if let Some((account, count)) = v2_info {
-                    if count > 0 {
+                if let Some((account, eligible_count)) = v2_info {
+                    let deleted = if eligible_count > 0 {
                         VaultService::change_project(
                             &engine.vault,
                             &account,
                             asterwarden_core::ProjectChange::EmptyTrash,
                         )
                         .await
-                        .map_err(|e| e.to_string())?;
-                    }
+                        .map_err(|e| e.to_string())?
+                        .parse::<usize>()
+                        .unwrap_or(eligible_count)
+                    } else {
+                        0
+                    };
                     engine.emit_vault_updated().await;
-                    return Ok(json!({ "count": count, "snapshot": engine.snapshot().await }));
+                    return Ok(json!({ "count": deleted, "snapshot": engine.snapshot().await }));
                 }
             }
             let count = engine
@@ -1611,17 +1680,43 @@ async fn dispatch_rpc(
                     svc.account().map(|a| a.email.clone()).unwrap_or_default(),
                 )
             };
-            let (bytes, ext): (Vec<u8>, &str) = match format {
-                "csv" => (export_bitwarden_csv(&items, &folders).into_bytes(), "csv"),
-                "1pux" => (export_1password_1pux(&items, &folders, &email), "1pux"),
-                "1password_csv" => (export_1password_csv(&items).into_bytes(), "1password.csv"),
-                "chrome_csv" => (export_chrome_csv(&items).into_bytes(), "chrome.csv"),
-                "encrypted_json" => (
-                    export_bitwarden_encrypted_json(&items, &folders, password)?.into_bytes(),
-                    "encrypted.json",
-                ),
-                _ => (export_bitwarden_json(&items, &folders).into_bytes(), "json"),
-            };
+            let (bytes, ext, exported_count, skipped_count): (Vec<u8>, &str, usize, usize) =
+                match format {
+                    "csv" => (
+                        export_bitwarden_csv(&items, &folders).into_bytes(),
+                        "csv",
+                        items.len(),
+                        0,
+                    ),
+                    "1pux" => (
+                        export_1password_1pux(&items, &folders, &email),
+                        "1pux",
+                        items.len(),
+                        0,
+                    ),
+                    "1password_csv" => (
+                        export_1password_csv(&items).into_bytes(),
+                        "1password.csv",
+                        items.len(),
+                        0,
+                    ),
+                    "chrome_csv" => {
+                        let (csv, exported, skipped) = export_chrome_csv_with_stats(&items);
+                        (csv.into_bytes(), "chrome.csv", exported, skipped)
+                    }
+                    "encrypted_json" => (
+                        export_bitwarden_encrypted_json(&items, &folders, password)?.into_bytes(),
+                        "encrypted.json",
+                        items.len(),
+                        0,
+                    ),
+                    _ => (
+                        export_bitwarden_json(&items, &folders).into_bytes(),
+                        "json",
+                        items.len(),
+                        0,
+                    ),
+                };
             let target = match save_path {
                 Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
                 _ => {
@@ -1635,7 +1730,11 @@ async fn dispatch_rpc(
             tokio::fs::write(&target, &bytes)
                 .await
                 .map_err(|e| format!("写入导出文件失败: {e}"))?;
-            Ok(json!({ "path": target.display().to_string(), "count": items.len() }))
+            Ok(json!({
+                "path": target.display().to_string(),
+                "count": exported_count,
+                "skippedCount": skipped_count,
+            }))
         }
 
         "import_vault" => {
@@ -1644,7 +1743,7 @@ async fn dispatch_rpc(
             let raw = tokio::fs::read_to_string(path)
                 .await
                 .map_err(|e| format!("读取导入文件失败: {e}"))?;
-            let parsed = parse_bitwarden_any_json_import(&raw, password)?;
+            let parsed = parse_bitwarden_any_json_import_full(&raw, password)?;
             let mut imported = 0usize;
             #[cfg(feature = "v2-create")]
             {
@@ -1657,23 +1756,64 @@ async fn dispatch_rpc(
                     }
                 };
                 if let Some(account) = v2_acc {
-                    for mut item in parsed {
+                    let mut folder_id_map: HashMap<String, String> = HashMap::new();
+                    for folder in parsed.folders {
+                        let existing_id = {
+                            let svc = engine.vault.lock().await;
+                            svc.folders
+                                .iter()
+                                .find(|f| f.name.trim().eq_ignore_ascii_case(folder.name.trim()))
+                                .map(|f| f.id.clone())
+                        };
+                        if let Some(real_id) = existing_id {
+                            folder_id_map.insert(folder.id, real_id);
+                        } else if let Ok(created_id) = VaultService::change_project(
+                            &engine.vault,
+                            &account,
+                            asterwarden_core::ProjectChange::CreateFolder {
+                                name: folder.name.clone(),
+                            },
+                        )
+                        .await
+                        {
+                            folder_id_map.insert(folder.id, created_id);
+                        }
+                    }
+
+                    for mut item in parsed.items {
+                        let remapped_folder = item
+                            .folder_id
+                            .as_deref()
+                            .and_then(|old_id| folder_id_map.get(old_id))
+                            .cloned();
+                        let was_archived = item.archived_date.take().is_some();
                         item.id.clear();
-                        item.folder_id = None;
+                        item.folder_id = remapped_folder;
                         item.organization_id = None;
                         item.collection_ids.clear();
                         item.attachments.clear();
                         item.revision_date = None;
-                        item.archived_date = None;
                         item.deleted_date = None;
-                        if VaultService::change_project(
+                        if let Ok(created_id) = VaultService::change_project(
                             &engine.vault,
                             &account,
-                            asterwarden_core::ProjectChange::Save { item: Box::new(item) },
+                            asterwarden_core::ProjectChange::Save {
+                                item: Box::new(item),
+                            },
                         )
                         .await
-                        .is_ok()
                         {
+                            if was_archived {
+                                let _ = VaultService::change_project(
+                                    &engine.vault,
+                                    &account,
+                                    asterwarden_core::ProjectChange::Archive {
+                                        id: created_id,
+                                        archived: true,
+                                    },
+                                )
+                                .await;
+                            }
                             imported += 1;
                         }
                     }
@@ -1683,7 +1823,30 @@ async fn dispatch_rpc(
             }
             {
                 let mut svc = engine.vault.lock().await;
-                for item in parsed {
+                let mut folder_id_map: HashMap<String, String> = HashMap::new();
+                for folder in parsed.folders {
+                    if let Some(existing) = svc
+                        .folders
+                        .iter()
+                        .find(|f| f.name.trim().eq_ignore_ascii_case(folder.name.trim()))
+                    {
+                        folder_id_map.insert(folder.id, existing.id.clone());
+                    } else if let Ok(created) = svc.create_folder(&folder.name).await {
+                        folder_id_map.insert(folder.id, created.id);
+                    }
+                }
+                for mut item in parsed.items {
+                    item.folder_id = item
+                        .folder_id
+                        .as_deref()
+                        .and_then(|old_id| folder_id_map.get(old_id))
+                        .cloned();
+                    item.id.clear();
+                    item.organization_id = None;
+                    item.collection_ids.clear();
+                    item.attachments.clear();
+                    item.revision_date = None;
+                    item.deleted_date = None;
                     if svc.save_item_optimistic(item).is_ok() {
                         imported += 1;
                     }

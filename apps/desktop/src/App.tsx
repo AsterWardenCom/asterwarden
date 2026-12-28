@@ -684,7 +684,7 @@ export const App: React.FC = () => {
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
-        itemSubtitle(item).toLowerCase().includes(q) ||
+        itemSubtitle(item, locale).toLowerCase().includes(q) ||
         (extraMatches?.query === q && extraMatches.ids.has(item.id)) ||
         Boolean(item.login?.uris?.some((u) => u.toLowerCase().includes(q)))
       );
@@ -694,7 +694,7 @@ export const App: React.FC = () => {
       if (nav.kind === 'recent') return recentIds.indexOf(a.id) - recentIds.indexOf(b.id);
       return compare(a, b);
     });
-  }, [activeSource, nav, search, sortOrder, recentIds, extraMatches]);
+  }, [activeSource, nav, search, sortOrder, recentIds, extraMatches, locale]);
 
   const inAppQuickMatches = useMemo(() => {
     const q = inAppQuickQuery.trim().toLowerCase();
@@ -704,10 +704,10 @@ export const App: React.FC = () => {
           !isTemplateDefinitionItem(i) &&
           (!q ||
             i.name.toLowerCase().includes(q) ||
-            itemSubtitle(i).toLowerCase().includes(q)),
+            itemSubtitle(i, locale).toLowerCase().includes(q)),
       )
       .slice(0, 12);
-  }, [activeItems, inAppQuickQuery]);
+  }, [activeItems, inAppQuickQuery, locale]);
 
   const selectedRow = filteredItems.find(i => i.id === selectedItemId) ?? filteredItems[0] ?? null;
   const [loaded, setLoaded] = useState<{ accountId: string; id: string; revision: string; item: VaultItem } | null>(null);

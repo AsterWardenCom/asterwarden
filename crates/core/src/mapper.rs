@@ -9,9 +9,10 @@ use crate::crypto::{
 };
 use crate::send::decrypt_send;
 use crate::types::{
-    CipherType, DecryptedAttachment, DecryptedCard, DecryptedField, DecryptedIdentity,
-    DecryptedLogin, DecryptedPasswordHistory, DecryptedSshKey, DecryptedUri, RawCipher,
-    SyncResponse, VaultCollection, VaultFolder, VaultItem, VaultOrganization, VaultSend,
+    CipherType, DecryptedAttachment, DecryptedCard, DecryptedFido2Credential, DecryptedField,
+    DecryptedIdentity, DecryptedLogin, DecryptedPasswordHistory, DecryptedSshKey, DecryptedUri,
+    RawCipher, RawFido2Credential, SyncResponse, VaultCollection, VaultFolder, VaultItem,
+    VaultOrganization, VaultSend,
 };
 
 #[derive(Clone)]
@@ -139,18 +140,40 @@ pub fn decrypt_cipher(raw: &RawCipher, ring: &KeyRing) -> Result<Option<VaultIte
                     }
                 }
             }
+            let mut fido2_credentials = Vec::new();
+            if let Some(raw_fido2) = &rl.fido2_credentials {
+                for c in raw_fido2 {
+                    fido2_credentials.push(DecryptedFido2Credential {
+                        credential_id: decrypt_string(c.credential_id.as_deref(), &key)
+                            .unwrap_or_default(),
+                        key_type: decrypt_string(c.key_type.as_deref(), &key).unwrap_or_default(),
+                        key_algorithm: decrypt_string(c.key_algorithm.as_deref(), &key)
+                            .unwrap_or_default(),
+                        key_curve: decrypt_string(c.key_curve.as_deref(), &key).unwrap_or_default(),
+                        key_value: decrypt_string(c.key_value.as_deref(), &key).unwrap_or_default(),
+                        rp_id: decrypt_string(c.rp_id.as_deref(), &key).unwrap_or_default(),
+                        user_handle: decrypt_string(c.user_handle.as_deref(), &key)
+                            .unwrap_or_default(),
+                        user_name: decrypt_string(c.user_name.as_deref(), &key).unwrap_or_default(),
+                        counter: decrypt_string(c.counter.as_deref(), &key).unwrap_or_default(),
+                        rp_name: decrypt_string(c.rp_name.as_deref(), &key).unwrap_or_default(),
+                        user_display_name: decrypt_string(c.user_display_name.as_deref(), &key)
+                            .unwrap_or_default(),
+                        discoverable: decrypt_string(c.discoverable.as_deref(), &key)
+                            .unwrap_or_default(),
+                        creation_date: c.creation_date.clone().unwrap_or_default(),
+                    });
+                }
+            }
             Some(DecryptedLogin {
                 username: decrypt_string(rl.username.as_deref(), &key).unwrap_or_default(),
                 password: decrypt_string(rl.password.as_deref(), &key).unwrap_or_default(),
                 totp: decrypt_string(rl.totp.as_deref(), &key).unwrap_or_default(),
                 uris,
                 uri_items,
-                has_passkey: rl
-                    .fido2_credentials
-                    .as_ref()
-                    .map(|v| !v.is_empty())
-                    .unwrap_or(false),
+                has_passkey: !fido2_credentials.is_empty(),
                 password_revision_date: rl.password_revision_date.clone(),
+                fido2_credentials,
             })
         } else {
             None
@@ -432,6 +455,43 @@ pub fn encrypt_cipher_request(
             .and_then(|r| r.login.as_ref())
             .and_then(|rl| rl.fido2_credentials.clone());
 
+        let fido2_credentials = match l {
+            Some(login)
+                if !login.fido2_credentials.is_empty()
+                    && existing_fido2
+                        .as_ref()
+                        .is_none_or(|ex| ex.len() < login.fido2_credentials.len()) =>
+            {
+                let mut enc_list = Vec::with_capacity(login.fido2_credentials.len());
+                for cred in &login.fido2_credentials {
+                    enc_list.push(RawFido2Credential {
+                        credential_id: enc_opt(&cred.credential_id, &key)?,
+                        key_type: enc_opt(&cred.key_type, &key)?,
+                        key_algorithm: enc_opt(&cred.key_algorithm, &key)?,
+                        key_curve: enc_opt(&cred.key_curve, &key)?,
+                        key_value: enc_opt(&cred.key_value, &key)?,
+                        rp_id: enc_opt(&cred.rp_id, &key)?,
+                        user_handle: enc_opt(&cred.user_handle, &key)?,
+                        user_name: enc_opt(&cred.user_name, &key)?,
+                        counter: enc_opt(&cred.counter, &key)?,
+                        rp_name: enc_opt(&cred.rp_name, &key)?,
+                        user_display_name: enc_opt(&cred.user_display_name, &key)?,
+                        discoverable: enc_opt(&cred.discoverable, &key)?,
+                        creation_date: if cred.creation_date.is_empty() {
+                            Some(
+                                chrono::Utc::now()
+                                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                            )
+                        } else {
+                            Some(cred.creation_date.clone())
+                        },
+                    });
+                }
+                Some(enc_list)
+            }
+            _ => existing_fido2,
+        };
+
         // Official Bitwarden client protocol: because the server is zero-knowledge and
         // cannot compare ciphertexts (random IV), the client detects password changes,
         // prepends the previous encrypted password to `passwordHistory` (max 5), and
@@ -466,7 +526,7 @@ pub fn encrypt_cipher_request(
             "passwordRevisionDate": password_revision_date,
             "totp": l.map(|v| enc_opt(&v.totp, &key)).transpose()?.flatten(),
             "uris": uris,
-            "fido2Credentials": existing_fido2,
+            "fido2Credentials": fido2_credentials,
         })
     } else {
         serde_json::Value::Null
@@ -586,6 +646,7 @@ mod tests {
                 uri_items: vec![],
                 has_passkey: false,
                 password_revision_date: None,
+                fido2_credentials: vec![],
             }),
             card: None,
             identity: None,
@@ -636,5 +697,82 @@ mod tests {
         assert_eq!(dec_final.password_history.len(), 5);
         assert_eq!(dec_final.password_history[0].password, "RotatedPwd#7");
         assert_eq!(dec_final.password_history[4].password, "RotatedPwd#3");
+    }
+
+    #[test]
+    fn fido2_credentials_encrypt_decrypt_and_preserve_on_normal_edit() {
+        let ring = test_ring();
+        let cred = DecryptedFido2Credential {
+            credential_id: "cred-123".into(),
+            key_type: "public-key".into(),
+            key_algorithm: "ECDSA".into(),
+            key_curve: "P-256".into(),
+            key_value: "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg".into(),
+            rp_id: "example.com".into(),
+            user_handle: "dXNlcg==".into(),
+            user_name: "alice@example.com".into(),
+            counter: "0".into(),
+            rp_name: "Example".into(),
+            user_display_name: "Alice".into(),
+            discoverable: "true".into(),
+            creation_date: "2026-01-01T00:00:00.000Z".into(),
+        };
+
+        let mut item = VaultItem {
+            id: "cipher-fido2".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: "Passkey Site".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: String::new(),
+                totp: String::new(),
+                uris: vec!["https://example.com".into()],
+                uri_items: vec![],
+                has_passkey: true,
+                password_revision_date: None,
+                fido2_credentials: vec![cred.clone()],
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+        };
+
+        // Create cipher with new FIDO2 credential -> encrypted into RawFido2Credential
+        let mut v1 = encrypt_cipher_request(&item, &ring, None).unwrap();
+        v1["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw1: RawCipher = serde_json::from_value(v1).unwrap();
+        let raw_fido1 = raw1.login.as_ref().unwrap().fido2_credentials.as_ref().unwrap();
+        assert_eq!(raw_fido1.len(), 1);
+        assert!(raw_fido1[0].key_value.as_deref().unwrap().starts_with("2."));
+
+        // Decrypt recovers all 13 FIDO2 fields
+        let dec1 = decrypt_cipher(&raw1, &ring).unwrap().unwrap();
+        let dec_login = dec1.login.as_ref().unwrap();
+        assert!(dec_login.has_passkey);
+        assert_eq!(dec_login.fido2_credentials, vec![cred]);
+
+        // Normal edit (without fido2_credentials populated) preserves existing_fido2 untouched
+        item.name = "Passkey Site Renamed".into();
+        item.login.as_mut().unwrap().fido2_credentials.clear();
+        let mut v2 = encrypt_cipher_request(&item, &ring, Some(&raw1)).unwrap();
+        v2["id"] = serde_json::Value::String("cipher-fido2".into());
+        let raw2: RawCipher = serde_json::from_value(v2).unwrap();
+        assert_eq!(
+            raw2.login.as_ref().unwrap().fido2_credentials.as_ref().unwrap()[0].key_value,
+            raw_fido1[0].key_value
+        );
     }
 }

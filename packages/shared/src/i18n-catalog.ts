@@ -8442,5 +8442,77 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "tu correo electrónico",
     "fr": "votre adresse e-mail",
     "de": "Ihre E-Mail-Adresse"
+  },
+  "Never (no timer)": {
+    "zh-TW": "永不按時間鎖定",
+    "ja": "タイマーでロックしない",
+    "ko": "시간 제한 없음",
+    "es": "Nunca (sin temporizador)",
+    "fr": "Jamais (sans minuteur)",
+    "de": "Nie (kein Timer)"
+  },
+  "Both idle timer and OS lock-screen auto-lock are disabled. Your vault will stay unlocked until you lock or quit manually.": {
+    "zh-TW": "已同時關閉定時鎖定與系統鎖定畫面自動鎖定，密碼庫將保持解鎖直到手動鎖定或結束應用程式。",
+    "ja": "アイドルタイマーと OS の画面ロック連動ロックの両方が無効です。手動でロックするかアプリを終了するまで保管庫はロック解除されたままになります。",
+    "ko": "유휴 타이머와 OS 화면 잠금 자동 잠금이 모두 비활성화되었습니다. 수동으로 잠그거나 앱을 종료할 때까지 보관함이 잠금 해제 상태로 유지됩니다.",
+    "es": "El temporizador de inactividad y el bloqueo al bloquear la pantalla del sistema están desactivados. Tu bóveda permanecerá desbloqueada hasta que la bloquees o cierres la aplicación manualmente.",
+    "fr": "Le minuteur d'inactivité et le verrouillage automatique à l'écran de verrouillage du système sont tous deux désactivés. Votre coffre restera déverrouillé jusqu'à ce que vous le verrouilliez ou quittiez l'application manuellement.",
+    "de": "Sowohl der Inaktivitäts-Timer als auch die automatische Sperre bei Bildschirmsperre sind deaktiviert. Ihr Tresor bleibt entsperrt, bis Sie ihn manuell sperren oder die App beenden."
+  },
+  "Unlock your vault within 30 seconds to use SSH.": {
+    "zh-TW": "SSH 正在請求金鑰，請在 30 秒內解鎖密碼庫。",
+    "ja": "SSH が鍵を要求しています。30 秒以内に保管庫のロックを解除してください。",
+    "ko": "SSH가 키를 요청하고 있습니다. 30초 이내에 보관함을 잠금 해제하세요.",
+    "es": "SSH solicita una clave. Desbloquea tu bóveda en 30 segundos para usar SSH.",
+    "fr": "SSH demande une clé. Déverrouillez votre coffre dans les 30 secondes pour utiliser SSH.",
+    "de": "SSH fordert einen Schlüssel an. Entsperren Sie Ihren Tresor innerhalb von 30 Sekunden, um SSH zu verwenden."
+  },
+  "New Device Login Request": {
+    "zh-TW": "新裝置登入請求",
+    "ja": "新しいデバイスからのログインリクエスト",
+    "ko": "새 기기 로그인 요청",
+    "es": "Solicitud de inicio de sesión en un nuevo dispositivo",
+    "fr": "Demande de connexion d'un nouvel appareil",
+    "de": "Anmeldeanfrage von einem neuen Gerät"
+  },
+  "New device": {
+    "zh-TW": "新裝置",
+    "ja": "新しいデバイス",
+    "ko": "새 기기",
+    "es": "Nuevo dispositivo",
+    "fr": "Nouvel appareil",
+    "de": "Neues Gerät"
+  },
+  "{device} wants to sign in": {
+    "zh-TW": "{device} 正在請求核准登入",
+    "ja": "{device} がログインの承認をリクエストしています",
+    "ko": "{device}에서 로그인 승인을 요청했습니다",
+    "es": "{device} solicita iniciar sesión",
+    "fr": "{device} demande à se connecter",
+    "de": "{device} möchte sich anmelden"
+  },
+  "Direct installer package is not published for this platform yet.": {
+    "zh-TW": "目前平台尚未提供直接下載安裝檔。",
+    "ja": "このプラットフォーム向けの直接インストーラーはまだ公開されていません。",
+    "ko": "이 플랫폼용 직접 설치 패키지가 아직 게시되지 않았습니다.",
+    "es": "El paquete instalador directo aún no está publicado para esta plataforma.",
+    "fr": "Le programme d'installation direct n'est pas encore publié pour cette plateforme.",
+    "de": "Für diese Plattform ist noch kein direktes Installationspaket verfügbar."
+  },
+  "SHA-256 checksum mismatch. The downloaded installer has been deleted for your safety.": {
+    "zh-TW": "SHA-256 校驗失敗，為了您的安全已自動刪除下載的安裝檔。",
+    "ja": "SHA-256 チェックサムが一致しませんでした。安全のためダウンロードしたインストーラーを削除しました。",
+    "ko": "SHA-256 체크섬이 일치하지 않습니다. 안전을 위해 다운로드한 설치 파일을 삭제했습니다.",
+    "es": "La suma de comprobación SHA-256 no coincide. El instalador descargado se ha eliminado por tu seguridad.",
+    "fr": "La somme de contrôle SHA-256 ne correspond pas. Le programme d'installation téléchargé a été supprimé pour votre sécurité.",
+    "de": "Die SHA-256-Prüfsumme stimmt nicht überein. Das heruntergeladene Installationspaket wurde zu Ihrer Sicherheit gelöscht."
+  },
+  "Bundled aw CLI binary was not found.": {
+    "zh-TW": "找不到內建的 aw CLI 執行檔。",
+    "ja": "同梱の aw CLI バイナリが見つかりませんでした。",
+    "ko": "내장된 aw CLI 실행 파일을 찾을 수 없습니다.",
+    "es": "No se encontró el binario integrado de aw CLI.",
+    "fr": "Le binaire intégré aw CLI est introuvable.",
+    "de": "Die integrierte aw-CLI-Binärdatei wurde nicht gefunden."
   }
 };
