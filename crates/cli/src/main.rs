@@ -697,7 +697,7 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
-            if svc.is_read_only() {
+            if svc.is_v2_session() {
                 #[cfg(feature = "v2-create")]
                 {
                     let account = svc
@@ -777,7 +777,7 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
-            if svc.is_read_only() {
+            if svc.is_v2_session() {
                 #[cfg(feature = "v2-create")]
                 {
                     if item.organization_id.is_some() {
@@ -840,7 +840,7 @@ async fn main() -> Result<()> {
             {
                 bail!("只能彻底删除回收站中的项目，请先移入回收站");
             }
-            if svc.is_read_only() {
+            if svc.is_v2_session() {
                 #[cfg(feature = "v2-create")]
                 {
                     if svc.is_org_item(&id) {
@@ -891,7 +891,7 @@ async fn main() -> Result<()> {
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
-            if svc.is_read_only() {
+            if svc.is_v2_session() {
                 #[cfg(feature = "v2-create")]
                 {
                     if svc.is_org_item(&id) {
@@ -948,7 +948,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
-                if svc.is_read_only() {
+                if svc.is_v2_session() {
                     #[cfg(feature = "v2-create")]
                     {
                         let account = svc
@@ -995,7 +995,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
-                if svc.is_read_only() {
+                if svc.is_v2_session() {
                     #[cfg(feature = "v2-create")]
                     {
                         let account = svc
@@ -1040,7 +1040,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 let mut svc = prompt_unlock_standalone()?;
-                if svc.is_read_only() {
+                if svc.is_v2_session() {
                     #[cfg(feature = "v2-create")]
                     {
                         let account = svc

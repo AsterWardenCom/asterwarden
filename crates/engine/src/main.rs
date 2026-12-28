@@ -16,7 +16,10 @@ mod webauthn;
 use asterwarden_core::{
     api::resolve_endpoints,
     biometric,
-    db::{db_file_path_string, get_app_setting, set_app_setting},
+    db::{
+        clear_unconfirmed_writes, db_file_path_string, get_app_setting, list_unconfirmed_writes,
+        set_app_setting,
+    },
     generator::{
         evaluate_strength_bits, generate_secret, generate_username, GeneratorOptions,
         UsernameGeneratorOptions,
@@ -90,6 +93,10 @@ impl EngineRuntime {
         let v2_create = svc.can_create_personal();
         #[cfg(not(feature = "v2-create"))]
         let v2_create = false;
+        let unconfirmed_writes = svc
+            .active_account_id()
+            .map(list_unconfirmed_writes)
+            .unwrap_or_default();
         json!({
             "status": status,
             "account": svc.account(),
@@ -99,6 +106,9 @@ impl EngineRuntime {
             "v2Create": v2_create,
             "v2Read": cfg!(feature = "v2-preview"),
             "v2Write": cfg!(feature = "v2-create"),
+            "partialDecryptCount": svc.partial_decrypt_count,
+            "decryptWarnings": svc.decrypt_warnings,
+            "unconfirmedWrites": unconfirmed_writes,
             "accounts": svc.list_accounts(),
             "idChanges": svc.id_changes(),
             "accountId": svc.active_account_id(),
@@ -1070,7 +1080,7 @@ async fn dispatch_rpc(
         "save_item" => {
             let item: VaultItem =
                 serde_json::from_value(params["item"].clone()).map_err(|e| e.to_string())?;
-            let is_v2 = engine.vault.lock().await.is_read_only();
+            let is_v2 = engine.vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -1216,7 +1226,7 @@ async fn dispatch_rpc(
             {
                 let v2_info = {
                     let svc = engine.vault.lock().await;
-                    if svc.is_read_only() {
+                    if svc.is_v2_session() {
                         svc.active_account_id()
                             .map(|a| (a.to_owned(), svc.is_org_item(&id)))
                     } else {
@@ -1288,7 +1298,7 @@ async fn dispatch_rpc(
             {
                 let v2_info = {
                     let svc = engine.vault.lock().await;
-                    if svc.is_read_only() {
+                    if svc.is_v2_session() {
                         svc.active_account_id().map(|acc| {
                             (acc.to_owned(), svc.v2_eligible_personal_trash_ids().len())
                         })
@@ -1331,7 +1341,7 @@ async fn dispatch_rpc(
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
             #[cfg(feature = "v2-preview")]
             {
-                let is_v2 = engine.vault.lock().await.is_read_only();
+                let is_v2 = engine.vault.lock().await.is_v2_session();
                 if is_v2 {
                     let updated = engine
                         .vault
@@ -1360,7 +1370,7 @@ async fn dispatch_rpc(
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
             #[cfg(feature = "v2-preview")]
             {
-                let is_v2 = engine.vault.lock().await.is_read_only();
+                let is_v2 = engine.vault.lock().await.is_v2_session();
                 if is_v2 {
                     engine
                         .vault
@@ -1672,8 +1682,12 @@ async fn dispatch_rpc(
             let format = params["format"].as_str().unwrap_or("json");
             let password = params["password"].as_str().unwrap_or("");
             let save_path = params["savePath"].as_str().map(str::to_string);
+            let allow_partial = params["allowPartialExport"].as_bool() == Some(true);
             let (items, folders, email) = {
                 let svc = engine.vault.lock().await;
+                if svc.partial_decrypt_count > 0 && !allow_partial {
+                    return Err("PARTIAL_VAULT_EXPORT_BLOCKED: Some items failed to decrypt; resolve sync/decryption issues before exporting a backup.".into());
+                }
                 (
                     svc.items.clone(),
                     svc.folders.clone(),
@@ -1744,12 +1758,16 @@ async fn dispatch_rpc(
                 .await
                 .map_err(|e| format!("读取导入文件失败: {e}"))?;
             let parsed = parse_bitwarden_any_json_import_full(&raw, password)?;
+            let total = parsed.items.len();
             let mut imported = 0usize;
+            let mut failed = 0usize;
+            let mut unconfirmed = 0usize;
+            let mut errors: Vec<Value> = Vec::new();
             #[cfg(feature = "v2-create")]
             {
                 let v2_acc = {
                     let svc = engine.vault.lock().await;
-                    if svc.is_read_only() {
+                    if svc.is_v2_session() {
                         svc.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -1780,7 +1798,7 @@ async fn dispatch_rpc(
                         }
                     }
 
-                    for mut item in parsed.items {
+                    for (idx, mut item) in parsed.items.into_iter().enumerate() {
                         let remapped_folder = item
                             .folder_id
                             .as_deref()
@@ -1794,7 +1812,7 @@ async fn dispatch_rpc(
                         item.attachments.clear();
                         item.revision_date = None;
                         item.deleted_date = None;
-                        if let Ok(created_id) = VaultService::change_project(
+                        match VaultService::change_project(
                             &engine.vault,
                             &account,
                             asterwarden_core::ProjectChange::Save {
@@ -1803,22 +1821,60 @@ async fn dispatch_rpc(
                         )
                         .await
                         {
-                            if was_archived {
-                                let _ = VaultService::change_project(
-                                    &engine.vault,
-                                    &account,
-                                    asterwarden_core::ProjectChange::Archive {
-                                        id: created_id,
-                                        archived: true,
-                                    },
-                                )
-                                .await;
+                            Ok(created_id) => {
+                                if was_archived {
+                                    if let Err(arch_err) = VaultService::change_project(
+                                        &engine.vault,
+                                        &account,
+                                        asterwarden_core::ProjectChange::Archive {
+                                            id: created_id,
+                                            archived: true,
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let (status, reason) =
+                                            classify_import_error(&arch_err.to_string());
+                                        if status == "unconfirmed" {
+                                            unconfirmed += 1;
+                                        } else {
+                                            failed += 1;
+                                        }
+                                        errors.push(json!({
+                                            "index": idx + 1,
+                                            "status": status,
+                                            "reason": reason,
+                                        }));
+                                        continue;
+                                    }
+                                }
+                                imported += 1;
                             }
-                            imported += 1;
+                            Err(e) => {
+                                let (status, reason) = classify_import_error(&e.to_string());
+                                if status == "unconfirmed" {
+                                    unconfirmed += 1;
+                                } else {
+                                    failed += 1;
+                                }
+                                errors.push(json!({
+                                    "index": idx + 1,
+                                    "status": status,
+                                    "reason": reason,
+                                }));
+                            }
                         }
                     }
                     engine.emit_vault_updated().await;
-                    return Ok(json!({ "imported": imported, "snapshot": engine.snapshot().await }));
+                    return Ok(json!({
+                        "ok": failed == 0 && unconfirmed == 0,
+                        "imported": imported,
+                        "failed": failed,
+                        "unconfirmed": unconfirmed,
+                        "total": total,
+                        "errors": errors,
+                        "snapshot": engine.snapshot().await,
+                    }));
                 }
             }
             {
@@ -1835,7 +1891,7 @@ async fn dispatch_rpc(
                         folder_id_map.insert(folder.id, created.id);
                     }
                 }
-                for mut item in parsed.items {
+                for (idx, mut item) in parsed.items.into_iter().enumerate() {
                     item.folder_id = item
                         .folder_id
                         .as_deref()
@@ -1847,13 +1903,76 @@ async fn dispatch_rpc(
                     item.attachments.clear();
                     item.revision_date = None;
                     item.deleted_date = None;
-                    if svc.save_item_optimistic(item).is_ok() {
-                        imported += 1;
+                    match svc.save_item_optimistic(item) {
+                        Ok(_) => imported += 1,
+                        Err(e) => {
+                            let (status, reason) = classify_import_error(&e.to_string());
+                            if status == "unconfirmed" {
+                                unconfirmed += 1;
+                            } else {
+                                failed += 1;
+                            }
+                            errors.push(json!({
+                                "index": idx + 1,
+                                "status": status,
+                                "reason": reason,
+                            }));
+                        }
                     }
                 }
             }
-            engine.flush_notify.notify_one();
-            Ok(json!({ "imported": imported, "snapshot": engine.snapshot().await }))
+            if imported > 0 {
+                engine.flush_notify.notify_one();
+            }
+            Ok(json!({
+                "ok": failed == 0 && unconfirmed == 0,
+                "imported": imported,
+                "failed": failed,
+                "unconfirmed": unconfirmed,
+                "total": total,
+                "errors": errors,
+                "snapshot": engine.snapshot().await,
+            }))
+        }
+
+        "resolve_unconfirmed_op" => {
+            let seq = params["seq"].as_i64().ok_or("Missing seq")?;
+            let discard = params["discard"].as_bool().unwrap_or(false);
+            let account_id = {
+                let svc = engine.vault.lock().await;
+                params["accountId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| svc.active_account_id().map(str::to_owned))
+                    .ok_or("No active account")?
+            };
+            asterwarden_core::outbox::resolve_unconfirmed_op(&account_id, seq, discard)
+                .map_err(|e| e.to_string())?;
+            {
+                let mut svc = engine.vault.lock().await;
+                if svc.active_account_id() == Some(account_id.as_str()) {
+                    svc.last_sync_error = None;
+                }
+            }
+            if !discard {
+                engine.flush_notify.notify_one();
+            }
+            engine.emit_vault_updated().await;
+            Ok(json!({ "ok": true, "snapshot": engine.snapshot().await }))
+        }
+
+        "clear_unconfirmed_writes" => {
+            let account_id = {
+                let svc = engine.vault.lock().await;
+                params["accountId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| svc.active_account_id().map(str::to_owned))
+                    .ok_or("No active account")?
+            };
+            clear_unconfirmed_writes(&account_id).map_err(|e| e.to_string())?;
+            engine.emit_vault_updated().await;
+            Ok(json!({ "ok": true, "snapshot": engine.snapshot().await }))
         }
 
         // --- SSH AGENT, NATIVE MESSAGING, CLIPBOARD, SETTINGS ---
@@ -1900,5 +2019,27 @@ async fn dispatch_rpc(
         }
 
         _ => Err(format!("未知引擎方法: {method}")),
+    }
+}
+
+fn classify_import_error(err: &str) -> (&'static str, String) {
+    if err.contains("V2_WRITE_UNCONFIRMED") || err.contains("UNCONFIRMED") {
+        (
+            "unconfirmed",
+            "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying."
+                .into(),
+        )
+    } else if err.contains("V2_CONFLICT") || err.contains("CONFLICT:") {
+        ("failed", "Conflict detected during save.".into())
+    } else if err.contains("read-only") || err.contains("只读") {
+        ("failed", "Vault is read-only.".into())
+    } else if err.contains("401")
+        || err.contains("过期")
+        || err.contains("Locked")
+        || err.contains("锁定")
+    {
+        ("failed", "Session locked or expired.".into())
+    } else {
+        ("failed", err.chars().take(120).collect())
     }
 }

@@ -85,6 +85,9 @@ impl VaultService {
         self.sends = view.sends;
         self.organizations = view.organizations;
         self.collections = view.collections;
+        self.partial_decrypt_count =
+            view.skipped_ciphers + view.skipped_collections + view.skipped_sends;
+        self.decrypt_warnings = view.decrypt_warnings;
     }
 
     pub fn v2_eligible_personal_trash_ids(&self) -> Vec<String> {
@@ -148,6 +151,8 @@ impl VaultService {
         expected_account: &str,
         change: crate::ProjectChange,
     ) -> Result<String, VaultError> {
+        let op_kind = change.op_kind();
+        let target_id = change.target_id();
         let (api, epoch, server, token, plan) = {
             let mut svc = vault.lock().await;
             if svc.active_account_id() != Some(expected_account) || !svc.can_create_personal() {
@@ -205,7 +210,19 @@ impl VaultService {
         .await;
         let mut svc = vault.lock().await;
         svc.sync_in_flight = false;
+        let record_marker = || {
+            let _ = crate::db::record_unconfirmed_write(crate::db::UnconfirmedWriteMarker {
+                id: uuid::Uuid::new_v4().to_string(),
+                account_id: expected_account.to_owned(),
+                op_kind: op_kind.to_owned(),
+                target_id: target_id.clone(),
+                created_at: Utc::now().timestamp(),
+            });
+        };
         if !current(&svc) {
+            if posted {
+                record_marker();
+            }
             return Err(VaultError::Locked);
         }
         let result = result.and_then(|(id, sync)| {
@@ -214,10 +231,16 @@ impl VaultService {
         });
         match result {
             Err(VaultError::Api(ApiError::Unauthorized)) => {
+                if posted {
+                    record_marker();
+                }
                 svc.expire_session();
                 Err(ApiError::Unauthorized.into())
             }
-            Err(_) if posted => Err(VaultError::Custom("V2_WRITE_UNCONFIRMED".into())),
+            Err(_) if posted => {
+                record_marker();
+                Err(VaultError::Custom("V2_WRITE_UNCONFIRMED".into()))
+            }
             other => other,
         }
     }
@@ -295,7 +318,9 @@ pub(super) async fn exercise_login() {
     svc.login(server, EMAIL, PASSWORD, None, None)
         .await
         .unwrap();
-    assert!(svc.is_read_only());
+    assert!(svc.is_v2_session());
+    assert_eq!(svc.encryption_version(), 2);
+    assert_eq!(svc.is_read_only(), !cfg!(feature = "v2-create"));
     let id = svc.active_account_id().unwrap().to_owned();
     assert_eq!(svc.status(), VaultStatus::Unlocked);
     assert!(svc.export_session_user_key_b64().is_none());
@@ -342,6 +367,12 @@ pub(super) async fn exercise_login() {
             .await
             .unwrap_err();
         assert_eq!(lost.to_string(), "V2_WRITE_UNCONFIRMED");
+        let markers = crate::db::list_unconfirmed_writes(&id);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].op_kind, "create_item");
+        assert!(markers[0].target_id.is_none());
+        crate::db::clear_unconfirmed_writes(&id).unwrap();
+        assert!(crate::db::list_unconfirmed_writes(&id).is_empty());
         let svc = shared.lock().await;
         assert_eq!(svc.items.len(), 1);
         assert_eq!(svc.items[0].name, "synthetic-item");
@@ -394,6 +425,8 @@ mod lock_epoch_tests {
             realtime_connected: false,
             last_sync_error: None,
             last_revision_date: None,
+            partial_decrypt_count: 0,
+            decrypt_warnings: Vec::new(),
         };
 
         // Initial unlock increments lock_epoch

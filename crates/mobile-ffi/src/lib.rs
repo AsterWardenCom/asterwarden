@@ -7,7 +7,7 @@
 
 use asterwarden_core::{
     cxf::{export_cxf_json, import_cxf_json},
-    db::{get_app_setting, set_app_setting},
+    db::{clear_unconfirmed_writes, get_app_setting, list_unconfirmed_writes, set_app_setting},
     generator::{
         evaluate_strength_bits, generate_secret, generate_username, GeneratorMode, GeneratorOptions,
         UsernameGeneratorOptions,
@@ -270,6 +270,10 @@ fn snapshot_json(v: &VaultService) -> Value {
         VaultStatus::Locked => "locked",
         VaultStatus::Unlocked => "unlocked",
     };
+    let unconfirmed_writes = v
+        .active_account_id()
+        .map(list_unconfirmed_writes)
+        .unwrap_or_default();
     json!({
         "status": status,
         "accountId": v.active_account_id(),
@@ -279,6 +283,9 @@ fn snapshot_json(v: &VaultService) -> Value {
         "v2Create": v2_create_enabled(v),
         "v2Read": cfg!(feature = "v2-preview"),
         "v2Write": cfg!(feature = "v2-create"),
+        "partialDecryptCount": v.partial_decrypt_count,
+        "decryptWarnings": v.decrypt_warnings,
+        "unconfirmedWrites": unconfirmed_writes,
         "account": v.account(),
         "accounts": v.list_accounts(),
         "items": v.items,
@@ -610,7 +617,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -660,7 +667,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -687,7 +694,7 @@ async fn dispatch_async(
             {
                 let v2_info = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         let fav = v
                             .items
                             .iter()
@@ -726,7 +733,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -755,7 +762,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -793,7 +800,7 @@ async fn dispatch_async(
             {
                 let v2_info = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id()
                             .map(|a| (a.to_owned(), v.is_org_item(&id)))
                     } else {
@@ -833,7 +840,7 @@ async fn dispatch_async(
             {
                 let v2_info = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(|acc| {
                             (acc.to_owned(), v.v2_eligible_personal_trash_ids().len())
                         })
@@ -870,7 +877,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -902,7 +909,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -931,7 +938,7 @@ async fn dispatch_async(
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -1248,7 +1255,11 @@ async fn dispatch_async(
         "export_vault" => {
             let format = params["format"].as_str().unwrap_or("json");
             let password = params["password"].as_str().unwrap_or("");
+            let allow_partial = params["allowPartialExport"].as_bool() == Some(true);
             let v = vault.lock().await;
+            if v.partial_decrypt_count > 0 && !allow_partial {
+                return Err("PARTIAL_VAULT_EXPORT_BLOCKED: Some items failed to decrypt; resolve sync/decryption issues before exporting a backup.".into());
+            }
             let email = v.account().map(|a| a.email.as_str()).unwrap_or("");
             let (content, is_base64, exported_count, skipped_count) = match format {
                 "csv" => (
@@ -1302,7 +1313,7 @@ async fn dispatch_async(
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
             #[cfg(feature = "v2-preview")]
             {
-                if vault.lock().await.is_read_only() {
+                if vault.lock().await.is_v2_session() {
                     let updated = vault
                         .lock()
                         .await
@@ -1326,7 +1337,7 @@ async fn dispatch_async(
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
             #[cfg(feature = "v2-preview")]
             {
-                if vault.lock().await.is_read_only() {
+                if vault.lock().await.is_v2_session() {
                     vault
                         .lock()
                         .await
@@ -1354,12 +1365,16 @@ async fn dispatch_async(
                     let parsed = parse_bitwarden_any_json_import_full(content, password)?;
                     (parsed.folders, parsed.items)
                 };
+            let total = items.len();
             let mut imported = 0usize;
+            let mut failed = 0usize;
+            let mut unconfirmed = 0usize;
+            let mut errors: Vec<Value> = Vec::new();
             #[cfg(feature = "v2-create")]
             {
                 let v2_acc = {
                     let v = vault.lock().await;
-                    if v.is_read_only() {
+                    if v.is_v2_session() {
                         v.active_account_id().map(str::to_owned)
                     } else {
                         None
@@ -1391,7 +1406,7 @@ async fn dispatch_async(
                         }
                     }
 
-                    for mut item in items {
+                    for (idx, mut item) in items.into_iter().enumerate() {
                         let remapped_folder = item
                             .folder_id
                             .as_deref()
@@ -1405,7 +1420,7 @@ async fn dispatch_async(
                         item.attachments.clear();
                         item.revision_date = None;
                         item.deleted_date = None;
-                        if let Ok(created_id) = VaultService::change_project(
+                        match VaultService::change_project(
                             &vault,
                             &account,
                             asterwarden_core::ProjectChange::Save {
@@ -1414,21 +1429,59 @@ async fn dispatch_async(
                         )
                         .await
                         {
-                            if was_archived {
-                                let _ = VaultService::change_project(
-                                    &vault,
-                                    &account,
-                                    asterwarden_core::ProjectChange::Archive {
-                                        id: created_id,
-                                        archived: true,
-                                    },
-                                )
-                                .await;
+                            Ok(created_id) => {
+                                if was_archived {
+                                    if let Err(arch_err) = VaultService::change_project(
+                                        &vault,
+                                        &account,
+                                        asterwarden_core::ProjectChange::Archive {
+                                            id: created_id,
+                                            archived: true,
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let (status, reason) =
+                                            classify_import_error(&arch_err.to_string());
+                                        if status == "unconfirmed" {
+                                            unconfirmed += 1;
+                                        } else {
+                                            failed += 1;
+                                        }
+                                        errors.push(json!({
+                                            "index": idx + 1,
+                                            "status": status,
+                                            "reason": reason,
+                                        }));
+                                        continue;
+                                    }
+                                }
+                                imported += 1;
                             }
-                            imported += 1;
+                            Err(e) => {
+                                let (status, reason) = classify_import_error(&e.to_string());
+                                if status == "unconfirmed" {
+                                    unconfirmed += 1;
+                                } else {
+                                    failed += 1;
+                                }
+                                errors.push(json!({
+                                    "index": idx + 1,
+                                    "status": status,
+                                    "reason": reason,
+                                }));
+                            }
                         }
                     }
-                    return Ok(json!({ "imported": imported, "snapshot": snapshot_json(&*vault.lock().await) }));
+                    return Ok(json!({
+                        "ok": failed == 0 && unconfirmed == 0,
+                        "imported": imported,
+                        "failed": failed,
+                        "unconfirmed": unconfirmed,
+                        "total": total,
+                        "errors": errors,
+                        "snapshot": snapshot_json(&*vault.lock().await),
+                    }));
                 }
             }
             let mut v = vault.lock().await;
@@ -1445,7 +1498,7 @@ async fn dispatch_async(
                     folder_id_map.insert(folder.id, created.id);
                 }
             }
-            for mut item in items {
+            for (idx, mut item) in items.into_iter().enumerate() {
                 item.folder_id = item
                     .folder_id
                     .as_deref()
@@ -1457,11 +1510,66 @@ async fn dispatch_async(
                 item.attachments.clear();
                 item.revision_date = None;
                 item.deleted_date = None;
-                v.save_item_optimistic(item).map_err(|e| e.to_string())?;
-                imported += 1;
+                match v.save_item_optimistic(item) {
+                    Ok(_) => imported += 1,
+                    Err(e) => {
+                        let (status, reason) = classify_import_error(&e.to_string());
+                        if status == "unconfirmed" {
+                            unconfirmed += 1;
+                        } else {
+                            failed += 1;
+                        }
+                        errors.push(json!({
+                            "index": idx + 1,
+                            "status": status,
+                            "reason": reason,
+                        }));
+                    }
+                }
             }
-            let _ = v.flush_pending_ops().await;
-            Ok(json!({ "imported": imported, "snapshot": snapshot_json(&v) }))
+            if imported > 0 {
+                let _ = v.flush_pending_ops().await;
+            }
+            Ok(json!({
+                "ok": failed == 0 && unconfirmed == 0,
+                "imported": imported,
+                "failed": failed,
+                "unconfirmed": unconfirmed,
+                "total": total,
+                "errors": errors,
+                "snapshot": snapshot_json(&v),
+            }))
+        }
+
+        "resolve_unconfirmed_op" => {
+            let seq = params["seq"].as_i64().ok_or("Missing seq")?;
+            let discard = params["discard"].as_bool().unwrap_or(false);
+            let mut v = vault.lock().await;
+            let account_id = params["accountId"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| v.active_account_id().map(str::to_owned))
+                .ok_or("No active account")?;
+            asterwarden_core::outbox::resolve_unconfirmed_op(&account_id, seq, discard)
+                .map_err(|e| e.to_string())?;
+            if v.active_account_id() == Some(account_id.as_str()) {
+                v.last_sync_error = None;
+            }
+            if !discard {
+                let _ = v.flush_pending_ops().await;
+            }
+            Ok(json!({ "ok": true, "snapshot": snapshot_json(&v) }))
+        }
+
+        "clear_unconfirmed_writes" => {
+            let v = vault.lock().await;
+            let account_id = params["accountId"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| v.active_account_id().map(str::to_owned))
+                .ok_or("No active account")?;
+            clear_unconfirmed_writes(&account_id).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true, "snapshot": snapshot_json(&v) }))
         }
 
         "notify_backgrounded" => {
@@ -1538,6 +1646,28 @@ async fn dispatch_async(
         }
 
         other => Err(format!("Unknown mobile RPC method: {other}")),
+    }
+}
+
+fn classify_import_error(err: &str) -> (&'static str, String) {
+    if err.contains("V2_WRITE_UNCONFIRMED") || err.contains("UNCONFIRMED") {
+        (
+            "unconfirmed",
+            "V2_WRITE_UNCONFIRMED: Server write status uncertain; sync and verify before retrying."
+                .into(),
+        )
+    } else if err.contains("V2_CONFLICT") || err.contains("CONFLICT:") {
+        ("failed", "Conflict detected during save.".into())
+    } else if err.contains("read-only") || err.contains("只读") {
+        ("failed", "Vault is read-only.".into())
+    } else if err.contains("401")
+        || err.contains("过期")
+        || err.contains("Locked")
+        || err.contains("锁定")
+    {
+        ("failed", "Session locked or expired.".into())
+    } else {
+        ("failed", err.chars().take(120).collect())
     }
 }
 

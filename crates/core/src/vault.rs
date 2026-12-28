@@ -155,6 +155,8 @@ pub struct VaultService {
     pub realtime_connected: bool,
     pub last_sync_error: Option<String>,
     pub last_revision_date: Option<i64>,
+    pub partial_decrypt_count: usize,
+    pub decrypt_warnings: Vec<String>,
 }
 
 impl VaultService {
@@ -179,6 +181,8 @@ impl VaultService {
             realtime_connected: false,
             last_sync_error: None,
             last_revision_date: None,
+            partial_decrypt_count: 0,
+            decrypt_warnings: Vec::new(),
         }
     }
 
@@ -203,7 +207,7 @@ impl VaultService {
     }
 
     pub fn encryption_version(&self) -> u8 {
-        if self.is_read_only() { 2 } else { 1 }
+        if self.is_v2_session() { 2 } else { 1 }
     }
 
     pub async fn refresh_server_version(&mut self) -> Option<String> {
@@ -221,13 +225,31 @@ impl VaultService {
         Some(ver)
     }
 
+    pub fn is_v2_session(&self) -> bool {
+        self.active_record
+            .as_ref()
+            .is_some_and(|r| r.encrypted_sync.v2.is_some())
+    }
+
     pub fn is_read_only(&self) -> bool {
-        self.active_record.as_ref().is_some_and(|r| r.encrypted_sync.v2.is_some())
+        self.is_v2_session() && !cfg!(feature = "v2-create")
+    }
+
+    fn require_writable(&self) -> Result<(), VaultError> {
+        if self.is_read_only() {
+            return Err(VaultError::Custom(
+                "This build is read-only for V2 accounts.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn require_v1(&self) -> Result<(), VaultError> {
-        if self.is_read_only() {
-            return Err(VaultError::Custom("V2 只读预览，请在网页保险库中修改。".into()));
+        self.require_writable()?;
+        if self.is_v2_session() {
+            return Err(VaultError::Custom(
+                "V2 只读预览，请在网页保险库中修改。".into(),
+            ));
         }
         Ok(())
     }
@@ -377,6 +399,8 @@ impl VaultService {
         self.collections.clear();
         self.sends.clear();
         self.last_revision_date = None;
+        self.partial_decrypt_count = 0;
+        self.decrypt_warnings.clear();
     }
 
     fn apply_bundle(&mut self, b: DecryptedVaultBundle) {
@@ -723,7 +747,9 @@ impl VaultService {
         {
             Ok(v) => v,
             Err(ApiError::NotFound) => return Ok(DevicePollOutcome::Denied),
-            Err(ApiError::Server(msg)) if msg.contains("AuthRequest doesn't exist") => {
+            Err(ApiError::Server(msg)) | Err(ApiError::Http { body: msg, .. })
+                if msg.contains("AuthRequest doesn't exist") =>
+            {
                 // Vaultwarden deletes denied or expired auth requests immediately
                 return Ok(DevicePollOutcome::Denied);
             }
@@ -893,7 +919,7 @@ impl VaultService {
 
     /// List pending Login-with-Device requests awaiting approval on this trusted unlocked device.
     pub async fn list_pending_auth_requests(&mut self) -> Result<Vec<IncomingAuthRequest>, VaultError> {
-        if self.is_read_only() || self.status() != VaultStatus::Unlocked {
+        if self.is_v2_session() || self.status() != VaultStatus::Unlocked {
             return Ok(vec![]);
         }
         let email = self
@@ -1518,7 +1544,7 @@ impl VaultService {
             return Ok(());
         }
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             if self.v2_session.is_none() {
                 return Err(VaultError::Locked);
             }
@@ -1563,9 +1589,10 @@ impl VaultService {
         &mut self,
         params: &NewTextSendParams,
     ) -> Result<VaultSend, VaultError> {
+        self.require_writable()?;
         let web_base = self.web_vault_base();
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             let payload = {
                 let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
                 crate::send::encrypt_new_text_send_with(params, |seed| {
@@ -1638,9 +1665,10 @@ impl VaultService {
         params: &NewFileSendParams,
         file_bytes: &[u8],
     ) -> Result<VaultSend, VaultError> {
+        self.require_writable()?;
         let web_base = self.web_vault_base();
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             let (metadata, enc_blob) = {
                 let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
                 crate::send::encrypt_new_file_send_with(params, file_bytes, |seed| {
@@ -1727,6 +1755,7 @@ impl VaultService {
         &mut self,
         params: &UpdateSendParams,
     ) -> Result<VaultSend, VaultError> {
+        self.require_writable()?;
         let existing = self
             .active_record
             .as_ref()
@@ -1735,7 +1764,7 @@ impl VaultService {
             .ok_or(VaultError::Api(ApiError::NotFound))?;
         let web_base = self.web_vault_base();
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             let payload = {
                 let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
                 let mut seed = session.unwrap_send_seed(&existing.key)?;
@@ -1816,8 +1845,9 @@ impl VaultService {
     }
 
     pub async fn delete_send(&mut self, id: &str) -> Result<(), VaultError> {
+        self.require_writable()?;
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             if self.v2_session.is_none() {
                 return Err(VaultError::Locked);
             }
@@ -2063,6 +2093,21 @@ impl VaultService {
                 .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == item.id))
                 .cloned()
         };
+
+        if !is_new {
+            if let (Some(expected), Some(current)) = (
+                item.revision_date.as_deref(),
+                existing_raw
+                    .as_ref()
+                    .and_then(|r| r.revision_date.as_deref()),
+            ) {
+                if expected != current {
+                    return Err(VaultError::Custom(
+                        "CONFLICT: Item changed elsewhere. Sync and reopen before saving.".into(),
+                    ));
+                }
+            }
+        }
 
         let ring = self.key_ring.as_ref().ok_or(VaultError::Locked)?;
         if let Some(raw) = existing_raw.as_ref() {
@@ -2372,6 +2417,7 @@ impl VaultService {
 
     #[cfg(feature = "v2-preview")]
     pub async fn save_org_item_v2(&mut self, item: VaultItem) -> Result<VaultItem, VaultError> {
+        self.require_writable()?;
         let org_id = item
             .organization_id
             .as_deref()
@@ -2396,6 +2442,20 @@ impl VaultService {
                 .and_then(|r| r.encrypted_sync.ciphers.iter().find(|c| c.id == item.id))
                 .cloned()
         };
+        if !item.id.is_empty() {
+            if let (Some(expected), Some(current)) = (
+                item.revision_date.as_deref(),
+                existing_raw
+                    .as_ref()
+                    .and_then(|r| r.revision_date.as_deref()),
+            ) {
+                if expected != current {
+                    return Err(VaultError::Custom(
+                        "CONFLICT: Item changed elsewhere. Sync and reopen before saving.".into(),
+                    ));
+                }
+            }
+        }
         let payload = encrypt_cipher_request(&item, &ring, existing_raw.as_ref())?;
         let (server, token) = self.valid_access_token().await?;
         let saved_raw = if item.id.is_empty() {
@@ -2405,7 +2465,22 @@ impl VaultService {
         } else {
             self.api
                 .update_cipher(&server, &token, &item.id, &payload)
-                .await?
+                .await
+                .map_err(|e| match e {
+                    ApiError::Http { status, ref body }
+                        if status == 409
+                            || (status == 400
+                                && (body.to_lowercase().contains("revision")
+                                    || body.to_lowercase().contains("out of date")
+                                    || body.to_lowercase().contains("modified"))) =>
+                    {
+                        VaultError::Custom(
+                            "CONFLICT: Item changed elsewhere. Sync and reopen before saving."
+                                .into(),
+                        )
+                    }
+                    other => VaultError::Api(other),
+                })?
         };
         let saved_id = saved_raw.id.clone();
         self.sync().await?;
@@ -2423,12 +2498,33 @@ impl VaultService {
         organization_id: &str,
         collection_ids: Vec<String>,
     ) -> Result<VaultItem, VaultError> {
+        self.require_writable()?;
         let mut item = self
             .items
             .iter()
             .find(|i| i.id == item_id)
             .cloned()
             .ok_or(VaultError::Api(ApiError::NotFound))?;
+        let has_raw_attachments = self
+            .active_record
+            .as_ref()
+            .and_then(|r| r.encrypted_sync.v2.as_ref())
+            .and_then(|v2| v2.ciphers.iter().find(|c| c.id == item_id))
+            .and_then(|c| c.attachments.as_ref())
+            .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
+        let has_passkey = item
+            .login
+            .as_ref()
+            .is_some_and(|l| l.has_passkey || !l.fido2_credentials.is_empty());
+        if has_raw_attachments
+            || !item.attachments.is_empty()
+            || !item.password_history.is_empty()
+            || has_passkey
+        {
+            return Err(VaultError::Custom(
+                "UNSUPPORTED_ORG_TRANSFER: Items with passkeys, attachments, or password history must be moved to an organization using the Web Vault to avoid data loss.".into(),
+            ));
+        }
         let ring = {
             let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
             let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
@@ -2462,6 +2558,7 @@ impl VaultService {
         item_id: &str,
         collection_ids: Vec<String>,
     ) -> Result<(), VaultError> {
+        self.require_writable()?;
         if self.v2_session.is_none() {
             return Err(VaultError::Locked);
         }
@@ -2480,6 +2577,7 @@ impl VaultService {
         action: &str,
         flag: bool,
     ) -> Result<(), VaultError> {
+        self.require_writable()?;
         if self.v2_session.is_none() {
             return Err(VaultError::Locked);
         }
@@ -3371,6 +3469,8 @@ mod origin_match_tests {
             realtime_connected: false,
             last_sync_error: None,
             last_revision_date: None,
+            partial_decrypt_count: 0,
+            decrypt_warnings: Vec::new(),
         }
     }
 
@@ -3536,5 +3636,140 @@ mod origin_match_tests {
 
         // Unrelated app with keyword "bank" must NOT match
         assert!(svc.match_items_for_origin(None, Some("com.bank.evil")).is_empty());
+    }
+
+    #[test]
+    fn v1_stale_revision_date_rejected_before_overwrite() {
+        let (state, user_key) = build_encrypted_demo_state().unwrap();
+        let id = account_id_for(&state.account.email, &state.account.server);
+        let mut rec = StoredAccountRecord {
+            id,
+            account: state.account,
+            protected_user_key: state.protected_user_key,
+            tokens: state.tokens,
+            encrypted_sync: state.encrypted_sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+        rec.encrypted_sync.ciphers[0].revision_date = Some("2026-06-01T12:00:00Z".into());
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, "https://vault.bitwarden.com");
+        let mut svc = make_service_with_items(vec![]);
+        svc.active_record = Some(rec);
+        svc.apply_bundle(bundle);
+
+        let original_name = svc.items[0].name.clone();
+        let mut stale_edit = svc.items[0].clone();
+        stale_edit.name = "Stale Overwrite Attempt".into();
+        stale_edit.revision_date = Some("2026-05-01T00:00:00Z".into());
+
+        let err = svc.save_item_optimistic(stale_edit).unwrap_err();
+        assert!(
+            err.to_string().starts_with("CONFLICT:"),
+            "expected CONFLICT error, got: {err}"
+        );
+        assert_eq!(svc.items[0].name, original_name);
+    }
+
+    #[cfg(feature = "v2-preview")]
+    #[tokio::test]
+    async fn v2_org_transfer_blocks_passkey_attachment_and_password_history() {
+        use crate::types::{DecryptedAttachment, DecryptedFido2Credential, DecryptedPasswordHistory};
+
+        let (token, wire) = crate::v2::tests::fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(
+            crate::v2::tests::PASSWORD,
+            crate::v2::tests::EMAIL,
+            &kdf,
+        )
+        .unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        crate::v2::bind_login(&mut sync, &token, crate::v2::tests::EMAIL, &kdf).unwrap();
+        let session = crate::v2::Session::open(&sync, &master).unwrap();
+        let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+
+        let rec = StoredAccountRecord {
+            id: "v2-test-acc".into(),
+            account: AccountMetadata {
+                user_id: sync.profile.id.clone(),
+                email: crate::v2::tests::EMAIL.into(),
+                name: "V2".into(),
+                server: ServerConfig::default(),
+                is_demo: false,
+                last_sync: None,
+                kdf,
+                device_id: "dev-1".into(),
+                server_version: None,
+            },
+            protected_user_key: sync.profile.key.clone(),
+            tokens: None,
+            encrypted_sync: sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+        let mut svc = make_service_with_items(vec![]);
+        svc.active_record = Some(rec);
+        svc.publish_v2(session, view, false);
+
+        assert!(svc.is_v2_session());
+        assert_eq!(svc.encryption_version(), 2);
+        assert_eq!(svc.is_read_only(), !cfg!(feature = "v2-create"));
+
+        let base_item = svc.items[0].clone();
+
+        let mut with_passkey = base_item.clone();
+        with_passkey.id = "item-passkey".into();
+        with_passkey.login.as_mut().unwrap().has_passkey = true;
+        with_passkey.login.as_mut().unwrap().fido2_credentials = vec![DecryptedFido2Credential {
+            credential_id: "cred-1".into(),
+            ..Default::default()
+        }];
+
+        let mut with_attachment = base_item.clone();
+        with_attachment.id = "item-attachment".into();
+        with_attachment.attachments = vec![DecryptedAttachment {
+            id: "att-1".into(),
+            file_name: "secret.pdf".into(),
+            size_name: "12 KB".into(),
+            size_bytes: Some(12000),
+            has_key: true,
+        }];
+
+        let mut with_history = base_item;
+        with_history.id = "item-history".into();
+        with_history.password_history = vec![DecryptedPasswordHistory {
+            password: "old-password".into(),
+            last_used_date: "2026-01-01T00:00:00Z".into(),
+        }];
+
+        svc.items.push(with_passkey);
+        svc.items.push(with_attachment);
+        svc.items.push(with_history);
+
+        for item_id in ["item-passkey", "item-attachment", "item-history"] {
+            let err = svc
+                .share_item_to_org_v2(item_id, "org-1", vec!["col-1".into()])
+                .await
+                .unwrap_err();
+            if cfg!(feature = "v2-create") {
+                assert!(
+                    err.to_string().starts_with("UNSUPPORTED_ORG_TRANSFER:"),
+                    "expected UNSUPPORTED_ORG_TRANSFER for {item_id}, got: {err}"
+                );
+            } else {
+                assert!(
+                    err.to_string().contains("read-only"),
+                    "expected read-only error for {item_id} on v2-preview build, got: {err}"
+                );
+            }
+        }
     }
 }

@@ -70,6 +70,7 @@ fun VaultListScreen(
     showFavicons: Boolean,
     syncing: Boolean,
     onSync: () -> Unit,
+    onClearUnconfirmedWrites: () -> Unit = {},
     onLock: () -> Unit,
     onOpenBucket: (VaultBucket) -> Unit,
     onSelectItem: (VaultItem) -> Unit,
@@ -456,6 +457,116 @@ fun VaultListScreen(
                         }
                     }
                 } else {
+                    if (snapshot.unconfirmedWrites.isNotEmpty()) {
+                        item(key = "unconfirmed_writes_warning") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AsterAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = AsterAmber,
+                                            modifier = Modifier.size(18.dp).padding(top = 1.dp),
+                                        )
+                                        Text(
+                                            text = "${i18n.l("有未确认的写入操作，请先同步并检查项目，避免重复提交。", "Unconfirmed write operation detected. Sync and inspect your vault before retrying.")} (${snapshot.unconfirmedWrites.size})",
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = onSync,
+                                            enabled = !syncing,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(30.dp),
+                                        ) {
+                                            Text(
+                                                i18n.l("同步并检查", "Sync & Inspect"),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AsterAmber,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = onClearUnconfirmedWrites,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(30.dp),
+                                        ) {
+                                            Text(
+                                                i18n.l("标记已检查", "Mark Checked"),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (snapshot.partialDecryptCount > 0) {
+                        item(key = "partial_decrypt_warning") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AsterAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = AsterAmber,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "${i18n.l("部分项目未能解密，请勿将当前视图作为完整备份导出。", "Some items failed to decrypt. Do not treat this view as a complete backup.")} (${snapshot.partialDecryptCount})",
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = onSync,
+                                        enabled = !syncing,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp),
+                                    ) {
+                                        Text(
+                                            i18n.l("同步", "Sync"),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AsterAmber,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Directory Home Mode (Matches Reference Screenshot 1!)
                     if (!isSystemAutofillEnabled && !dismissAutofillGuide) {
                         item(key = "autofill_guide") {

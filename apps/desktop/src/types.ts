@@ -186,11 +186,24 @@ export interface VaultItemSummary extends Pick<VaultItem,
   login?: {username: string; uris: string[]; hasPassword: boolean; hasTotp: boolean; hasPasskey: boolean} | null;
 }
 
+export interface UnconfirmedWriteMarker {
+  id: string;
+  accountId: string;
+  opKind: string;
+  targetId?: string | null;
+  createdAt: number;
+}
+
 export interface VaultSnapshot {
   readOnly?: boolean;
   encryptionVersion?: 1 | 2;
   serverVersion?: string | null;
   v2Create?: boolean;
+  v2Read?: boolean;
+  v2Write?: boolean;
+  partialDecryptCount?: number;
+  decryptWarnings?: string[];
+  unconfirmedWrites?: UnconfirmedWriteMarker[];
   accountId: string | null;
 
   idChanges?: Record<string, string>;

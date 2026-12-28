@@ -212,7 +212,7 @@ impl VaultService {
 
     fn apply_remote(&mut self, sync: SyncResponse) -> Result<(), VaultError> {
         #[cfg(feature = "v2-preview")]
-        if self.is_read_only() {
+        if self.is_v2_session() {
             return self.apply_remote_v2(sync);
         }
         if sync.v2.is_some() {
@@ -256,6 +256,18 @@ impl VaultService {
     ) -> Result<(), VaultError> {
         match result {
             Err(e) => {
+                let uncertain = match &e {
+                    VaultError::Api(ApiError::Network(_)) => true,
+                    VaultError::Api(ApiError::Http { status, .. }) => {
+                        *status >= 500 || *status == 408
+                    }
+                    _ => false,
+                };
+                if outbox::is_create_op(&op.op_type) && uncertain {
+                    let msg = format!("{}{}", outbox::UNCONFIRMED_CREATE_PREFIX, e);
+                    mark_pending_op_error(op.seq, &msg);
+                    return Err(VaultError::Custom(msg));
+                }
                 mark_pending_op_error(op.seq, &e.to_string());
                 Err(e)
             }
@@ -280,6 +292,15 @@ impl VaultService {
             let mut count = 0;
             while let Some(op) = outbox::next(&account)? {
                 self.require_v1()?;
+                if outbox::is_unconfirmed_create(&op) {
+                    let err = op.last_error.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}Create operation unconfirmed; sync and reconcile before retrying.",
+                            outbox::UNCONFIRMED_CREATE_PREFIX
+                        )
+                    });
+                    return Err(VaultError::Custom(err));
+                }
                 let (server, token) = self.valid_access_token().await?;
                 outbox::claim(&op)?;
                 let res = upload(&self.api, &server, &token, &op).await;
@@ -290,7 +311,7 @@ impl VaultService {
                 let (server, token) = self.valid_access_token().await?;
                 let sync = self
                     .api
-                    .read_snapshot(&server, &token, self.is_read_only())
+                    .read_snapshot(&server, &token, self.is_v2_session())
                     .await?;
                 self.apply_remote(sync)?;
             }
@@ -304,7 +325,7 @@ impl VaultService {
     // Engine path: keep keys inside the service, take only the encrypted request
     // and credentials across the network await. Lock, search and save stay usable.
     pub async fn sync_shared(vault: &Mutex<Self>, pull: bool) -> Result<usize, VaultError> {
-        let (account, epoch, api, read_only) = {
+        let (account, epoch, api, is_v2) = {
             let mut svc = vault.lock().await;
             let Some(account) = svc.begin_sync()? else {
                 return Ok(0);
@@ -313,7 +334,7 @@ impl VaultService {
                 account,
                 svc.session_epoch,
                 svc.api.clone(),
-                svc.is_read_only(),
+                svc.is_v2_session(),
             )
         };
         let result = async {
@@ -330,9 +351,20 @@ impl VaultService {
                     if op.is_none() && !pull {
                         break;
                     }
-                    let (server, token) = svc.valid_access_token().await?;
                     if let Some(op) = &op {
                         svc.require_v1()?;
+                        if outbox::is_unconfirmed_create(op) {
+                            let err = op.last_error.clone().unwrap_or_else(|| {
+                                format!(
+                                    "{}Create operation unconfirmed; sync and reconcile before retrying.",
+                                    outbox::UNCONFIRMED_CREATE_PREFIX
+                                )
+                            });
+                            return Err(VaultError::Custom(err));
+                        }
+                    }
+                    let (server, token) = svc.valid_access_token().await?;
+                    if let Some(op) = &op {
                         outbox::claim(op)?;
                     }
                     (op, server, token)
@@ -353,7 +385,7 @@ impl VaultService {
                     svc.finish_upload(&op, reply)?;
                     count += 1;
                 } else {
-                    let sync = api.read_snapshot(&server, &token, read_only).await?;
+                    let sync = api.read_snapshot(&server, &token, is_v2).await?;
                     let mut svc = vault.lock().await;
                     if svc.session_epoch != epoch
                         || svc.active_account_id() != Some(account.as_str())
@@ -511,17 +543,147 @@ mod tests {
         let new = v.save_item_optimistic(other).unwrap();
         v.permanent_delete_item(&new.id).await.unwrap();
         assert_eq!(list_pending_ops(&id).len(), 1);
-        // Simulate an editor that was opened before the create response.
-        let resolved = v.save_item_optimistic(local).unwrap();
+        // Stale revision_date on an existing item must be rejected before enqueueing.
+        let mut stale_local = local.clone();
+        stale_local.revision_date = Some("2000-01-01T00:00:00Z".into());
+        assert!(
+            v.save_item_optimistic(stale_local)
+                .unwrap_err()
+                .to_string()
+                .starts_with("CONFLICT:")
+        );
+        assert_eq!(list_pending_ops(&id).len(), 1);
+        // Simulate an editor that was opened with the current revision before the create response.
+        let mut refreshed_local = local;
+        refreshed_local.revision_date = v
+            .items
+            .iter()
+            .find(|i| i.id == "server-id")
+            .and_then(|i| i.revision_date.clone());
+        let resolved = v.save_item_optimistic(refreshed_local).unwrap();
         assert_eq!(resolved.id, "server-id");
         assert_eq!(
             list_pending_ops(&id).last().unwrap().op_type,
             "update_cipher"
         );
         exercise_http(v, &id).await;
+        exercise_unconfirmed_create_dedup().await;
         #[cfg(feature = "v2-preview")]
         super::super::preview::exercise_login().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn exercise_unconfirmed_create_dedup() {
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Duration,
+        };
+        use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let post_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&post_hits);
+
+        // Server accepts one POST /api/ciphers and drops the TCP connection without responding.
+        let server_task = tokio::spawn(async move {
+            if let Ok(Ok((mut conn, _))) =
+                timeout(Duration::from_secs(5), listener.accept()).await
+            {
+                let mut buf = [0u8; 8192];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                if buf[..n].starts_with(b"POST /api/ciphers ") {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                }
+                drop(conn);
+            }
+            // Wait briefly to prove no second request arrives.
+            if let Ok(Ok((mut conn, _))) =
+                timeout(Duration::from_millis(300), listener.accept()).await
+            {
+                let mut buf = [0u8; 8192];
+                let _ = conn.read(&mut buf).await;
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                drop(conn);
+            }
+        });
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        rec.account.server = ServerConfig {
+            preset: ServerPreset::Custom,
+            base_url: Some(format!("http://{addr}")),
+        };
+        rec.tokens = Some(StoredTokens {
+            access_token: "local-fixture".into(),
+            refresh_token: None,
+            expires_at: Utc::now().timestamp() + 600,
+        });
+        let account_id = rec.id.clone();
+        // Clear any leftover ops from previous scenarios on demo account
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        let mut draft = vault.items[0].clone();
+        draft.id.clear();
+        draft.name = "Dedup Test Item".into();
+        draft.revision_date = None;
+        vault.save_item_optimistic(draft).unwrap();
+        let ops = list_pending_ops(&account_id);
+        assert_eq!(ops.len(), 1);
+        let create_seq = ops[0].seq;
+
+        // First flush: sends POST, server drops connection -> recorded as UNCONFIRMED_CREATE:
+        let err1 = vault.flush_pending_ops().await.unwrap_err();
+        assert!(
+            err1.to_string()
+                .starts_with(outbox::UNCONFIRMED_CREATE_PREFIX),
+            "expected UNCONFIRMED_CREATE prefix, got: {err1}"
+        );
+        let op_after_1 = outbox::next(&account_id).unwrap().unwrap();
+        assert_eq!(op_after_1.attempts, 1);
+        assert!(
+            op_after_1
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(outbox::UNCONFIRMED_CREATE_PREFIX))
+        );
+
+        // Second flush: MUST pause without sending a second POST!
+        let err2 = vault.flush_pending_ops().await.unwrap_err();
+        assert!(err2
+            .to_string()
+            .starts_with(outbox::UNCONFIRMED_CREATE_PREFIX));
+        assert!(
+            vault
+                .last_sync_error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(outbox::UNCONFIRMED_CREATE_PREFIX))
+        );
+        assert_eq!(outbox::next(&account_id).unwrap().unwrap().attempts, 1);
+
+        server_task.await.unwrap();
+        assert_eq!(
+            post_hits.load(Ordering::SeqCst),
+            1,
+            "must NOT blindly re-POST an unconfirmed create"
+        );
+
+        // Resolve helper: reset for retry, then discard cleanly
+        outbox::resolve_unconfirmed_op(&account_id, create_seq, false).unwrap();
+        let reset_op = outbox::next(&account_id).unwrap().unwrap();
+        assert_eq!(reset_op.attempts, 0);
+        assert!(reset_op.last_error.is_none());
+
+        outbox::resolve_unconfirmed_op(&account_id, create_seq, true).unwrap();
+        assert!(outbox::next(&account_id).unwrap().is_none());
     }
 
     async fn exercise_http(mut vault: VaultService, id: &str) {

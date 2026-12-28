@@ -34,8 +34,10 @@ jobs:
 
       - name: Test & Build Rust Core / Engine / CLI
         run: |
-          cargo test -p asterwarden-core
-          cargo build --release -p asterwarden-engine -p asterwarden-cli
+          cargo test --workspace --locked
+          cargo test --workspace --locked --no-default-features
+          cargo test --workspace --locked --no-default-features --features v2-preview
+          cargo build --release --locked -p asterwarden-engine -p asterwarden-cli
 
   extension-and-desktop:
     name: Chrome Extension, Desktop UI & Website

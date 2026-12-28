@@ -62,6 +62,8 @@ pub enum ApiError {
     Unauthorized,
     #[error("资源不存在 (404)")]
     NotFound,
+    #[error("服务器返回错误: HTTP {status}: {body}")]
+    Http { status: u16, body: String },
     #[error("服务器返回错误: {0}")]
     Server(String),
     #[error("JSON 解析失败: {0}")]
@@ -1478,7 +1480,10 @@ impl BitwardenClient {
         }
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(ApiError::Server(format!("HTTP {status}: {text}")));
+            return Err(ApiError::Http {
+                status: status.as_u16(),
+                body: text,
+            });
         }
         Ok(serde_json::from_str(&text)?)
     }
@@ -1493,7 +1498,10 @@ impl BitwardenClient {
         }
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(ApiError::Server(format!("HTTP {status}: {text}")));
+            return Err(ApiError::Http {
+                status: status.as_u16(),
+                body: text,
+            });
         }
         Ok(())
     }

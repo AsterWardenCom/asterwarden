@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { cborDecode, cborEncode, CborTag } from '../src/core/cbor';
+import { CipherType, type SyncResponse } from '../src/core/types';
 import {
+  V2Session,
   xaes256GcmDecrypt,
   xaes256GcmEncrypt,
   bytesToKeyIdHex,
@@ -58,5 +60,98 @@ describe('CBOR & XAES-256-GCM (Bitwarden V2 Crypto)', () => {
     expect(m.get('text')).toBe('Aster Warden 密码库');
     expect(bytesToKeyIdHex(m.get(4))).toBe('0102030405060708090a0b0c0d0e0f10');
     expect(uuidToBytes('01020304-0506-0708-090a-0b0c0d0e0f10')).toEqual(m.get(4));
+  });
+
+  it('tracks skippedItemsCount and non-secret decryptWarnings for corrupted or incomplete V2 sync entries', async () => {
+    const session = new V2Session({
+      alg: -70010,
+      keyId: hexToBytes('0102030405060708090a0b0c0d0e0f10'),
+      keyBytes: new Uint8Array(32).fill(0x42),
+      keyOps: [3, 4, 5, 6],
+    });
+
+    const sealed = await session.sealCipherContent({
+      name: 'Valid Entry',
+      notes: null,
+      typeData: {
+        type: 'login',
+        username: 'alice@example.com',
+        password: 'SuperSecretPassword!123',
+        totp: '',
+        uris: [{ uri: 'https://example.com', match: null }],
+      },
+      fields: [],
+      extra: {},
+    });
+
+    const sync: SyncResponse = {
+      profile: {
+        id: 'user-1',
+        email: 'alice@example.com',
+        key: '7.placeholder',
+      },
+      folders: [],
+      collections: [
+        {
+          id: 'col-missing-org-key',
+          organizationId: 'org-missing',
+          name: '2.iv|ct|mac',
+        },
+      ],
+      ciphers: [
+        {
+          id: 'cipher-valid',
+          type: CipherType.Login,
+          name: '',
+          favorite: false,
+          key: sealed.key,
+          data: sealed.data,
+        },
+        {
+          id: 'cipher-missing-payload',
+          type: CipherType.Login,
+          name: 'SecretMissingPayloadName',
+          favorite: false,
+          key: null,
+          data: null,
+        },
+        {
+          id: 'cipher-corrupted',
+          type: CipherType.Login,
+          name: 'SecretCorruptedName',
+          favorite: false,
+          key: '7.AAAA',
+          data: '{"format_version":1,"wrapped_cek":"7.AAAA","envelope":"AAAA"}',
+        },
+        {
+          id: 'cipher-org-no-key',
+          organizationId: 'org-missing',
+          type: CipherType.Login,
+          name: 'SecretOrgCipherName',
+          favorite: false,
+        },
+      ],
+    };
+
+    const result = await session.decryptVault(sync);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].id).toBe('cipher-valid');
+    expect(result.items[0].name).toBe('Valid Entry');
+    expect(result.skippedItemsCount).toBe(4);
+    expect(result.decryptWarnings).toHaveLength(4);
+    expect(result.decryptWarnings).toEqual(
+      expect.arrayContaining([
+        'v2_collection_org_key_missing',
+        'v2_cipher_missing_payload',
+        'v2_cipher_decrypt_failed',
+        'v2_org_cipher_org_key_missing',
+      ]),
+    );
+    const joinedWarnings = result.decryptWarnings.join(' ');
+    expect(joinedWarnings).not.toContain('SecretMissingPayloadName');
+    expect(joinedWarnings).not.toContain('SecretCorruptedName');
+    expect(joinedWarnings).not.toContain('SecretOrgCipherName');
+    expect(joinedWarnings).not.toContain('SuperSecretPassword!123');
+    expect(joinedWarnings).not.toContain('cipher-corrupted');
   });
 });

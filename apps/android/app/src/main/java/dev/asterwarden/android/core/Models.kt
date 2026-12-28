@@ -236,6 +236,15 @@ data class SyncStatus(
 )
 
 @Serializable
+data class UnconfirmedWriteMarker(
+    val id: String = "",
+    val accountId: String = "",
+    val opKind: String = "",
+    val targetId: String? = null,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
 data class VaultSnapshot(
     val status: String = "logged_out", // logged_out | locked | unlocked
     val accountId: String? = null,
@@ -243,6 +252,11 @@ data class VaultSnapshot(
     val encryptionVersion: Int = 1,
     val serverVersion: String? = null,
     val v2Create: Boolean = false,
+    val v2Read: Boolean = false,
+    val v2Write: Boolean = false,
+    val partialDecryptCount: Int = 0,
+    val decryptWarnings: List<String> = emptyList(),
+    val unconfirmedWrites: List<UnconfirmedWriteMarker> = emptyList(),
     val account: AccountMetadata? = null,
     val accounts: List<AccountSummary> = emptyList(),
     val items: List<VaultItem> = emptyList(),

@@ -215,7 +215,8 @@ async fn execute_command(
                     "email": svc.account().map(|a| a.email.clone()),
                     "name": svc.account().map(|a| a.name.clone()),
                     "server": svc.account().map(|a| a.server.clone()),
-                    "isV2": svc.is_read_only(),
+                    "isV2": svc.is_v2_session(),
+                    "readOnly": svc.is_read_only(),
                     "v2Read": cfg!(feature = "v2-preview"),
                     "v2Write": cfg!(feature = "v2-create"),
                     "accounts": svc.list_accounts(),
@@ -414,7 +415,7 @@ async fn execute_command(
             }
         }
         IpcCommand::SaveItem { item } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -493,7 +494,7 @@ async fn execute_command(
             }
         }
         IpcCommand::DeleteItem { id } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -562,7 +563,7 @@ async fn execute_command(
             }
         }
         IpcCommand::RestoreItem { id } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -634,7 +635,7 @@ async fn execute_command(
             let (is_v2, is_trashed) = {
                 let svc = vault.lock().await;
                 (
-                    svc.is_read_only(),
+                    svc.is_v2_session(),
                     svc.trashed_items
                         .iter()
                         .any(|i| i.id == id && i.deleted_date.is_some()),
@@ -713,7 +714,7 @@ async fn execute_command(
             }
         }
         IpcCommand::EmptyTrash => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -790,7 +791,7 @@ async fn execute_command(
             }
         }
         IpcCommand::CreateFolder { name } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -850,7 +851,7 @@ async fn execute_command(
             }
         }
         IpcCommand::RenameFolder { id, name } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {
@@ -913,7 +914,7 @@ async fn execute_command(
             }
         }
         IpcCommand::DeleteFolder { id } => {
-            let is_v2 = vault.lock().await.is_read_only();
+            let is_v2 = vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
                 {

@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Archive,
   ArrowDownUp,
   Building2,
@@ -481,6 +482,8 @@ export const App: React.FC = () => {
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const writing = useRef(false);
   const uncertain = useRef<string | null>(null);
+  const [localUnconfirmed, setLocalUnconfirmed] = useState<string | null>(null);
+  const [clearingUnconfirmed, setClearingUnconfirmed] = useState(false);
   const active = useRef(snapshot);
   active.current = snapshot;
   const [manualSync, setManualSync] = useState(false);
@@ -490,12 +493,40 @@ export const App: React.FC = () => {
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('sync');
       setSnapshot(snap);
-      if (snap.status === 'unlocked' && snap.accountId === uncertain.current) uncertain.current = null;
+      if (snap.status === 'unlocked' && snap.accountId === uncertain.current && (snap.unconfirmedWrites?.length ?? 0) === 0) {
+        uncertain.current = null;
+        setLocalUnconfirmed(null);
+      }
       showToast(L('同步完成','Sync complete'));
     } catch (e) {
       showToast(localizeError(e));
     } finally { setManualSync(false); }
   }, [manualSync, snapshot.syncStatus.state, showToast, L, localizeError]);
+
+  const handleClearUnconfirmedWrites = useCallback(async () => {
+    if (clearingUnconfirmed) return;
+    setClearingUnconfirmed(true);
+    try {
+      const res = await window.asterwarden.invoke<VaultSnapshot | { snapshot?: VaultSnapshot }>(
+        'clear_unconfirmed_writes',
+      );
+      uncertain.current = null;
+      setLocalUnconfirmed(null);
+      if (res && typeof res === 'object' && 'status' in res && 'items' in res) {
+        setSnapshot(res as VaultSnapshot);
+      } else if (res && typeof res === 'object' && 'snapshot' in res && res.snapshot) {
+        setSnapshot(res.snapshot);
+      } else {
+        const fresh = await window.asterwarden.invoke<VaultSnapshot>('get_snapshot');
+        setSnapshot(fresh);
+      }
+      showToast(L('已清除待确认写入提醒', 'Marked unconfirmed writes as checked'));
+    } catch (e) {
+      showToast(localizeError(e));
+    } finally {
+      setClearingUnconfirmed(false);
+    }
+  }, [clearingUnconfirmed, L, localizeError, showToast]);
 
   useEffect(() => {
     if (snapshot.status !== 'unlocked') {
@@ -506,6 +537,7 @@ export const App: React.FC = () => {
       setShowCreateMenu(false); setShowInAppQuick(false); setShowTemplateManager(false);
       setRecentIds([]); setCopiedAction(''); setShowAccountMenu(false); setConfirmAppAction(null);
       setSearch(''); setInAppQuickQuery(''); setBatchSelected(new Set());
+      uncertain.current = null; setLocalUnconfirmed(null);
     }
   }, [snapshot.status]);
 
@@ -585,7 +617,7 @@ export const App: React.FC = () => {
           }
           return next;
         });
-      } else if (k === 'n' && (!snapshot.readOnly || snapshot.v2Create)) {
+      } else if (k === 'n' && !snapshot.readOnly) {
         e.preventDefault();
         leaveEditor(() => { setEditorMode({ open: true, item: null }); setEditorKey(k => k + 1); });
       } else if (k === 'l') {
@@ -887,44 +919,92 @@ export const App: React.FC = () => {
 
   // V2 operations always wait for a verified readback. A lost reply must
   // never turn into a second POST on a double-click or an automatic retry.
-  const projectChange = async (change: Record<string, unknown>) => {
-    const {accountId} = snapshot;
-    if (!snapshot.v2Create || !accountId || writing.current) return null;
-    if (uncertain.current === accountId) {
-      showToast(L('请先手动同步并检查项目，避免重复提交。','Sync and check the vault before submitting again.'));
-      return null;
+  const projectChangeDetailed = async (
+    change: Record<string, unknown>,
+  ): Promise<{ id?: string; conflict?: string; unconfirmed?: string; error?: string }> => {
+    const { accountId } = snapshot;
+    if (!snapshot.v2Create || !accountId || writing.current) return {};
+    if (uncertain.current === accountId || (snapshot.unconfirmedWrites?.length ?? 0) > 0) {
+      const msg = L(
+        '请先手动同步并检查项目，避免重复提交。',
+        'Sync and check the vault before submitting again.',
+      );
+      showToast(msg);
+      return { unconfirmed: msg };
     }
     writing.current = true;
     try {
       const res = await window.asterwarden.invoke<{ id: string; snapshot: VaultSnapshot }>(
-        'v2_project_change', {accountId, change},
+        'v2_project_change',
+        { accountId, change },
       );
-      if (active.current.accountId !== accountId || active.current.status !== 'unlocked' ||
-          res.snapshot.accountId !== accountId || res.snapshot.status !== 'unlocked') return null;
+      if (
+        active.current.accountId !== accountId ||
+        active.current.status !== 'unlocked' ||
+        res.snapshot.accountId !== accountId ||
+        res.snapshot.status !== 'unlocked'
+      ) {
+        return {};
+      }
       setSnapshot(res.snapshot);
-      return res.id;
+      return { id: res.id };
     } catch (e) {
       const message = String(e);
       if (message.includes('V2_WRITE_UNCONFIRMED')) {
         uncertain.current = accountId;
-        showToast(L('写入结果未确认，请先同步并检查项目，避免重复提交。','Write unconfirmed. Sync and check the vault before retrying.'));
-      } else if (message.includes('V2_CONFLICT')) {
-        showToast(L('项目或文件夹已变更。请同步后重新打开，当前修改未提交。','Item or folder changed. Sync and reopen it. Your changes were not submitted.'));
+        setLocalUnconfirmed(accountId);
+        window.asterwarden.invoke<VaultSnapshot>('get_snapshot').then(setSnapshot).catch(() => {});
+        const msg = L(
+          '写入结果未确认，请先同步并检查项目，避免重复提交。',
+          'Write unconfirmed. Sync and check the vault before retrying.',
+        );
+        showToast(msg);
+        return { unconfirmed: msg };
+      } else if (/CONFLICT|changed elsewhere|其他设备变更/i.test(message)) {
+        const msg = L(
+          '项目或文件夹已变更。请同步后重新打开，当前修改未提交。',
+          'Item or folder changed. Sync and reopen it. Your changes were not submitted.',
+        );
+        showToast(msg);
+        return { conflict: msg };
       } else if (message.includes('V2_WEB_EDIT')) {
-        showToast(L('此项目含有受保护或暂不支持的内容，请在网页保险库编辑。','Use the web vault to edit this item with protected or unsupported content.'));
-      } else showToast(localizeError(e));
-      return null;
-    } finally { writing.current = false; }
+        const msg = L(
+          '此项目含有受保护或暂不支持的内容，请在网页保险库编辑。',
+          'Use the web vault to edit this item with protected or unsupported content.',
+        );
+        showToast(msg);
+        return { error: msg };
+      } else {
+        const msg = localizeError(e);
+        showToast(msg);
+        return { error: msg };
+      }
+    } finally {
+      writing.current = false;
+    }
   };
 
-  const handleSaveItem = async (item: VaultItem) => {
+  const projectChange = async (change: Record<string, unknown>) => {
+    const res = await projectChangeDetailed(change);
+    return res.id ?? null;
+  };
+
+  const handleSaveItem = async (
+    item: VaultItem,
+  ): Promise<{ conflict?: string; unconfirmed?: string; error?: string } | void> => {
     if (snapshot.v2Create) {
-      const id = await projectChange({action:'save',item});
-      if (!id) return;
-      setSelectedItemId(id);
-      setEditorMode({open:false,item:null});
-      rememberItem(id);
-      showToast(L('项目已保存','Item saved'));
+      const res = await projectChangeDetailed({ action: 'save', item });
+      if (!res.id) {
+        return {
+          conflict: res.conflict,
+          unconfirmed: res.unconfirmed,
+          error: res.error,
+        };
+      }
+      setSelectedItemId(res.id);
+      setEditorMode({ open: false, item: null });
+      rememberItem(res.id);
+      showToast(L('项目已保存', 'Item saved'));
       return;
     }
     try {
@@ -936,9 +1016,66 @@ export const App: React.FC = () => {
       setSelectedItemId(res.item.id);
       setEditorMode({ open: false, item: null });
       rememberItem(res.item.id);
-      showToast(res.snapshot.syncStatus.pendingCount ? L('已保存到本机，等待同步','Saved locally. Sync pending.') : L('项目已保存','Item saved'));
+      showToast(
+        res.snapshot.syncStatus.pendingCount
+          ? L('已保存到本机，等待同步', 'Saved locally. Sync pending.')
+          : L('项目已保存', 'Item saved'),
+      );
     } catch (e) {
-      showToast(`${L('保存失败', 'Save failed')}: ${e}`);
+      const raw = String(e);
+      const msg = localizeError(e);
+      if (raw.includes('V2_WRITE_UNCONFIRMED')) {
+        if (snapshot.accountId) {
+          uncertain.current = snapshot.accountId;
+          setLocalUnconfirmed(snapshot.accountId);
+        }
+        window.asterwarden.invoke<VaultSnapshot>('get_snapshot').then(setSnapshot).catch(() => {});
+        const unconfirmedMsg = L(
+          '写入结果未确认，请先同步并检查项目，避免重复提交。',
+          'Write unconfirmed. Sync and check the vault before retrying.',
+        );
+        showToast(unconfirmedMsg);
+        return { unconfirmed: unconfirmedMsg };
+      }
+      if (/CONFLICT|changed elsewhere|其他设备变更/i.test(raw)) {
+        showToast(msg);
+        return { conflict: msg };
+      }
+      showToast(`${L('保存失败', 'Save failed')}: ${msg}`);
+      return { error: msg };
+    }
+  };
+
+  const handleReloadLatestForEditor = async () => {
+    try {
+      const snap = await window.asterwarden.invoke<VaultSnapshot>('sync');
+      setSnapshot(snap);
+      if (snap.status !== 'unlocked') {
+        setEditorMode({ open: false, item: null });
+        return;
+      }
+      const editingId = editorMode.item?.id;
+      if (!editingId) {
+        showToast(L('同步完成', 'Sync complete'));
+        return;
+      }
+      const resolvedId = snap.idChanges?.[editingId] ?? editingId;
+      const summary = snap.items.find((i) => i.id === resolvedId);
+      if (!summary) {
+        setEditorMode({ open: false, item: null });
+        showToast(L('该项目已在其他设备删除', 'This item was deleted on another device'));
+        return;
+      }
+      const latestItem = await window.asterwarden.invoke<VaultItem>('item_detail', {
+        accountId: snap.accountId,
+        id: resolvedId,
+      });
+      setSelectedItemId(latestItem.id);
+      setEditorMode((prev) => ({ ...prev, open: true, item: latestItem }));
+      setEditorKey((k) => k + 1);
+      showToast(L('已同步并加载最新版本', 'Loaded latest version from server'));
+    } catch (e) {
+      showToast(localizeError(e));
     }
   };
 
@@ -1218,8 +1355,17 @@ export const App: React.FC = () => {
   };
 
   const iconBaseUrl = resolveIconBaseUrl(snapshot.account);
-  const isV2 = snapshot.readOnly === true;
-  const readOnly = isV2 && !snapshot.v2Create;
+  const isV2 = snapshot.encryptionVersion === 2;
+  const readOnly = Boolean(snapshot.readOnly);
+  const persistentUnconfirmedWrites = snapshot.unconfirmedWrites ?? [];
+  const hasUnconfirmedWrites =
+    persistentUnconfirmedWrites.length > 0 ||
+    (localUnconfirmed !== null && localUnconfirmed === snapshot.accountId);
+  const unconfirmedCount = Math.max(
+    persistentUnconfirmedWrites.length,
+    localUnconfirmed !== null && localUnconfirmed === snapshot.accountId ? 1 : 0,
+  );
+  const partialDecryptCount = snapshot.partialDecryptCount ?? 0;
   const webVault = isV2 && snapshot.account
     ? webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '') : null;
   const { state: syncState, pendingCount, realtimeConnected, lastError, lastSync } = snapshot.syncStatus;
@@ -1342,6 +1488,56 @@ export const App: React.FC = () => {
           {webVault && <button className="underline cursor-pointer font-medium" onClick={() => void window.asterwarden.openExternal(webVault)}>
             {L('打开网页保险库', 'Open web vault')}
           </button>}
+        </div>
+      )}
+      {hasUnconfirmedWrites && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs bg-amber-500/12 text-amber-800 dark:text-amber-200 border-b border-amber-500/25 shrink-0"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              {L(
+                '有未确认的写入操作，请先同步并检查项目，避免重复提交。',
+                'Unconfirmed write operation detected. Sync and inspect your vault before retrying.',
+              )}
+              {unconfirmedCount > 0 ? ` (${unconfirmedCount})` : ''}
+            </span>
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={manualSync || syncState === 'syncing'}
+              onClick={() => void handleSync()}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
+            >
+              {L('同步并检查', 'Sync & Inspect')}
+            </button>
+            <button
+              type="button"
+              disabled={clearingUnconfirmed}
+              onClick={() => void handleClearUnconfirmedWrites()}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-900 dark:text-amber-100 font-semibold transition cursor-pointer disabled:opacity-50"
+            >
+              {L('标记已检查', 'Mark Checked')}
+            </button>
+          </div>
+        </div>
+      )}
+      {partialDecryptCount > 0 && (
+        <div
+          role="alert"
+          className="flex items-center justify-center gap-2 px-4 py-2 text-xs bg-amber-500/12 text-amber-800 dark:text-amber-200 border-b border-amber-500/25 shrink-0"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>
+            {L(
+              '部分项目未能解密，请勿将当前视图作为完整备份导出。',
+              'Some items failed to decrypt. Do not treat this view as a complete backup.',
+            )}
+            {` (${partialDecryptCount})`}
+          </span>
         </div>
       )}
 
@@ -2324,7 +2520,7 @@ export const App: React.FC = () => {
               <ItemEditor
                 guard={editorGuard}
                 usernameOptions={frequentUsernames(snapshot.items)}
-                key={`${editorKey}:${editorMode.item?.id ?? 'new'}:${editorMode.defaultType ?? ''}:${editorMode.defaultTemplateId ?? ''}:${defaultOrgId ?? ''}:${defaultColIds.join(',')}`}
+                key={`${editorKey}:${editorMode.item?.id ?? 'new'}:${editorMode.item?.revisionDate ?? ''}:${editorMode.defaultType ?? ''}:${editorMode.defaultTemplateId ?? ''}:${defaultOrgId ?? ''}:${defaultColIds.join(',')}`}
                 initialItem={editorMode.item}
                 defaultType={editorMode.defaultType ?? (nav.kind === 'category' ? nav.type : 'Login')}
                 defaultTemplateId={
@@ -2341,6 +2537,7 @@ export const App: React.FC = () => {
                 organizations={snapshot.organizations}
                 collections={snapshot.collections}
                 onSave={handleSaveItem}
+                onReloadLatest={handleReloadLatestForEditor}
                 onCancel={() => leaveEditor(() => setEditorMode({ open: false, item: null }))}
                 onToast={showToast}
               />

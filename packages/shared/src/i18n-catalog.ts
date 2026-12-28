@@ -8514,5 +8514,133 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "No se encontró el binario integrado de aw CLI.",
     "fr": "Le binaire intégré aw CLI est introuvable.",
     "de": "Die integrierte aw-CLI-Binärdatei wurde nicht gefunden."
+  },
+  "Unconfirmed write operation detected. Sync and inspect your vault before retrying.": {
+    "zh-TW": "偵測到未確認的寫入操作，請先同步並檢查項目，避免重複提交。",
+    "ja": "未確認の書き込み操作があります。再試行する前に保管庫を同期して確認してください。",
+    "ko": "확인되지 않은 쓰기 작업이 있습니다. 다시 시도하기 전에 보관함을 동기화하고 확인하세요.",
+    "es": "Se detectó una operación de escritura sin confirmar. Sincroniza y revisa tu bóveda antes de reintentar.",
+    "fr": "Opération d'écriture non confirmée détectée. Synchronisez et vérifiez votre coffre avant de réessayer.",
+    "de": "Unbestätigter Schreibvorgang erkannt. Synchronisieren und prüfen Sie Ihren Tresor, bevor Sie es erneut versuchen."
+  },
+  "Sync & Inspect": {
+    "zh-TW": "同步並檢查",
+    "ja": "同期して確認",
+    "ko": "동기화 및 확인",
+    "es": "Sincronizar y revisar",
+    "fr": "Synchroniser et vérifier",
+    "de": "Synchronisieren & prüfen"
+  },
+  "Mark Checked": {
+    "zh-TW": "標記已檢查",
+    "ja": "確認済みにする",
+    "ko": "확인됨으로 표시",
+    "es": "Marcar como revisado",
+    "fr": "Marquer comme vérifié",
+    "de": "Als geprüft markieren"
+  },
+  "Marked unconfirmed writes as checked": {
+    "zh-TW": "已清除待確認寫入提醒",
+    "ja": "未確認の書き込み通知を確認済みにしました",
+    "ko": "확인되지 않은 쓰기 알림을 확인 완료로 표시했습니다",
+    "es": "Escrituras sin confirmar marcadas como revisadas",
+    "fr": "Écritures non confirmées marquées comme vérifiées",
+    "de": "Unbestätigte Schreibvorgänge als geprüft markiert"
+  },
+  "Some items failed to decrypt. Do not treat this view as a complete backup.": {
+    "zh-TW": "部分項目未能解密，請勿將目前檢視作為完整備份匯出。",
+    "ja": "一部の項目を復号できませんでした。現在の表示を完全なバックアップとして扱わないでください。",
+    "ko": "일부 항목을 복호화하지 못했습니다. 현재 보기를 전체 백업으로 간주하지 마세요.",
+    "es": "Algunos elementos no se pudieron descifrar. No consideres esta vista como una copia de seguridad completa.",
+    "fr": "Certains éléments n'ont pas pu être déchiffrés. Ne considérez pas cette vue comme une sauvegarde complète.",
+    "de": "Einige Einträge konnten nicht entschlüsselt werden. Betrachten Sie diese Ansicht nicht als vollständiges Backup."
+  },
+  "Version Conflict Detected": {
+    "zh-TW": "偵測到版本衝突",
+    "ja": "バージョンの競合が検出されました",
+    "ko": "버전 충돌 감지됨",
+    "es": "Conflicto de versión detectado",
+    "fr": "Conflit de version détecté",
+    "de": "Versionskonflikt erkannt"
+  },
+  "Write Unconfirmed": {
+    "zh-TW": "寫入結果未確認",
+    "ja": "書き込み未確認",
+    "ko": "쓰기 결과 미확인",
+    "es": "Escritura sin confirmar",
+    "fr": "Écriture non confirmée",
+    "de": "Schreibvorgang unbestätigt"
+  },
+  "Save Failed": {
+    "zh-TW": "儲存失敗",
+    "ja": "保存に失敗しました",
+    "ko": "저장 실패",
+    "es": "Error al guardar",
+    "fr": "Échec de l'enregistrement",
+    "de": "Speichern fehlgeschlagen"
+  },
+  "Keep Editing Draft": {
+    "zh-TW": "繼續編輯草稿",
+    "ja": "下書きの編集を続ける",
+    "ko": "초안 계속 편집",
+    "es": "Seguir editando el borrador",
+    "fr": "Continuer à modifier le brouillon",
+    "de": "Entwurf weiter bearbeiten"
+  },
+  "Sync & Reload Latest": {
+    "zh-TW": "同步並載入最新版本",
+    "ja": "同期して最新版を読み込む",
+    "ko": "동기화 후 최신 버전 불러오기",
+    "es": "Sincronizar y cargar la última versión",
+    "fr": "Synchroniser et charger la dernière version",
+    "de": "Synchronisieren & neueste Version laden"
+  },
+  "Reloading…": {
+    "zh-TW": "正在載入…",
+    "ja": "再読み込み中…",
+    "ko": "불러오는 중…",
+    "es": "Recargando…",
+    "fr": "Rechargement…",
+    "de": "Wird neu geladen…"
+  },
+  "Loaded latest version from server": {
+    "zh-TW": "已同步並載入最新版本",
+    "ja": "サーバーから最新バージョンを読み込みました",
+    "ko": "서버에서 최신 버전을 불러왔습니다",
+    "es": "Última versión cargada desde el servidor",
+    "fr": "Dernière version chargée depuis le serveur",
+    "de": "Neueste Version vom Server geladen"
+  },
+  "This item was deleted on another device": {
+    "zh-TW": "該項目已在其他裝置刪除",
+    "ja": "この項目は別のデバイスで削除されました",
+    "ko": "이 항목은 다른 기기에서 삭제되었습니다",
+    "es": "Este elemento se eliminó en otro dispositivo",
+    "fr": "Cet élément a été supprimé sur un autre appareil",
+    "de": "Dieser Eintrag wurde auf einem anderen Gerät gelöscht"
+  },
+  "Import finished": {
+    "zh-TW": "匯入完成",
+    "ja": "インポート完了",
+    "ko": "가져오기 완료",
+    "es": "Importación finalizada",
+    "fr": "Importation terminée",
+    "de": "Import abgeschlossen"
+  },
+  "Failed": {
+    "zh-TW": "失敗",
+    "ja": "失敗",
+    "ko": "실패",
+    "es": "Fallidos",
+    "fr": "Échecs",
+    "de": "Fehlgeschlagen"
+  },
+  "Unconfirmed": {
+    "zh-TW": "待確認",
+    "ja": "未確認",
+    "ko": "미확인",
+    "es": "Sin confirmar",
+    "fr": "Non confirmés",
+    "de": "Unbestätigt"
   }
 };

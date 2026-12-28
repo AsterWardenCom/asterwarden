@@ -411,6 +411,7 @@ export function App() {
               })
             }
             templates={allTemplates}
+            partialDecryptCount={state.partialDecryptCount || 0}
             onAutofill={handleAutofill}
             onCopy={handleCopy}
           />

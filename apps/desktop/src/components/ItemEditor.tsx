@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { AsterSelect } from './AsterSelect';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   KeyRound,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Star,
@@ -44,6 +46,14 @@ import {
   type InlineGenConfig,
 } from './TemplatePanels';
 
+export type SaveItemOutcome =
+  | void
+  | {
+      conflict?: string;
+      unconfirmed?: string;
+      error?: string;
+    };
+
 interface ItemEditorProps {
   initialItem: VaultItem | null; // null = create new
   defaultType: CipherType;
@@ -54,7 +64,8 @@ interface ItemEditorProps {
   folders: VaultFolder[];
   organizations?: VaultOrganization[];
   collections?: VaultCollection[];
-  onSave: (item: VaultItem) => Promise<void>;
+  onSave: (item: VaultItem) => Promise<SaveItemOutcome>;
+  onReloadLatest?: () => Promise<void>;
   usernameOptions: string[];
   guard: React.RefObject<{dirty: boolean; saving: boolean}>;
   onCancel: () => void;
@@ -94,6 +105,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   organizations = [],
   collections = [],
   onSave,
+  onReloadLatest,
   guard,
   onCancel,
   onToast,
@@ -310,6 +322,27 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   };
 
   const [saving, setSaving] = useState(false);
+  const [saveBanner, setSaveBanner] = useState<{
+    kind: 'conflict' | 'unconfirmed' | 'error';
+    message: string;
+  } | null>(null);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
+
+  useEffect(() => {
+    setSaveBanner(null);
+  }, [initialItem?.id, initialItem?.revisionDate]);
+
+  const handleReloadLatest = async () => {
+    if (!onReloadLatest || reloadingLatest) return;
+    setReloadingLatest(true);
+    try {
+      await onReloadLatest();
+      setSaveBanner(null);
+    } finally {
+      setReloadingLatest(false);
+    }
+  };
+
   // Track model changes (including generated passwords), not just input events.
   const draft = [
     selectedTemplateId, name, folderId, organizationId, collectionIds, favorite, notes, username, password, totp, uriItems,
@@ -393,7 +426,31 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
 
     guard.current.saving = true;
     setSaving(true);
-    try { await onSave(item); } finally { setSaving(false); }
+    setSaveBanner(null);
+    try {
+      const outcome = await onSave(item);
+      if (outcome) {
+        if (outcome.conflict) {
+          setSaveBanner({ kind: 'conflict', message: outcome.conflict });
+        } else if (outcome.unconfirmed) {
+          setSaveBanner({ kind: 'unconfirmed', message: outcome.unconfirmed });
+        } else if (outcome.error) {
+          setSaveBanner({ kind: 'error', message: outcome.error });
+        }
+      }
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('V2_WRITE_UNCONFIRMED')) {
+        setSaveBanner({ kind: 'unconfirmed', message: raw });
+      } else if (/CONFLICT|changed elsewhere|其他设备变更/i.test(raw)) {
+        setSaveBanner({ kind: 'conflict', message: raw });
+      } else {
+        setSaveBanner({ kind: 'error', message: raw });
+      }
+    } finally {
+      guard.current.saving = false;
+      setSaving(false);
+    }
   };
 
   const inputCls =
@@ -441,6 +498,60 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Sticky Conflict / Unconfirmed / Error Banner */}
+      {saveBanner && (
+        <div
+          role="alert"
+          className={`px-8 py-3 border-b shrink-0 flex flex-wrap items-start justify-between gap-3 text-xs ${
+            saveBanner.kind === 'error'
+              ? 'bg-rose-500/10 border-rose-500/25 text-rose-800 dark:text-rose-200'
+              : 'bg-amber-500/12 border-amber-500/30 text-amber-900 dark:text-amber-100'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                saveBanner.kind === 'error'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-semibold">
+                {saveBanner.kind === 'conflict'
+                  ? L('检测到版本冲突', 'Version Conflict Detected')
+                  : saveBanner.kind === 'unconfirmed'
+                    ? L('写入结果未确认', 'Write Unconfirmed')
+                    : L('保存失败', 'Save Failed')}
+              </div>
+              <div className="opacity-90 break-words">{saveBanner.message}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSaveBanner(null)}
+              className="px-3 py-1.5 rounded-lg bg-white/70 dark:bg-slate-900/50 border border-current/20 font-medium hover:bg-white dark:hover:bg-slate-900/80 transition cursor-pointer"
+            >
+              {L('继续编辑草稿', 'Keep Editing Draft')}
+            </button>
+            {onReloadLatest && (
+              <button
+                type="button"
+                disabled={reloadingLatest}
+                onClick={() => void handleReloadLatest()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold transition cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${reloadingLatest ? 'animate-spin' : ''}`} />
+                {reloadingLatest
+                  ? L('正在加载…', 'Reloading…')
+                  : L('同步并加载最新版本', 'Sync & Reload Latest')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Body */}
       <div inert={saving} className="flex-1 overflow-y-auto px-8 py-6">

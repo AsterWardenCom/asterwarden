@@ -6,6 +6,45 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io::{Error, Result};
 
+pub const UNCONFIRMED_CREATE_PREFIX: &str = "UNCONFIRMED_CREATE:";
+
+pub fn is_create_op(op_type: &str) -> bool {
+    matches!(
+        op_type,
+        "create_cipher" | "create_org_cipher" | "create_folder"
+    )
+}
+
+pub fn is_unconfirmed_create(op: &PendingOpRecord) -> bool {
+    is_create_op(&op.op_type)
+        && op.attempts > 0
+        && op
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(UNCONFIRMED_CREATE_PREFIX))
+}
+
+pub fn resolve_unconfirmed_op(account_id: &str, seq: i64, discard: bool) -> Result<()> {
+    let db = open_db().map_err(Error::other)?;
+    let changed = if discard {
+        db.execute(
+            "DELETE FROM pending_ops WHERE account_id=?1 AND seq=?2",
+            params![account_id, seq],
+        )
+        .map_err(Error::other)?
+    } else {
+        db.execute(
+            "UPDATE pending_ops SET attempts=0, last_error=NULL WHERE account_id=?1 AND seq=?2",
+            params![account_id, seq],
+        )
+        .map_err(Error::other)?
+    };
+    if changed != 1 {
+        return Err(Error::other("Pending operation not found"));
+    }
+    Ok(())
+}
+
 fn write_snapshot(tx: &Connection, id: &str, sync: &SyncResponse) -> Result<()> {
     let data = serde_json::to_string(sync)?;
     let n = tx

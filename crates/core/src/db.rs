@@ -367,6 +367,9 @@ pub fn delete_account(id: &str) -> std::io::Result<()> {
         .map_err(std::io::Error::other)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])
         .map_err(std::io::Error::other)?;
+    drop(conn);
+    let _ = clear_unconfirmed_writes(id);
+    let conn = open_db().map_err(std::io::Error::other)?;
     // Promote another account to active if any remain
     let next: Option<String> = conn
         .query_row(
@@ -466,6 +469,56 @@ pub fn delete_app_setting(key: &str) {
     if let Ok(conn) = open_db() {
         let _ = conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key]);
     }
+}
+
+// --- Persistent Non-Secret Unconfirmed V2 Write Markers (S05) ---
+
+pub const UNCONFIRMED_V2_WRITES_KEY: &str = "unconfirmed_v2_writes";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnconfirmedWriteMarker {
+    pub id: String,
+    pub account_id: String,
+    pub op_kind: String,
+    pub target_id: Option<String>,
+    pub created_at: i64,
+}
+
+fn load_all_unconfirmed_writes() -> Vec<UnconfirmedWriteMarker> {
+    get_app_setting(UNCONFIRMED_V2_WRITES_KEY)
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn record_unconfirmed_write(marker: UnconfirmedWriteMarker) -> std::io::Result<()> {
+    let mut list = load_all_unconfirmed_writes();
+    list.push(marker);
+    if list.len() > 200 {
+        let drop_n = list.len() - 200;
+        list.drain(0..drop_n);
+    }
+    let json = serde_json::to_string(&list).map_err(std::io::Error::other)?;
+    set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)
+}
+
+pub fn list_unconfirmed_writes(account_id: &str) -> Vec<UnconfirmedWriteMarker> {
+    if account_id.is_empty() {
+        return Vec::new();
+    }
+    load_all_unconfirmed_writes()
+        .into_iter()
+        .filter(|m| m.account_id == account_id)
+        .collect()
+}
+
+pub fn clear_unconfirmed_writes(account_id: &str) -> std::io::Result<()> {
+    let remaining: Vec<UnconfirmedWriteMarker> = load_all_unconfirmed_writes()
+        .into_iter()
+        .filter(|m| m.account_id != account_id)
+        .collect();
+    let json = serde_json::to_string(&remaining).map_err(std::io::Error::other)?;
+    set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)
 }
 
 // --- Hardware Biometric & PIN UserKey Wrapping ---

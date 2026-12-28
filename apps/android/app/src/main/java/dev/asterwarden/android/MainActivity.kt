@@ -375,9 +375,15 @@ class MainActivity : FragmentActivity() {
                             importPasswordError = null
                         } else {
                             runCatching { NativeBridge.importVault(raw) }
-                                .onSuccess { (count, snap) ->
-                                    snapshot = snap
-                                    toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                                .onSuccess { res ->
+                                    snapshot = res.snapshot
+                                    toast(
+                                        if (res.failed > 0 || res.unconfirmed > 0) {
+                                            "${i18n.l("导入完成", "Import finished")}: ${res.imported} · ${i18n.l("失败", "Failed")}: ${res.failed} · ${i18n.l("待确认", "Unconfirmed")}: ${res.unconfirmed}"
+                                        } else {
+                                            i18n.l("已导入 ${res.imported} 项凭证并后台同步", "Imported ${res.imported} items")
+                                        },
+                                    )
                                 }
                                 .onFailure { toast(i18n.localizeError(it.message)) }
                         }
@@ -595,7 +601,7 @@ class MainActivity : FragmentActivity() {
                                         ?: route.item
                                     ItemDetailScreen(
                                         item = latest,
-                                        isV2 = snapshot.readOnly,
+                                        isV2 = snapshot.encryptionVersion == 2,
                                         folders = snapshot.folders,
                                         organizations = snapshot.organizations,
                                         collections = snapshot.collections,
@@ -769,7 +775,7 @@ class MainActivity : FragmentActivity() {
                                 ScreenRoute.SecuritySettings -> {
                                     SecuritySettingsScreen(
                                         activity = this@MainActivity,
-                                        isV2 = snapshot.readOnly,
+                                        isV2 = snapshot.encryptionVersion == 2,
                                         prefs = prefs,
                                         i18n = i18n,
                                         onBack = { settingsSubRoute = null },
@@ -931,6 +937,16 @@ class MainActivity : FragmentActivity() {
                                                             showFavicons = prefs.showFavicons,
                                                             syncing = syncing,
                                                             onSync = { doSync() },
+                                                            onClearUnconfirmedWrites = {
+                                                                scope.launch {
+                                                                    runCatching { NativeBridge.clearUnconfirmedWrites() }
+                                                                        .onSuccess { snap ->
+                                                                            snapshot = snap
+                                                                            toast(i18n.l("已清除待确认写入提醒", "Marked unconfirmed writes as checked"))
+                                                                        }
+                                                                        .onFailure { toast(i18n.localizeError(it.message)) }
+                                                                }
+                                                            },
                                                             onLock = {
                                                                 scope.launch {
                                                                     runCatching { NativeBridge.lock() }.onSuccess {
@@ -1038,12 +1054,18 @@ class MainActivity : FragmentActivity() {
                                             scope.launch {
                                                 runCatching {
                                                     NativeBridge.importVault(raw, password = pwd, format = "encrypted_json")
-                                                }.onSuccess { (count, snap) ->
-                                                    snapshot = snap
+                                                }.onSuccess { res ->
+                                                    snapshot = res.snapshot
                                                     pendingEncryptedImportRaw = null
                                                     importPasswordInput = ""
                                                     importPasswordError = null
-                                                    toast(i18n.l("已导入 $count 项凭证并后台同步", "Imported $count items"))
+                                                    toast(
+                                                        if (res.failed > 0 || res.unconfirmed > 0) {
+                                                            "${i18n.l("导入完成", "Import finished")}: ${res.imported} · ${i18n.l("失败", "Failed")}: ${res.failed} · ${i18n.l("待确认", "Unconfirmed")}: ${res.unconfirmed}"
+                                                        } else {
+                                                            i18n.l("已导入 ${res.imported} 项凭证并后台同步", "Imported ${res.imported} items")
+                                                        },
+                                                    )
                                                 }.onFailure { err ->
                                                     importPasswordError = i18n.localizeError(err.message)
                                                 }

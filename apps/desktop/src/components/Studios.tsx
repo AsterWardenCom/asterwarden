@@ -1556,13 +1556,26 @@ export const SettingsStudio: React.FC<{
     });
     if (!filePath) return;
     try {
-      const res = await window.asterwarden.invoke<{ imported: number; snapshot: VaultSnapshot }>(
-        'import_vault',
-        { filePath, password: importPwd || null },
-      );
+      const res = await window.asterwarden.invoke<{
+        ok?: boolean;
+        imported: number;
+        failed?: number;
+        unconfirmed?: number;
+        total?: number;
+        errors?: Array<{ index: number; status: string; reason: string }>;
+        snapshot: VaultSnapshot;
+      }>('import_vault', { filePath, password: importPwd || null });
       setImportPwd('');
       onSnapshotUpdate(res.snapshot);
-      onToast(`${L('已本地导入项目并加入后台同步队列', 'Imported items locally and queued for sync')}: ${res.imported}`);
+      const failed = res.failed ?? 0;
+      const unconfirmed = res.unconfirmed ?? 0;
+      if (failed > 0 || unconfirmed > 0) {
+        onToast(
+          `${L('导入完成', 'Import finished')}: ${res.imported} · ${L('失败', 'Failed')}: ${failed} · ${L('待确认', 'Unconfirmed')}: ${unconfirmed}`,
+        );
+      } else {
+        onToast(`${L('已本地导入项目并加入后台同步队列', 'Imported items locally and queued for sync')}: ${res.imported}`);
+      }
     } catch (e) {
       onToast(`${L('导入失败', 'Import failed')}: ${e}`);
     }

@@ -3,6 +3,7 @@ import { matchesType, navigatePicker } from '@asterwarden/shared';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AsterSelect } from './AsterSelect';
 import {
+  AlertTriangle,
   Archive,
   ArrowLeft,
   Building2,
@@ -81,6 +82,7 @@ export const VaultListView = React.memo(function VaultListView({
   onSelectItem,
   onCreateItem,
   templates = [],
+  partialDecryptCount = 0,
   onAutofill,
   onCopy,
 }: {
@@ -103,6 +105,7 @@ export const VaultListView = React.memo(function VaultListView({
     orgContext?: { organizationId?: string | null; collectionIds?: string[] }
   ) => void;
   templates?: VaultTemplateSpec[];
+  partialDecryptCount?: number;
   onAutofill: (item: VaultItem) => void;
   onCopy: (text: string, label: string) => void;
 }) {
@@ -545,6 +548,17 @@ export const VaultListView = React.memo(function VaultListView({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto aw-scroll px-3 py-3 space-y-3">
+        {partialDecryptCount > 0 && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/90 dark:bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-800 dark:text-amber-200"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span className="min-w-0 flex-1">
+              {`${L('部分项目未能解密，请检查同步状态或前往网页端核对', 'Some items could not be decrypted. Check sync status or verify in Web Vault.')} (${partialDecryptCount})`}
+            </span>
+          </div>
+        )}
         {showDirectory ? (
           <>
             {/* Context-Aware Suggestions for Active Browser Tab */}

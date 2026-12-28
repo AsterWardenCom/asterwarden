@@ -7,7 +7,7 @@ pub mod cxf;
 pub mod db;
 pub mod generator;
 pub mod mapper;
-mod outbox;
+pub mod outbox;
 pub mod portability;
 pub mod realtime;
 pub mod send;

@@ -206,6 +206,26 @@ export class VaultEngine {
   private encryptedSync: SyncResponse | null = null;
   private hydrated = false;
   private lastRevisionDate: number | null = null;
+  private partialDecryptCount = 0;
+  private decryptWarnings: string[] = [];
+  private v2VaultSkippedCount = 0;
+  private v2VaultDecryptWarnings: string[] = [];
+  private v2SendSkippedCount = 0;
+  private v2SendDecryptWarnings: string[] = [];
+
+  private resetPartialDecryptState(): void {
+    this.v2VaultSkippedCount = 0;
+    this.v2VaultDecryptWarnings = [];
+    this.v2SendSkippedCount = 0;
+    this.v2SendDecryptWarnings = [];
+    this.partialDecryptCount = 0;
+    this.decryptWarnings = [];
+  }
+
+  private syncPartialDecryptState(): void {
+    this.partialDecryptCount = this.v2VaultSkippedCount + this.v2SendSkippedCount;
+    this.decryptWarnings = [...this.v2VaultDecryptWarnings, ...this.v2SendDecryptWarnings];
+  }
 
   constructor(storage: StorageAdapter) {
     this.storage = storage;
@@ -232,18 +252,21 @@ export class VaultEngine {
     v2: V2Session,
     rawSends: RawSend[] | undefined,
     account: AccountInfo | null
-  ): Promise<VaultSend[]> {
+  ): Promise<{ sends: VaultSend[]; skippedCount: number; warnings: string[] }> {
     const out: VaultSend[] = [];
+    const warnings: string[] = [];
+    let skippedCount = 0;
     const webBase = this.getWebVaultBase(account);
     for (const rs of rawSends || []) {
       try {
         const seed = await v2.decryptBytes(rs.key);
         out.push(await decryptSendWithSeed(rs, seed, webBase));
       } catch {
-        // skip unreadable send gracefully
+        skippedCount++;
+        warnings.push('v2_send_decrypt_failed');
       }
     }
-    return out;
+    return { sends: out, skippedCount, warnings };
   }
 
   private async ensureHydrated(): Promise<void> {
@@ -278,7 +301,13 @@ export class VaultEngine {
           this.folders = decrypted.folders;
           this.organizations = decrypted.organizations;
           this.collections = decrypted.collections;
-          this.sends = await this.decryptV2Sends(v2, encSync.sends, account);
+          const sendsRes = await this.decryptV2Sends(v2, encSync.sends, account);
+          this.sends = sendsRes.sends;
+          this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+          this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+          this.v2SendSkippedCount = sendsRes.skippedCount;
+          this.v2SendDecryptWarnings = sendsRes.warnings;
+          this.syncPartialDecryptState();
         } catch {
           await this.lock();
         }
@@ -296,6 +325,7 @@ export class VaultEngine {
         this.collections = decrypted.collections;
         this.sends = decrypted.sends;
         this.keyRing = decrypted.keyRing;
+        this.resetPartialDecryptState();
       } catch {
         await this.lock();
       }
@@ -451,6 +481,8 @@ export class VaultEngine {
         isV2: false,
         encryptionVersion: 1,
         serverVersion: null,
+        partialDecryptCount: 0,
+        decryptWarnings: [],
       };
     }
 
@@ -470,6 +502,8 @@ export class VaultEngine {
         isV2,
         encryptionVersion: isV2 ? 2 : 1,
         serverVersion: account.serverVersion ?? null,
+        partialDecryptCount: 0,
+        decryptWarnings: [],
       };
     }
 
@@ -490,6 +524,8 @@ export class VaultEngine {
       isV2,
       encryptionVersion: isV2 ? 2 : 1,
       serverVersion: account.serverVersion ?? null,
+      partialDecryptCount: this.partialDecryptCount,
+      decryptWarnings: [...this.decryptWarnings],
     };
   }
 
@@ -519,6 +555,7 @@ export class VaultEngine {
     this.folders = decrypted.folders;
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
+    this.resetPartialDecryptState();
     this.hydrated = true;
 
     const settings = await this.getSettings();
@@ -657,7 +694,7 @@ export class VaultEngine {
           userKeyId,
           serverVersion,
         };
-        const sends = await this.decryptV2Sends(v2Session, sync.sends, account);
+        const sendsRes = await this.decryptV2Sends(v2Session, sync.sends, account);
 
         await this.storage.localSet(KEYS.ACCOUNT, account);
         await this.storage.localSet(KEYS.TOKENS, tokens);
@@ -678,7 +715,12 @@ export class VaultEngine {
         this.folders = decrypted.folders;
         this.organizations = decrypted.organizations;
         this.collections = decrypted.collections;
-        this.sends = sends;
+        this.sends = sendsRes.sends;
+        this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+        this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+        this.v2SendSkippedCount = sendsRes.skippedCount;
+        this.v2SendDecryptWarnings = sendsRes.warnings;
+        this.syncPartialDecryptState();
         this.hydrated = true;
 
         const settings = await this.getSettings();
@@ -727,6 +769,7 @@ export class VaultEngine {
       this.folders = decrypted.folders;
       this.sends = decrypted.sends;
       this.keyRing = decrypted.keyRing;
+      this.resetPartialDecryptState();
       this.hydrated = true;
 
       const settings = await this.getSettings();
@@ -785,7 +828,7 @@ export class VaultEngine {
         const v2Session = await V2Session.open(encSync, masterKey);
         await v2Session.verifyAccount(encSync, account.userKeyId);
         const decrypted = await v2Session.decryptVault(encSync);
-        const sends = await this.decryptV2Sends(v2Session, encSync.sends, account);
+        const sendsRes = await this.decryptV2Sends(v2Session, encSync.sends, account);
 
         await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
         await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
@@ -800,7 +843,12 @@ export class VaultEngine {
         this.folders = decrypted.folders;
         this.organizations = decrypted.organizations;
         this.collections = decrypted.collections;
-        this.sends = sends;
+        this.sends = sendsRes.sends;
+        this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+        this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+        this.v2SendSkippedCount = sendsRes.skippedCount;
+        this.v2SendDecryptWarnings = sendsRes.warnings;
+        this.syncPartialDecryptState();
         this.hydrated = true;
 
         const settings = await this.getSettings();
@@ -823,6 +871,7 @@ export class VaultEngine {
       this.folders = decrypted.folders;
       this.sends = decrypted.sends;
       this.keyRing = decrypted.keyRing;
+      this.resetPartialDecryptState();
       this.hydrated = true;
 
       const settings = await this.getSettings();
@@ -896,6 +945,7 @@ export class VaultEngine {
     this.folders = decrypted.folders;
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
+    this.resetPartialDecryptState();
     this.hydrated = true;
 
     const settings = await this.getSettings();
@@ -930,6 +980,7 @@ export class VaultEngine {
     this.collections = [];
     this.sends = [];
     this.lastRevisionDate = null;
+    this.resetPartialDecryptState();
     await this.storage.sessionRemove([KEYS.SESSION_USER_KEY, KEYS.SESSION_V2_KEY]);
     this.storage.onLockStateChange?.();
     return this.getState();
@@ -1088,7 +1139,7 @@ export class VaultEngine {
       }
       await this.v2Session.verifyAccount(sync, account.userKeyId);
       const decrypted = await this.v2Session.decryptVault(sync);
-      const sends = await this.decryptV2Sends(this.v2Session, sync.sends, account);
+      const sendsRes = await this.decryptV2Sends(this.v2Session, sync.sends, account);
       const srvVer = !background || !account.serverVersion
         ? await fetchServerVersion(account.server)
         : account.serverVersion;
@@ -1111,7 +1162,12 @@ export class VaultEngine {
       this.folders = decrypted.folders;
       this.organizations = decrypted.organizations;
       this.collections = decrypted.collections;
-      this.sends = sends;
+      this.sends = sendsRes.sends;
+      this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+      this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
       this.storage.onLockStateChange?.();
       return this.getState(!background);
     }
@@ -1141,6 +1197,7 @@ export class VaultEngine {
     this.collections = decrypted.collections;
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
+    this.resetPartialDecryptState();
     this.storage.onLockStateChange?.();
     return this.getState(!background);
   }
@@ -1216,7 +1273,7 @@ export class VaultEngine {
     }
 
     const decrypted = await v2.decryptVault(after);
-    const sends = await this.decryptV2Sends(v2, after.sends, account);
+    const sendsRes = await this.decryptV2Sends(v2, after.sends, account);
     account.lastSync = Date.now();
     await this.storage.localSet(KEYS.ACCOUNT, account);
     await this.storage.localSet(KEYS.ENCRYPTED_SYNC, after);
@@ -1230,7 +1287,12 @@ export class VaultEngine {
     this.folders = decrypted.folders;
     this.organizations = decrypted.organizations;
     this.collections = decrypted.collections;
-    this.sends = sends;
+    this.sends = sendsRes.sends;
+    this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+    this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+    this.v2SendSkippedCount = sendsRes.skippedCount;
+    this.v2SendDecryptWarnings = sendsRes.warnings;
+    this.syncPartialDecryptState();
     this.storage.onLockStateChange?.();
     return this.getState();
   }
@@ -1884,7 +1946,11 @@ export class VaultEngine {
         sends: [savedSend, ...(this.encryptedSync.sends || [])],
       };
       await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
-      this.sends = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
+      const sendsRes = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
+      this.sends = sendsRes.sends;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -1964,7 +2030,11 @@ export class VaultEngine {
         sends: [savedSend, ...(this.encryptedSync.sends || [])],
       };
       await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
-      this.sends = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
+      const sendsRes = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
+      this.sends = sendsRes.sends;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2016,7 +2086,11 @@ export class VaultEngine {
       );
       this.encryptedSync = { ...this.encryptedSync, sends: latestSends };
       await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
-      this.sends = await this.decryptV2Sends(this.v2Session, latestSends, account);
+      const sendsRes = await this.decryptV2Sends(this.v2Session, latestSends, account);
+      this.sends = sendsRes.sends;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2054,7 +2128,11 @@ export class VaultEngine {
         sends: (this.encryptedSync.sends || []).filter((s) => s.id !== id),
       };
       await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
-      this.sends = await this.decryptV2Sends(this.v2Session, this.encryptedSync.sends, account);
+      const sendsRes = await this.decryptV2Sends(this.v2Session, this.encryptedSync.sends, account);
+      this.sends = sendsRes.sends;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2591,6 +2669,9 @@ export class VaultEngine {
           this.folders = decrypted.folders;
           this.organizations = decrypted.organizations;
           this.collections = decrypted.collections;
+          this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+          this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+          this.syncPartialDecryptState();
         } else if (this.userKey) {
           const decrypted = await decryptSyncVault(
             this.encryptedSync,

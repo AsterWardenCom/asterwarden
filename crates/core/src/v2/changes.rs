@@ -18,6 +18,47 @@ pub enum ProjectChange {
     DeleteFolder {id:String},
 }
 
+impl ProjectChange {
+    pub(crate) fn op_kind(&self) -> &'static str {
+        match self {
+            Self::Save { item } => {
+                if item.id.is_empty() {
+                    "create_item"
+                } else {
+                    "update_item"
+                }
+            }
+            Self::Favorite { .. } => "favorite",
+            Self::Archive { .. } => "archive",
+            Self::Trash { deleted, .. } => {
+                if *deleted {
+                    "trash"
+                } else {
+                    "restore"
+                }
+            }
+            Self::PermanentDelete { .. } => "permanent_delete",
+            Self::EmptyTrash => "empty_trash",
+            Self::CreateFolder { .. } => "create_folder",
+            Self::RenameFolder { .. } => "rename_folder",
+            Self::DeleteFolder { .. } => "delete_folder",
+        }
+    }
+
+    pub(crate) fn target_id(&self) -> Option<String> {
+        match self {
+            Self::Save { item } => (!item.id.is_empty()).then(|| item.id.clone()),
+            Self::Favorite { id, .. }
+            | Self::Archive { id, .. }
+            | Self::Trash { id, .. }
+            | Self::PermanentDelete { id }
+            | Self::RenameFolder { id, .. }
+            | Self::DeleteFolder { id } => Some(id.clone()),
+            Self::EmptyTrash | Self::CreateFolder { .. } => None,
+        }
+    }
+}
+
 enum Expect {
     Save,
     Favorite(bool),

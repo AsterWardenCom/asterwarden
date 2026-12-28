@@ -293,8 +293,13 @@ impl Session {
             }
         }
         for raw_send in &sync.sends {
-            if let Ok(send) = self.decrypt_send(raw_send, web_base) {
-                view.sends.push(send);
+            match self.decrypt_send(raw_send, web_base) {
+                Ok(send) => view.sends.push(send),
+                Err(_) => {
+                    view.skipped_sends += 1;
+                    view.decrypt_warnings
+                        .push(format!("Failed to decrypt send (id={})", raw_send.id));
+                }
             }
         }
         let org_keys = self.unwrap_org_keys(sync);
@@ -310,26 +315,46 @@ impl Session {
         }
         for col in &sync.collections {
             if let Some(org_key) = org_keys.get(&col.organization_id) {
-                let name = crate::crypto::decrypt_string(Some(&col.name), org_key)
-                    .unwrap_or_else(|_| col.name.clone());
-                view.collections.push(VaultCollection {
-                    id: col.id.clone(),
-                    organization_id: col.organization_id.clone(),
-                    name,
-                });
+                match crate::crypto::decrypt_string(Some(&col.name), org_key) {
+                    Ok(name) => view.collections.push(VaultCollection {
+                        id: col.id.clone(),
+                        organization_id: col.organization_id.clone(),
+                        name,
+                    }),
+                    Err(_) => {
+                        view.skipped_collections += 1;
+                        view.decrypt_warnings
+                            .push(format!("Failed to decrypt collection (id={})", col.id));
+                    }
+                }
+            } else {
+                view.skipped_collections += 1;
+                view.decrypt_warnings.push(format!(
+                    "Missing organization key for collection (id={})",
+                    col.id
+                ));
             }
         }
-        if !sync.ciphers.is_empty() && !org_keys.is_empty() {
+        if !sync.ciphers.is_empty() {
             let ring = crate::mapper::KeyRing {
                 user_key: crate::crypto::SymmetricKey::generate(),
                 org_keys,
             };
             for raw_org in &sync.ciphers {
-                if let Ok(Some(item)) = crate::mapper::decrypt_cipher(raw_org, &ring) {
-                    if item.deleted_date.is_some() {
-                        view.trash.push(item);
-                    } else {
-                        view.items.push(item);
+                match crate::mapper::decrypt_cipher(raw_org, &ring) {
+                    Ok(Some(item)) => {
+                        if item.deleted_date.is_some() {
+                            view.trash.push(item);
+                        } else {
+                            view.items.push(item);
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        view.skipped_ciphers += 1;
+                        view.decrypt_warnings.push(format!(
+                            "Failed to decrypt organization cipher (id={})",
+                            raw_org.id
+                        ));
                     }
                 }
             }
@@ -367,6 +392,10 @@ pub(crate) struct View {
     pub sends: Vec<VaultSend>,
     pub organizations: Vec<VaultOrganization>,
     pub collections: Vec<VaultCollection>,
+    pub skipped_ciphers: usize,
+    pub skipped_collections: usize,
+    pub skipped_sends: usize,
+    pub decrypt_warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -609,5 +638,51 @@ pub(crate) mod tests {
         let mut corrupt = sync;
         corrupt.v2.as_mut().unwrap().ciphers[0].data.truncate(50);
         assert!(session.read(&corrupt, "https://vault.bitwarden.com").is_err());
+    }
+
+    #[test]
+    fn partial_decrypt_tracks_corrupted_org_cipher_without_leaking_secrets() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+        sync.ciphers.push(RawCipher {
+            id: "org-corrupt-001".into(),
+            organization_id: Some("org-missing-key".into()),
+            folder_id: None,
+            collection_ids: None,
+            cipher_type: 1,
+            name: "2.corrupt-iv|corrupt-ct|corrupt-mac".into(),
+            notes: None,
+            favorite: false,
+            reprompt: 0,
+            key: None,
+            login: None,
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: None,
+            password_history: None,
+            attachments: None,
+            revision_date: None,
+            creation_date: None,
+            deleted_date: None,
+            archived_date: None,
+            edit: Some(true),
+            view_password: Some(true),
+        });
+        let session = Session::open(&sync, &master).unwrap();
+        let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view.skipped_ciphers, 1);
+        assert_eq!(view.skipped_collections, 0);
+        assert_eq!(view.skipped_sends, 0);
+        assert_eq!(view.decrypt_warnings.len(), 1);
+        assert!(view.decrypt_warnings[0].contains("org-corrupt-001"));
+        assert!(!view.decrypt_warnings[0].contains("corrupt-ct"));
     }
 }

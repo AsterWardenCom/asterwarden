@@ -268,6 +268,12 @@ object NativeBridge {
     suspend fun flushPending(): VaultSnapshot =
         invoke("flush_pending") { json.decodeFromJsonElement(it) }
 
+    suspend fun clearUnconfirmedWrites(): VaultSnapshot =
+        invoke("clear_unconfirmed_writes") { elem ->
+            val snapElem = elem.jsonObject["snapshot"] ?: elem
+            json.decodeFromJsonElement(snapElem)
+        }
+
     suspend fun saveItem(item: VaultItem, deferSync: Boolean = false): VaultSnapshot =
         invoke(
             "save_item",
@@ -597,11 +603,18 @@ object NativeBridge {
             )
         }
 
+    data class ImportResult(
+        val imported: Int,
+        val failed: Int = 0,
+        val unconfirmed: Int = 0,
+        val snapshot: VaultSnapshot,
+    )
+
     suspend fun importVault(
         content: String,
         password: String? = null,
         format: String? = null,
-    ): Pair<Int, VaultSnapshot> =
+    ): ImportResult =
         invoke(
             "import_vault",
             buildJsonObject {
@@ -611,8 +624,12 @@ object NativeBridge {
             },
         ) {
             val o = it.jsonObject
-            (o["imported"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0) to
-                json.decodeFromJsonElement<VaultSnapshot>(o["snapshot"]!!)
+            ImportResult(
+                imported = o["imported"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+                failed = o["failed"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+                unconfirmed = o["unconfirmed"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+                snapshot = json.decodeFromJsonElement<VaultSnapshot>(o["snapshot"]!!),
+            )
         }
 
     suspend fun loadPrefs(): MobilePrefs {

@@ -589,7 +589,7 @@ pub fn encrypt_cipher_request(
         serde_json::Value::Null
     };
 
-    Ok(serde_json::json!({
+    let mut out = serde_json::json!({
         "type": item.cipher_type as u8,
         "organizationId": item.organization_id,
         "folderId": item.folder_id,
@@ -610,7 +610,13 @@ pub fn encrypt_cipher_request(
         } else {
             serde_json::Value::Array(password_history_entries)
         },
-    }))
+    });
+    if existing_raw.is_some() || item.revision_date.is_some() {
+        if let Some(rev) = &item.revision_date {
+            out["lastKnownRevisionDate"] = serde_json::Value::String(rev.clone());
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -666,9 +672,14 @@ mod tests {
         let raw1: RawCipher = serde_json::from_value(v1).unwrap();
         assert!(raw1.password_history.is_none());
 
-        // 2. Edit password -> OldPassword#1 archived + passwordRevisionDate set
+        // 2. Edit password -> OldPassword#1 archived + passwordRevisionDate set + lastKnownRevisionDate included
+        item.revision_date = Some("2026-01-01T00:00:00Z".into());
         item.login.as_mut().unwrap().password = "NewPassword#2".into();
         let mut v2 = encrypt_cipher_request(&item, &ring, Some(&raw1)).unwrap();
+        assert_eq!(
+            v2["lastKnownRevisionDate"].as_str(),
+            Some("2026-01-01T00:00:00Z")
+        );
         v2["id"] = serde_json::Value::String("cipher-1".into());
         let raw2: RawCipher = serde_json::from_value(v2).unwrap();
         let dec2 = decrypt_cipher(&raw2, &ring).unwrap().unwrap();

@@ -559,4 +559,6 @@ export interface VaultStateSnapshot {
   isV2?: boolean;
   encryptionVersion?: 1 | 2;
   serverVersion?: string | null;
+  partialDecryptCount?: number;
+  decryptWarnings?: string[];
 }

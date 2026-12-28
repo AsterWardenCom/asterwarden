@@ -33,7 +33,7 @@ async fn web_vault_roundtrip() {
     assert_eq!(svc.status(), VaultStatus::LoggedOut);
     let outcome = svc.login(server, &email, &pw, None, None).await.unwrap();
     assert!(matches!(outcome, VaultLoginOutcome::Unlocked));
-    assert!(svc.is_read_only(), "server did not create a V2 account");
+    assert!(svc.is_v2_session(), "server did not create a V2 account");
     let check = |v: &VaultService| {
         let item = v
             .items

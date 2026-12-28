@@ -993,13 +993,23 @@ export class V2Session {
     organizations: VaultOrganization[];
     collections: VaultCollection[];
     orgKeys: Map<string, SymmetricCryptoKey>;
+    skippedItemsCount: number;
+    decryptWarnings: string[];
   }> {
+    let skippedItemsCount = 0;
+    const decryptWarnings: string[] = [];
+
     const folders: VaultFolder[] = [];
     for (const f of sync.folders || []) {
-      folders.push({
-        id: f.id,
-        name: f.name ? await this.decryptFolderName(f.name) : '',
-      });
+      try {
+        folders.push({
+          id: f.id,
+          name: f.name ? await this.decryptFolderName(f.name) : '',
+        });
+      } catch {
+        skippedItemsCount++;
+        decryptWarnings.push('v2_folder_decrypt_failed');
+      }
     }
 
     const orgKeys = await this.unwrapOrgKeys(sync);
@@ -1014,11 +1024,17 @@ export class V2Session {
     const collections: VaultCollection[] = [];
     for (const col of sync.collections || []) {
       const orgKey = orgKeys.get(col.organizationId);
-      if (!orgKey) continue;
+      if (!orgKey) {
+        skippedItemsCount++;
+        decryptWarnings.push('v2_collection_org_key_missing');
+        continue;
+      }
       try {
         const name = (await decryptToString(col.name, orgKey)) || col.name;
         collections.push({ id: col.id, organizationId: col.organizationId, name });
       } catch {
+        skippedItemsCount++;
+        decryptWarnings.push('v2_collection_decrypt_failed');
         collections.push({ id: col.id, organizationId: col.organizationId, name: col.name });
       }
     }
@@ -1033,29 +1049,60 @@ export class V2Session {
     for (const raw of sync.ciphers || []) {
       if (raw.viewPassword === false) continue;
       if (raw.organizationId) {
-        if (!dummyRing) continue;
+        if (!dummyRing) {
+          skippedItemsCount++;
+          decryptWarnings.push('v2_org_cipher_org_key_missing');
+          continue;
+        }
         try {
           const dec = await decryptCipher(raw, dummyRing);
-          if (!dec) continue;
+          if (!dec) {
+            skippedItemsCount++;
+            decryptWarnings.push('v2_org_cipher_unmapped');
+            continue;
+          }
           if (raw.deletedDate) trashedItems.push(dec);
           else items.push(dec);
         } catch {
-          // skip unreadable org cipher
+          skippedItemsCount++;
+          decryptWarnings.push('v2_org_cipher_decrypt_failed');
         }
         continue;
       }
-      if (!raw.data || !raw.key) continue;
-      const content = await this.openCipherContent(raw as unknown as V2Cipher);
-      const item = contentToVaultItem(content, raw as unknown as V2Cipher);
-      if (!item) continue;
-      if (item.deletedDate) trashedItems.push(item);
-      else items.push(item);
+      if (!raw.data || !raw.key) {
+        skippedItemsCount++;
+        decryptWarnings.push('v2_cipher_missing_payload');
+        continue;
+      }
+      try {
+        const content = await this.openCipherContent(raw as unknown as V2Cipher);
+        const item = contentToVaultItem(content, raw as unknown as V2Cipher);
+        if (!item) {
+          skippedItemsCount++;
+          decryptWarnings.push('v2_cipher_unsupported_type');
+          continue;
+        }
+        if (item.deletedDate) trashedItems.push(item);
+        else items.push(item);
+      } catch {
+        skippedItemsCount++;
+        decryptWarnings.push('v2_cipher_decrypt_failed');
+      }
     }
 
     items.sort((a, b) => a.name.localeCompare(b.name));
     trashedItems.sort((a, b) => a.name.localeCompare(b.name));
     folders.sort((a, b) => a.name.localeCompare(b.name));
-    return { items, trashedItems, folders, organizations, collections, orgKeys };
+    return {
+      items,
+      trashedItems,
+      folders,
+      organizations,
+      collections,
+      orgKeys,
+      skippedItemsCount,
+      decryptWarnings,
+    };
   }
 }
 
