@@ -6,7 +6,7 @@ import { CliHelpTerminal } from '../components/CliHelpTerminal';
 import { CodeBlock } from '../components/CodeBlock';
 
 export const GuidesPage: React.FC = () => {
-  const { isZh, L } = useI18n();
+  const { L } = useI18n();
 
   return (
     <>
@@ -137,7 +137,7 @@ ssh -T git@github.com`}
 
           <div className="mt-8 border border-white/10 bg-[#060a14] p-3">
             <img
-              src={isZh ? '/screenshots/desktop-argon2-zh.png' : '/screenshots/desktop-argon2-en.png'}
+              src="/screenshots/desktop-argon2-en.png"
               alt={L('Aster Warden Argon2id PHC 参数生成器界面', 'Aster Warden Argon2id PHC Generator interface')}
               className="block w-full border border-white/[0.08]"
             />

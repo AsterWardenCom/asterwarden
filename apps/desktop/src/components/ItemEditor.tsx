@@ -61,16 +61,6 @@ interface ItemEditorProps {
   onToast: (msg: string) => void;
 }
 
-const MATCH_OPTIONS: { value: string; label: string }[] = [
-  { value: '', label: '默认检测' },
-  { value: '0', label: '基础域名 (Base Domain)' },
-  { value: '1', label: '主机名 (Host)' },
-  { value: '2', label: '开头匹配 (Starts With)' },
-  { value: '3', label: '精确匹配 (Exact)' },
-  { value: '4', label: '正则表达式 (RegEx)' },
-  { value: '5', label: '永不自动填充 (Never)' },
-];
-
 const emptyIdentity = (): DecryptedIdentity => ({
   title: '',
   firstName: '',
@@ -109,7 +99,15 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   onToast,
 }) => {
   const { L, t, locale } = useI18n();
-  const isEn = locale === 'en';
+  const URI_MATCH_OPTIONS: { value: string; label: string }[] = [
+    { value: '', label: L('默认检测', 'Default') },
+    { value: '0', label: L('基础域名 (Base Domain)', 'Base Domain') },
+    { value: '1', label: L('主机名 (Host)', 'Host') },
+    { value: '2', label: L('开头匹配 (Starts With)', 'Starts With') },
+    { value: '3', label: L('精确匹配 (Exact)', 'Exact') },
+    { value: '4', label: L('正则表达式 (RegEx)', 'RegEx') },
+    { value: '5', label: L('永不自动填充 (Never)', 'Never') },
+  ];
   const isNew = !initialItem;
   const initialTplId = initialItem ? resolveTemplateId(initialItem) : defaultTemplateId;
   const initialTplSpec = findTemplateSpec(initialTplId, templates);
@@ -137,9 +135,40 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   const orgCollections = collections.filter((c) => c.organizationId === organizationId);
   const [favorite, setFavorite] = useState(initialItem?.favorite ?? false);
   const reprompt = initialItem?.reprompt ?? false;
-  const linkedFields = cipherType === 'Login' ? ['用户名','密码']
-    : cipherType === 'Card' ? ['持卡人','到期月份','到期年份','安全码','品牌','卡号']
-    : cipherType === 'Identity' ? ['称谓','中间名','地址 1','地址 2','地址 3','城市','州/省','邮编','国家','公司','邮箱','电话','社会保障号','用户名','护照号','驾照号','名','姓','全名'] : [];
+  const linkedFields = cipherType === 'Login'
+    ? [L('用户名', 'Username'), L('密码', 'Password')]
+    : cipherType === 'Card'
+      ? [
+          L('持卡人', 'Cardholder'),
+          L('到期月份', 'Expiration Month'),
+          L('到期年份', 'Expiration Year'),
+          L('安全码', 'Security Code'),
+          L('品牌', 'Brand'),
+          L('卡号', 'Number'),
+        ]
+      : cipherType === 'Identity'
+        ? [
+            L('称谓', 'Title'),
+            L('中间名', 'Middle Name'),
+            L('地址 1', 'Address 1'),
+            L('地址 2', 'Address 2'),
+            L('地址 3', 'Address 3'),
+            L('城市', 'City'),
+            L('州/省', 'State / Province'),
+            L('邮编', 'Postal Code'),
+            L('国家', 'Country'),
+            L('公司', 'Company'),
+            L('邮箱', 'Email'),
+            L('电话', 'Phone'),
+            L('社会保障号', 'SSN'),
+            L('用户名', 'Username'),
+            L('护照号', 'Passport Number'),
+            L('驾照号', 'License Number'),
+            L('名', 'First Name'),
+            L('姓', 'Last Name'),
+            L('全名', 'Full Name'),
+          ]
+        : [];
   const linkedBase = cipherType === 'Login' ? 100 : cipherType === 'Card' ? 300 : 400;
   const [notes, setNotes] = useState(initialItem?.notes ?? '');
 
@@ -272,9 +301,9 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
       if (!name.trim()) {
         setName(`SSH Key (${kp.algorithmLabel})`);
       }
-      onToast(`已生成 ${kp.algorithmLabel} OpenSSH 密钥对`);
+      onToast(`${L('已生成 OpenSSH 密钥对', 'Generated OpenSSH key pair')}: ${kp.algorithmLabel}`);
     } catch (e) {
-      onToast(`生成 SSH 密钥失败: ${e}`);
+      onToast(`${L('生成 SSH 密钥失败', 'Failed to generate SSH key')}: ${e}`);
     } finally {
       setGeneratingSsh(null);
     }
@@ -391,7 +420,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
             <X className="w-4 h-4" />
           </button>
           <h2 className="truncate text-base font-bold text-slate-900 dark:text-white">
-            {isNew ? L('新建加密项目', 'New Item') : L(`编辑「${initialItem.name}」`, `Edit "${initialItem.name}"`)}
+            {isNew ? L('新建加密项目', 'New Item') : `${L('编辑', 'Edit')} "${initialItem.name}"`}
           </h2>
         </div>
 
@@ -714,7 +743,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
             <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  用户名 / 邮箱
+                  {L('用户名 / 邮箱', 'Username / Email')}
                 </label>
                 <input
                   type="text"
@@ -785,7 +814,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   type="password" autoComplete="off"
                   value={totp}
                   onChange={(e) => setTotp(e.target.value)}
-                  placeholder="JBSWY3DPEHPK3PXP 或 otpauth://totp/..."
+                  placeholder={L('JBSWY3DPEHPK3PXP 或 otpauth://totp/...', 'JBSWY3DPEHPK3PXP or otpauth://totp/...')}
                   className={`${inputCls} font-mono`}
                 />
               </div>
@@ -803,7 +832,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    添加网址
+                    {L('添加网址', 'Add Website')}
                   </button>
                 </div>
                 <div className="space-y-2">
@@ -829,7 +858,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                           );
                         }}
                         className="w-40 inline-flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-slate-200 dark:border-slate-700/80 text-xs text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-                        options={MATCH_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+                        options={URI_MATCH_OPTIONS}
                       />
                       {uriItems.length > 1 && (
                         <button
@@ -852,7 +881,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
             <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-400">持卡人姓名</label>
+                  <label className="text-xs text-slate-400">{L('持卡人姓名', 'Cardholder Name')}</label>
                   <input
                     value={cardHolder}
                     onChange={(e) => setCardHolder(e.target.value)}
@@ -861,7 +890,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-400">卡组织</label>
+                  <label className="text-xs text-slate-400">{L('卡组织', 'Brand')}</label>
                   <input
                     value={cardBrand}
                     onChange={(e) => setCardBrand(e.target.value)}
@@ -871,7 +900,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 </div>
               </div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">银行卡号</label>
+                <label className="text-xs text-slate-400">{L('银行卡号', 'Card Number')}</label>
                 <input
                   value={cardNumber}
                   onChange={(e) => setCardNumber(e.target.value)}
@@ -881,7 +910,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-400">到期月份</label>
+                  <label className="text-xs text-slate-400">{L('到期月份', 'Expiration Month')}</label>
                   <input
                     value={expMonth}
                     onChange={(e) => setExpMonth(e.target.value)}
@@ -890,7 +919,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-400">到期年份</label>
+                  <label className="text-xs text-slate-400">{L('到期年份', 'Expiration Year')}</label>
                   <input
                     value={expYear}
                     onChange={(e) => setExpYear(e.target.value)}
@@ -899,7 +928,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-slate-400">安全码 (CVV)</label>
+                  <label className="text-xs text-slate-400">{L('安全码 (CVV)', 'Security Code (CVV)')}</label>
                   <input
                     type="password"
                     value={cardCode}
@@ -919,19 +948,19 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 <input
                   value={identity.title}
                   onChange={(e) => setIdentity({ ...identity, title: e.target.value })}
-                  placeholder="称谓 (Mr./Ms.)"
+                  placeholder={L('称谓 (Mr./Ms.)', 'Title (Mr./Ms.)')}
                   className={inputCls}
                 />
                 <input
                   value={identity.firstName}
                   onChange={(e) => setIdentity({ ...identity, firstName: e.target.value })}
-                  placeholder="名"
+                  placeholder={L('名', 'First Name')}
                   className={inputCls}
                 />
                 <input
                   value={identity.lastName}
                   onChange={(e) => setIdentity({ ...identity, lastName: e.target.value })}
-                  placeholder="姓"
+                  placeholder={L('姓', 'Last Name')}
                   className={inputCls}
                 />
               </div>
@@ -939,13 +968,13 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 <input
                   value={identity.company}
                   onChange={(e) => setIdentity({ ...identity, company: e.target.value })}
-                  placeholder="公司 / 组织"
+                  placeholder={L('公司 / 组织', 'Company')}
                   className={inputCls}
                 />
                 <input
                   value={identity.email}
                   onChange={(e) => setIdentity({ ...identity, email: e.target.value })}
-                  placeholder="电子邮箱"
+                  placeholder={L('电子邮箱', 'Email')}
                   className={inputCls}
                 />
               </div>
@@ -953,13 +982,13 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 <input
                   value={identity.phone}
                   onChange={(e) => setIdentity({ ...identity, phone: e.target.value })}
-                  placeholder="联系电话"
+                  placeholder={L('联系电话', 'Phone')}
                   className={inputCls}
                 />
                 <input
                   value={identity.username} {...hintEvents('identity')}
                   onChange={(e) => setIdentity({ ...identity, username: e.target.value })}
-                  placeholder="用户名"
+                  placeholder={L('用户名', 'Username')}
                   className={inputCls}
                 />
                   {hints('identity', identity.username, u => setIdentity({ ...identity, username: u }))}
@@ -967,32 +996,32 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               <input
                 value={identity.address1}
                 onChange={(e) => setIdentity({ ...identity, address1: e.target.value })}
-                placeholder="街道地址 1"
+                placeholder={L('街道地址 1', 'Address 1')}
                 className={inputCls}
               />
               <div className="grid grid-cols-4 gap-2">
                 <input
                   value={identity.city}
                   onChange={(e) => setIdentity({ ...identity, city: e.target.value })}
-                  placeholder="城市"
+                  placeholder={L('城市', 'City')}
                   className={inputCls}
                 />
                 <input
                   value={identity.state}
                   onChange={(e) => setIdentity({ ...identity, state: e.target.value })}
-                  placeholder="州 / 省"
+                  placeholder={L('州 / 省', 'State / Province')}
                   className={inputCls}
                 />
                 <input
                   value={identity.postalCode}
                   onChange={(e) => setIdentity({ ...identity, postalCode: e.target.value })}
-                  placeholder="邮编"
+                  placeholder={L('邮编', 'Postal Code')}
                   className={inputCls}
                 />
                 <input
                   value={identity.country}
                   onChange={(e) => setIdentity({ ...identity, country: e.target.value })}
-                  placeholder="国家"
+                  placeholder={L('国家', 'Country')}
                   className={inputCls}
                 />
               </div>
@@ -1003,7 +1032,9 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 cursor-pointer"
               >
                 {showAdvancedId ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                {showAdvancedId ? '收起证件与扩展地址字段' : '展开证件号（护照 / 驾照 / SSN / 中间名 / 地址 2-3）'}
+                {showAdvancedId
+                  ? L('收起证件与扩展地址字段', 'Hide ID & extra address fields')
+                  : L('展开证件号（护照 / 驾照 / SSN / 中间名 / 地址 2-3）', 'Show ID numbers & extra address fields (Passport / License / SSN / Middle Name)')}
               </button>
 
               {showAdvancedId && (
@@ -1012,19 +1043,19 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     <input
                       value={identity.middleName}
                       onChange={(e) => setIdentity({ ...identity, middleName: e.target.value })}
-                      placeholder="中间名"
+                      placeholder={L('中间名', 'Middle Name')}
                       className={inputCls}
                     />
                     <input
                       value={identity.address2}
                       onChange={(e) => setIdentity({ ...identity, address2: e.target.value })}
-                      placeholder="地址 2"
+                      placeholder={L('地址 2', 'Address 2')}
                       className={inputCls}
                     />
                     <input
                       value={identity.address3}
                       onChange={(e) => setIdentity({ ...identity, address3: e.target.value })}
-                      placeholder="地址 3"
+                      placeholder={L('地址 3', 'Address 3')}
                       className={inputCls}
                     />
                   </div>
@@ -1032,19 +1063,19 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     <input
                       value={identity.ssn}
                       onChange={(e) => setIdentity({ ...identity, ssn: e.target.value })}
-                      placeholder="社保号 (SSN)"
+                      placeholder={L('社保号 (SSN)', 'SSN')}
                       className={inputCls}
                     />
                     <input
                       value={identity.passportNumber}
                       onChange={(e) => setIdentity({ ...identity, passportNumber: e.target.value })}
-                      placeholder="护照号"
+                      placeholder={L('护照号', 'Passport Number')}
                       className={inputCls}
                     />
                     <input
                       value={identity.licenseNumber}
                       onChange={(e) => setIdentity({ ...identity, licenseNumber: e.target.value })}
-                      placeholder="驾照号"
+                      placeholder={L('驾照号', 'License Number')}
                       className={inputCls}
                     />
                   </div>
@@ -1059,7 +1090,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-blue-500/8 border border-blue-500/20">
                 <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
                   <Terminal className="w-4 h-4" />
-                  <span>一键本地生成 OpenSSH 密钥对：</span>
+                  <span>{L('一键本地生成 OpenSSH 密钥对：', 'Generate OpenSSH key pair locally:')}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -1068,7 +1099,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     onClick={() => handleGenerateSsh('ed25519')}
                     className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    {generatingSsh === 'ed25519' ? '生成中...' : 'Ed25519（推荐）'}
+                    {generatingSsh === 'ed25519' ? L('生成中...', 'Generating...') : L('Ed25519（推荐）', 'Ed25519 (Recommended)')}
                   </button>
                   <button
                     type="button"
@@ -1076,7 +1107,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     onClick={() => handleGenerateSsh('rsa4096')}
                     className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
-                    {generatingSsh === 'rsa4096' ? '生成中...' : 'RSA-4096'}
+                    {generatingSsh === 'rsa4096' ? L('生成中...', 'Generating...') : 'RSA-4096'}
                   </button>
                   <button
                     type="button"
@@ -1084,13 +1115,13 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     onClick={() => handleGenerateSsh('rsa2048')}
                     className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
-                    {generatingSsh === 'rsa2048' ? '生成中...' : 'RSA-2048'}
+                    {generatingSsh === 'rsa2048' ? L('生成中...', 'Generating...') : 'RSA-2048'}
                   </button>
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">私钥 (OpenSSH PEM)</label>
+                <label className="text-xs text-slate-400">{L('私钥 (OpenSSH PEM)', 'Private Key (OpenSSH PEM)')}</label>
                 <textarea
                   rows={5}
                   value={sshPrivate}
@@ -1100,7 +1131,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">公钥 (Public Key)</label>
+                <label className="text-xs text-slate-400">{L('公钥 (Public Key)', 'Public Key')}</label>
                 <input
                   value={sshPublic}
                   onChange={(e) => setSshPublic(e.target.value)}
@@ -1109,7 +1140,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">指纹 (Fingerprint)</label>
+                <label className="text-xs text-slate-400">{L('指纹 (Fingerprint)', 'Fingerprint')}</label>
                 <input
                   value={sshFingerprint}
                   onChange={(e) => setSshFingerprint(e.target.value)}
@@ -1179,7 +1210,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                       prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
                     )
                   }
-                  placeholder="字段名称"
+                  placeholder={L('字段名称', 'Field name')}
                   className={`${inputCls} flex-1`}
                 />
                 {f.fieldType === 2 ? (
@@ -1196,7 +1227,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                       }
                       className="accent-blue-600"
                     />
-                    已开启
+                    {L('已开启', 'Enabled')}
                   </label>
                 ) : f.fieldType === 3 ? (
                   <AsterSelect
@@ -1223,7 +1254,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                         prev.map((row, i) => (i === idx ? { ...row, value: e.target.value } : row)),
                       )
                     }
-                    placeholder="字段值"
+                    placeholder={L('字段值', 'Field value')}
                     className={`${inputCls} flex-1`}
                   />
                 )}

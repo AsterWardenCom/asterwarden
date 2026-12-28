@@ -26,14 +26,14 @@ import { CreateFileSendPayload, CreateTextSendPayload } from '../../shared/messa
 import { useExtI18n } from '../i18n';
 import { ConfirmDialog } from './ConfirmDialog';
 
-function formatRemaining(isoDate: string): string {
+function formatRemaining(isoDate: string, L: (zh: string, en: string) => string): string {
   const diffMs = new Date(isoDate).getTime() - Date.now();
-  if (diffMs <= 0) return '已过期';
+  if (diffMs <= 0) return L('已过期', 'Expired');
   const hours = Math.floor(diffMs / 3600_000);
-  if (hours < 1) return `${Math.max(1, Math.floor(diffMs / 60_000))} 分钟后销毁`;
-  if (hours < 24) return `${hours} 小时后销毁`;
+  if (hours < 1) return `${Math.max(1, Math.floor(diffMs / 60_000))} ${L('分钟后销毁', 'min left')}`;
+  if (hours < 24) return `${hours} ${L('小时后销毁', 'hours left')}`;
   const days = Math.ceil(hours / 24);
-  return `${days} 天后销毁`;
+  return `${days} ${L('天后销毁', 'days left')}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -519,7 +519,7 @@ export function SendView({
                           )}
                           <span className="inline-flex items-center gap-0.5 shrink-0">
                             <Clock className="w-2.5 h-2.5" />
-                            {formatRemaining(s.deletionDate)}
+                            {formatRemaining(s.deletionDate, L)}
                           </span>
                           <span>·</span>
                           <span className="shrink-0">
@@ -598,10 +598,10 @@ export function SendView({
       <ConfirmDialog
         open={confirmDeleteSend !== null}
         title={L('删除此 Send', 'Delete Send')}
-        description={L(
-          `确定删除「${confirmDeleteSend?.name || ''}」吗？删除后该分享链接将立即失效且不可恢复。`,
-          `Delete "${confirmDeleteSend?.name || ''}"? The share link will stop working immediately.`,
-        )}
+        description={`${confirmDeleteSend?.name || ''} — ${L(
+          '删除后该分享链接将立即失效且不可恢复。',
+          'The share link will stop working immediately and cannot be recovered.',
+        )}`}
         confirmLabel={L('确认删除', 'Delete')}
         onCancel={() => setConfirmDeleteSend(null)}
         onConfirm={() => {

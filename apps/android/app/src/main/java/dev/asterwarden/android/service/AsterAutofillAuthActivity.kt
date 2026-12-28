@@ -222,7 +222,7 @@ class AsterAutofillAuthActivity : FragmentActivity() {
                                         Column(Modifier.padding(14.dp)) {
                                             Text(item.name, fontWeight = FontWeight.SemiBold)
                                             Text(
-                                                item.subtitle(i18n.isEn),
+                                                item.subtitle(i18n),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -257,7 +257,7 @@ class AsterAutofillAuthActivity : FragmentActivity() {
                     code = totp.code,
                     formatted = totp.formatted,
                     remainingSeconds = totp.remainingSeconds,
-                    isEn = i18n.isEn,
+                    i18n = i18n,
                     clearAfterSeconds = prefs.clipboardClearSeconds,
                     showNotification = prefs.otpNotificationOnFill,
                 )

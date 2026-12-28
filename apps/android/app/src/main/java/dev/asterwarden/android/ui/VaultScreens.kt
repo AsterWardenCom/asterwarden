@@ -165,7 +165,7 @@ fun VaultListScreen(
     val folderCounts = stats.second
     val templateCounts = stats.third
 
-    val orgTree = remember(snapshot.organizations, snapshot.collections, snapshot.items, i18n.isEn) {
+    val orgTree = remember(snapshot.organizations, snapshot.collections, snapshot.items, i18n.locale) {
         CollectionTreeBuilder.build(
             organizations = snapshot.organizations,
             collections = snapshot.collections,
@@ -174,13 +174,13 @@ fun VaultListScreen(
         )
     }
 
-    val searchResults = remember(snapshot.items, query, sortMode) {
+    val searchResults = remember(snapshot.items, query, sortMode, i18n.locale) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) emptyList()
         else snapshot.items.filter { item ->
             item.archivedDate.isNullOrBlank() && !VaultTemplates.isTemplateDefinition(item) && (
                 item.name.lowercase().contains(q) ||
-                    item.subtitle(i18n.isEn).lowercase().contains(q) ||
+                    item.subtitle(i18n).lowercase().contains(q) ||
                     item.notes.lowercase().contains(q) ||
                     item.fields.any { !it.name.startsWith("aw:") && it.value.lowercase().contains(q) } ||
                     (item.login?.uris?.any { it.lowercase().contains(q) } == true)
@@ -235,7 +235,7 @@ fun VaultListScreen(
                             allTemplates.forEach { tpl ->
                                 val accent = tpl.accentColor()
                                 DropdownMenuItem(
-                                    text = { Text(tpl.displayName(i18n.isEn), fontSize = 13.5.sp) },
+                                    text = { Text(tpl.displayName(i18n), fontSize = 13.5.sp) },
                                     leadingIcon = {
                                         Box(
                                             modifier = Modifier
@@ -720,12 +720,12 @@ fun VaultListScreen(
                                             val accent = tpl.accentColor()
                                             DirectoryRow(
                                                 icon = tpl.iconVector(),
-                                                label = tpl.displayName(i18n.isEn),
+                                                label = tpl.displayName(i18n),
                                                 count = templateCounts[tpl.id] ?: 0,
                                                 iconTint = accent,
                                                 tintedBadge = true,
                                                 onClick = {
-                                                    onOpenBucket(VaultBucket.Template(tpl.id, tpl.displayName(i18n.isEn)))
+                                                    onOpenBucket(VaultBucket.Template(tpl.id, tpl.displayName(i18n)))
                                                 },
                                             )
                                         }
@@ -994,7 +994,7 @@ fun VaultBucketScreen(
         VaultBucket.Trash -> i18n.l("回收站", "Trash")
     }
 
-    val items = remember(snapshot.items, snapshot.trashedItems, bucket, query, sortMode) {
+    val items = remember(snapshot.items, snapshot.trashedItems, bucket, query, sortMode, i18n.locale) {
         val base = when (bucket) {
             VaultBucket.Trash -> snapshot.trashedItems.filter { !VaultTemplates.isTemplateDefinition(it) }
             VaultBucket.Archive -> snapshot.items.filter { !VaultTemplates.isTemplateDefinition(it) && !it.archivedDate.isNullOrBlank() }
@@ -1017,7 +1017,7 @@ fun VaultBucketScreen(
         val q = query.trim().lowercase()
         val list = if (q.isEmpty()) base else base.filter { item ->
             item.name.lowercase().contains(q) ||
-                item.subtitle(i18n.isEn).lowercase().contains(q) ||
+                item.subtitle(i18n).lowercase().contains(q) ||
                 (item.login?.uris?.any { it.lowercase().contains(q) } == true)
         }
         list.sortedWith(vaultOrder(sortMode))
@@ -1110,7 +1110,7 @@ fun VaultBucketScreen(
                             allTemplates.forEach { tpl ->
                                 val accent = tpl.accentColor()
                                 DropdownMenuItem(
-                                    text = { Text(tpl.displayName(i18n.isEn), fontSize = 13.5.sp) },
+                                    text = { Text(tpl.displayName(i18n), fontSize = 13.5.sp) },
                                     leadingIcon = {
                                         Box(
                                             modifier = Modifier
@@ -1205,7 +1205,7 @@ fun VaultBucketScreen(
                                     VaultItemIcon(item = item, iconBaseUrl = iconBaseUrl, showFavicons = showFavicons, size = 32.dp)
                                     Column(Modifier.weight(1f)) {
                                         Text(item.name, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(item.subtitle(i18n.isEn), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(item.subtitle(i18n), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     IconButton(onClick = { onRestoreItem(item.id) }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Default.RestoreFromTrash, i18n.l("恢复", "Restore"), tint = AsterBlue, modifier = Modifier.size(18.dp))
@@ -1282,7 +1282,7 @@ private fun VaultItemRow(
                     }
                 }
                 Text(
-                    text = item.subtitle(i18n.isEn),
+                    text = item.subtitle(i18n),
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1950,13 +1950,13 @@ fun ItemDetailScreen(
 
             // CUSTOM & TEMPLATE FIELDS (hides internal `aw:` metadata keys; renders numbered grid for Seed Phrase)
             val displayFields = item.fields.filter { !it.name.startsWith("aw:") }
+            val resolvedBuiltinTpl = resolvedTplId?.let { tid -> VaultTemplates.builtins.firstOrNull { it.id == tid } }
             if (displayFields.isNotEmpty()) {
                 CompactCard {
                     Column(Modifier.padding(vertical = 4.dp)) {
                         Text(
                             if (resolvedTplId != null) {
-                                val tpl = VaultTemplates.builtins.firstOrNull { it.id == resolvedTplId }
-                                tpl?.displayName(i18n.isEn) ?: i18n.l("模板字段", "Template Fields")
+                                resolvedBuiltinTpl?.displayName(i18n) ?: i18n.l("模板字段", "Template Fields")
                             } else {
                                 i18n.l("自定义字段 (${displayFields.size})", "Custom Fields (${displayFields.size})")
                             },
@@ -2020,18 +2020,22 @@ fun ItemDetailScreen(
                                     }
                                 }
                             } else {
+                                val fieldLabel = resolvedBuiltinTpl?.fields
+                                    ?.firstOrNull { it.name.equals(f.name, ignoreCase = true) }
+                                    ?.displayLabel(i18n)
+                                    ?: f.name.ifBlank { i18n.l("自定义字段 #${idx + 1}", "Field #${idx + 1}") }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(enabled = !isLinked) {
-                                            onCopySecret(f.name.ifBlank { i18n.l("自定义字段", "Field") }, f.value)
+                                            onCopySecret(fieldLabel, f.value)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            f.name.ifBlank { i18n.l("自定义字段 #${idx + 1}", "Field #${idx + 1}") },
+                                            fieldLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -2059,7 +2063,7 @@ fun ItemDetailScreen(
                                     }
                                     if (!isLinked) {
                                         IconButton(
-                                            onClick = { onCopySecret(f.name.ifBlank { i18n.l("自定义字段", "Field") }, f.value) },
+                                            onClick = { onCopySecret(fieldLabel, f.value) },
                                             modifier = Modifier.size(32.dp),
                                         ) {
                                             Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
@@ -2761,7 +2765,7 @@ fun ItemEditorScreen(
                     // 2. SECOND BLOCK: Compact Material 3 Dropdown for Item Type & Templates
                     if (initial == null) {
                         val activeTpl = selectedTemplateId?.let { tid -> templates.firstOrNull { it.id == tid } }
-                        val activeTypeLabel = activeTpl?.displayName(i18n.isEn) ?: when (cipherType) {
+                        val activeTypeLabel = activeTpl?.displayName(i18n) ?: when (cipherType) {
                             "Card" -> i18n.l("支付卡", "Card")
                             "Identity" -> i18n.l("身份资料", "Identity")
                             "SecureNote" -> i18n.l("安全笔记", "Secure Note")
@@ -2826,7 +2830,7 @@ fun ItemEditorScreen(
                                         },
                                         text = {
                                             Text(
-                                                tpl.displayName(i18n.isEn),
+                                                tpl.displayName(i18n),
                                                 fontSize = 13.5.sp,
                                                 fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (isSel) AsterBlue else MaterialTheme.colorScheme.onSurface,
@@ -3507,14 +3511,14 @@ fun ItemEditorScreen(
                 CompactCard {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            activeTplSpec.displayName(i18n.isEn),
+                            activeTplSpec.displayName(i18n),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AsterBlue,
                         )
                         activeTplSpec.fields.forEach { tf ->
                             val cur = customFields.firstOrNull { it.name.equals(tf.name, ignoreCase = true) }?.value ?: ""
-                            val lbl = if (i18n.isEn) tf.labelEn else tf.labelZh
+                            val lbl = tf.displayLabel(i18n)
                             val isPin = tf.name.contains("pin", ignoreCase = true)
                             val canGen = activeTplSpec.id != "crypto_wallet" && tf.fieldType == 1 &&
                                 (tf.name.contains("password", ignoreCase = true) || isPin)

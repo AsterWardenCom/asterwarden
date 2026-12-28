@@ -133,19 +133,19 @@ data class VaultItem(
     val deletedDate: String? = null,
     val archivedDate: String? = null,
 ) {
-    fun subtitle(isEn: Boolean): String = when (cipherType) {
-        "Login" -> login?.username?.ifBlank { login.uris.firstOrNull() } ?: if (isEn) "Login" else "登录账号"
+    fun subtitle(i18n: AppI18n): String = when (cipherType) {
+        "Login" -> login?.username?.ifBlank { login.uris.firstOrNull() } ?: i18n.l("登录账号", "Login")
         "Card" -> {
             val digits = card?.number?.filter { it.isDigit() }.orEmpty()
             val last4 = digits.takeLast(4)
-            val fallback = if (isEn) "Card" else "银行卡"
+            val fallback = i18n.l("银行卡", "Card")
             if (last4.isNotEmpty()) "${card?.brand?.ifBlank { fallback } ?: fallback} · •••• $last4"
             else card?.brand?.ifBlank { fallback } ?: fallback
         }
         "Identity" -> identity?.email?.ifBlank {
             listOfNotNull(identity.firstName.ifBlank { null }, identity.lastName.ifBlank { null }).joinToString(" ")
-        }?.ifBlank { if (isEn) "Identity" else "身份资料" } ?: if (isEn) "Identity" else "身份资料"
-        "SshKey" -> sshKey?.keyFingerprint?.ifBlank { sshKey.publicKey.take(32) } ?: if (isEn) "SSH Key" else "SSH 密钥"
+        }?.ifBlank { i18n.l("身份资料", "Identity") } ?: i18n.l("身份资料", "Identity")
+        "SshKey" -> sshKey?.keyFingerprint?.ifBlank { sshKey.publicKey.take(32) } ?: i18n.l("SSH 密钥", "SSH Key")
         else -> {
             val tplId = VaultTemplates.resolveTemplateId(this)
             if (tplId != null) {
@@ -153,14 +153,16 @@ data class VaultItem(
                     !it.hidden && it.fieldType == 0 && !it.name.startsWith("aw:") && it.value.isNotBlank()
                 }?.value
                 primaryVal
-                    ?: VaultTemplates.builtins.firstOrNull { it.id == tplId }?.displayName(isEn)
+                    ?: VaultTemplates.builtins.firstOrNull { it.id == tplId }?.displayName(i18n)
                     ?: tplId.removePrefix(CUSTOM_TEMPLATE_PREFIX)
             } else {
-                notes.lineSequence().firstOrNull()?.ifBlank { if (isEn) "Secure Note" else "安全笔记" }
-                    ?: if (isEn) "Secure Note" else "安全笔记"
+                notes.lineSequence().firstOrNull()?.ifBlank { i18n.l("安全笔记", "Secure Note") }
+                    ?: i18n.l("安全笔记", "Secure Note")
             }
         }
     }
+
+    fun subtitle(isEn: Boolean): String = subtitle(AppI18n(if (isEn) "en" else "zh-CN"))
 }
 
 @Serializable

@@ -147,6 +147,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "24 mots (256-bit)",
     "de": "24 Wörter (256-Bit)"
   },
+  "2FA Recommended": {
+    "zh-TW": "建議啟用 2FA",
+    "ja": "2FA の有効化を推奨",
+    "ko": "2FA 권장",
+    "es": "2FA recomendado",
+    "fr": "2FA recommandée",
+    "de": "2FA empfohlen"
+  },
   "2FA Recovery Codes": {
     "zh-TW": "2FA 救援代碼",
     "ja": "2FA リカバリーコード",
@@ -259,6 +267,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "7 jours",
     "de": "7 Tage"
   },
+  "A local SSH / Git process is requesting a signature using this key": {
+    "zh-TW": "本機 SSH / Git 程序正在請求使用此金鑰進行簽章",
+    "ja": "ローカルの SSH / Git プロセスがこの鍵での署名を要求しています",
+    "ko": "로컬 SSH / Git 프로세스가 이 키로 서명을 요청하고 있습니다",
+    "es": "Un proceso local de SSH / Git solicita una firma con esta clave",
+    "fr": "Un processus local SSH / Git demande une signature avec cette clé",
+    "de": "Ein lokaler SSH-/Git-Prozess fordert eine Signatur mit diesem Schlüssel an"
+  },
+  "A one-time new device verification code has been sent to your email. Enter it to continue.": {
+    "zh-TW": "已將新裝置一次性驗證碼傳送至您的電子郵件，請輸入以繼續。",
+    "ja": "新しいデバイス用の一回限りの認証コードをメールに送信しました。続行するには入力してください。",
+    "ko": "새 기기 일회용 인증 코드가 이메일로 전송되었습니다. 계속하려면 입력하세요.",
+    "es": "Se ha enviado un código de verificación de un solo uso para nuevo dispositivo a tu correo. Introdúcelo para continuar.",
+    "fr": "Un code de vérification à usage unique pour nouvel appareil a été envoyé à votre e-mail. Saisissez-le pour continuer.",
+    "de": "Ein einmaliger Bestätigungscode für neue Geräte wurde an deine E-Mail gesendet. Gib ihn ein, um fortzufahren."
+  },
   "API Credential": {
     "zh-TW": "API 憑證",
     "ja": "API 認証情報",
@@ -282,6 +306,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Acceso denegado (403).",
     "fr": "Accès refusé (403).",
     "de": "Zugriff verweigert (403)."
+  },
+  "Access password (optional)": {
+    "zh-TW": "存取密碼（選填）",
+    "ja": "アクセスパスワード（任意）",
+    "ko": "접근 비밀번호 (선택 사항)",
+    "es": "Contraseña de acceso (opcional)",
+    "fr": "Mot de passe d'accès (facultatif)",
+    "de": "Zugriffspasswort (optional)"
   },
   "Account": {
     "zh-TW": "帳號",
@@ -315,6 +347,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Numéro de compte",
     "de": "Kontonummer"
   },
+  "Account created! Signing in...": {
+    "zh-TW": "帳號建立成功！正在登入...",
+    "ja": "アカウントを作成しました！ログイン中...",
+    "ko": "계정이 생성되었습니다! 로그인 중...",
+    "es": "¡Cuenta creada! Iniciando sesión...",
+    "fr": "Compte créé ! Connexion en cours...",
+    "de": "Konto erstellt! Anmeldung läuft..."
+  },
+  "Accounts": {
+    "zh-TW": "帳號",
+    "ja": "アカウント",
+    "ko": "계정",
+    "es": "Cuentas",
+    "fr": "Comptes",
+    "de": "Konten"
+  },
   "Accounts & Desktop Sync": {
     "zh-TW": "多帳號與桌面版同步",
     "ja": "アカウントとデスクトップ連携",
@@ -322,6 +370,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Cuentas y sincronización con escritorio",
     "fr": "Comptes et synchronisation bureau",
     "de": "Konten & Desktop-Synchronisierung"
+  },
+  "Accounts sharing this password": {
+    "zh-TW": "共用此密碼的帳號",
+    "ja": "このパスワードを共有しているアカウント",
+    "ko": "이 비밀번호를 공유하는 계정",
+    "es": "Cuentas que comparten esta contraseña",
+    "fr": "Comptes partageant ce mot de passe",
+    "de": "Konten, die dieses Passwort teilen"
+  },
+  "Action recommended for weak passwords": {
+    "zh-TW": "建議處理弱密碼",
+    "ja": "弱いパスワードへの対処を推奨します",
+    "ko": "취약한 비밀번호에 대한 조치가 권장됩니다",
+    "es": "Se recomienda actuar sobre las contraseñas débiles",
+    "fr": "Action recommandée pour les mots de passe faibles",
+    "de": "Maßnahmen für schwache Passwörter empfohlen"
   },
   "Active": {
     "zh-TW": "目前使用",
@@ -347,6 +411,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Ajouter un champ",
     "de": "Feld hinzufügen"
   },
+  "Add URL": {
+    "zh-TW": "新增 URL",
+    "ja": "URL を追加",
+    "ko": "URL 추가",
+    "es": "Añadir URL",
+    "fr": "Ajouter une URL",
+    "de": "URL hinzufügen"
+  },
+  "Add Website": {
+    "zh-TW": "新增網站",
+    "ja": "ウェブサイトを追加",
+    "ko": "웹사이트 추가",
+    "es": "Agregar sitio web",
+    "fr": "Ajouter un site web",
+    "de": "Website hinzufügen"
+  },
   "Add a secure note…": {
     "zh-TW": "新增安全筆記…",
     "ja": "セキュアノートを追加…",
@@ -354,6 +434,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Añadir nota segura…",
     "fr": "Ajouter une note sécurisée…",
     "de": "Sichere Notiz hinzufügen…"
+  },
+  "Add login": {
+    "zh-TW": "新增登入帳號",
+    "ja": "ログインを追加",
+    "ko": "로그인 추가",
+    "es": "Añadir inicio de sesión",
+    "fr": "Ajouter un identifiant",
+    "de": "Login hinzufügen"
   },
   "Added aw to User PATH. Open a new terminal and run aw status.": {
     "zh-TW": "已將 aw 加入使用者 PATH。請開啟新終端機並執行 aw status。",
@@ -387,6 +475,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Options supplémentaires",
     "de": "Zusätzliche Optionen"
   },
+  "Address": {
+    "zh-TW": "地址",
+    "ja": "住所",
+    "ko": "주소",
+    "es": "Dirección",
+    "fr": "Adresse",
+    "de": "Adresse"
+  },
+  "Address 1": {
+    "zh-TW": "地址 1",
+    "ja": "住所 1",
+    "ko": "주소 1",
+    "es": "Dirección 1",
+    "fr": "Adresse 1",
+    "de": "Adresse 1"
+  },
+  "Address 2": {
+    "zh-TW": "地址 2",
+    "ja": "住所 2",
+    "ko": "주소 2",
+    "es": "Dirección 2",
+    "fr": "Adresse 2",
+    "de": "Adresse 2"
+  },
+  "Address 3": {
+    "zh-TW": "地址 3",
+    "ja": "住所 3",
+    "ko": "주소 3",
+    "es": "Dirección 3",
+    "fr": "Adresse 3",
+    "de": "Adresse 3"
+  },
   "Admin Password": {
     "zh-TW": "管理員密碼",
     "ja": "管理者パスワード",
@@ -403,6 +523,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Nom d’utilisateur admin",
     "de": "Admin-Benutzername"
   },
+  "All accounts are well protected": {
+    "zh-TW": "所有帳號均受到良好保護",
+    "ja": "すべてのアカウントが適切に保護されています",
+    "ko": "모든 계정이 안전하게 보호되고 있습니다",
+    "es": "Todas las cuentas están bien protegidas",
+    "fr": "Tous les comptes sont bien protégés",
+    "de": "Alle Konten sind gut geschützt"
+  },
   "All good": {
     "zh-TW": "狀態良好",
     "ja": "問題なし",
@@ -410,6 +538,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Todo en orden",
     "fr": "Tout est bon",
     "de": "Alles in Ordnung"
+  },
+  "Allow this extension to request desktop unlock?": {
+    "zh-TW": "要允許此擴充功能請求桌面解鎖嗎？",
+    "ja": "この拡張機能からのデスクトップロック解除リクエストを許可しますか？",
+    "ko": "이 확장 프로그램이 데스크톱 잠금 해제를 요청하도록 허용하시겠습니까?",
+    "es": "¿Permitir que esta extensión solicite el desbloqueo de escritorio?",
+    "fr": "Autoriser cette extension à demander le déverrouillage du bureau ?",
+    "de": "Dieser Erweiterung erlauben, das Entsperren über die Desktop-App anzufordern?"
   },
   "Anonymously fetches static version metadata and enforces SHA-256 verification before install": {
     "zh-TW": "僅匿名取得靜態版本中繼資料，並在安裝前強制執行 SHA-256 驗證",
@@ -458,6 +594,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Aprueba solicitudes de «Iniciar sesión con dispositivo» de otros clientes",
     "fr": "Approuver les demandes « Connexion avec l'appareil » d'autres clients",
     "de": "Anfragen zur „Anmeldung mit Gerät“ von anderen Clients genehmigen"
+  },
+  "Approve Signature": {
+    "zh-TW": "核准簽章",
+    "ja": "署名を承認",
+    "ko": "서명 승인",
+    "es": "Aprobar firma",
+    "fr": "Approuver la signature",
+    "de": "Signatur genehmigen"
+  },
+  "Approve only if you initiated pairing in Aster Warden and the extension ID matches.\n": {
+    "zh-TW": "僅在您剛從 Aster Warden 擴充功能發起配對且 ID 一致時才允許。\n",
+    "ja": "Aster Warden でペアリングを開始し、拡張機能 ID が一致する場合のみ承認してください。\n",
+    "ko": "Aster Warden에서 페어링을 시작했고 확장 프로그램 ID가 일치하는 경우에만 승인하세요.\n",
+    "es": "Aprueba solo si iniciaste el emparejamiento en Aster Warden y el ID de la extensión coincide.\n",
+    "fr": "N'approuvez que si vous avez lancé l'appairage dans Aster Warden et que l'ID d'extension correspond.\n",
+    "de": "Nur genehmigen, wenn Sie die Kopplung in Aster Warden gestartet haben und die Erweiterungs-ID übereinstimmt.\n"
+  },
+  "Approved SSH key signature": {
+    "zh-TW": "已核准 SSH 金鑰簽章",
+    "ja": "SSH 鍵の署名を承認しました",
+    "ko": "SSH 키 서명이 승인되었습니다",
+    "es": "Firma de clave SSH aprobada",
+    "fr": "Signature de clé SSH approuvée",
+    "de": "SSH-Schlüsselsignatur genehmigt"
   },
   "Approved device login": {
     "zh-TW": "已核准裝置登入",
@@ -563,6 +723,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Aster Warden — Client Rust open source pour Bitwarden & Vaultwarden",
     "de": "Aster Warden — Open-Source-Rust-Client für Bitwarden & Vaultwarden"
   },
+  "Attach File": {
+    "zh-TW": "附加檔案",
+    "ja": "ファイルを添付",
+    "ko": "파일 첨부",
+    "es": "Adjuntar archivo",
+    "fr": "Joindre un fichier",
+    "de": "Datei anhängen"
+  },
   "Attach file": {
     "zh-TW": "附加檔案",
     "ja": "ファイルを添付",
@@ -571,6 +739,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Joindre un fichier",
     "de": "Datei anhängen"
   },
+  "Attachment decrypted and saved to": {
+    "zh-TW": "附件已解密並儲存至",
+    "ja": "添付ファイルを復号して保存しました",
+    "ko": "첨부 파일이 복호화되어 저장됨",
+    "es": "Archivo adjunto descifrado y guardado en",
+    "fr": "Pièce jointe déchiffrée et enregistrée dans",
+    "de": "Anhang entschlüsselt und gespeichert unter"
+  },
+  "Attachment deleted": {
+    "zh-TW": "附件已刪除",
+    "ja": "添付ファイルを削除しました",
+    "ko": "첨부 파일 삭제됨",
+    "es": "Archivo adjunto eliminado",
+    "fr": "Pièce jointe supprimée",
+    "de": "Anhang gelöscht"
+  },
+  "Attachment download failed": {
+    "zh-TW": "附件下載失敗",
+    "ja": "添付ファイルのダウンロードに失敗しました",
+    "ko": "첨부 파일 다운로드 실패",
+    "es": "Error al descargar el archivo adjunto",
+    "fr": "Échec du téléchargement de la pièce jointe",
+    "de": "Herunterladen des Anhangs fehlgeschlagen"
+  },
+  "Attachment upload failed": {
+    "zh-TW": "附件上傳失敗",
+    "ja": "添付ファイルのアップロードに失敗しました",
+    "ko": "첨부 파일 업로드 실패",
+    "es": "Error al subir el archivo adjunto",
+    "fr": "Échec de l'envoi de la pièce jointe",
+    "de": "Hochladen des Anhangs fehlgeschlagen"
+  },
   "Authenticating with server...": {
     "zh-TW": "正在與伺服器進行驗證...",
     "ja": "サーバーで認証中...",
@@ -578,6 +778,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Autenticando con el servidor...",
     "fr": "Authentification auprès du serveur...",
     "de": "Authentifizierung beim Server..."
+  },
+  "Authenticator App (TOTP)": {
+    "zh-TW": "驗證器 App (TOTP)",
+    "ja": "認証アプリ (TOTP)",
+    "ko": "인증 앱 (TOTP)",
+    "es": "Aplicación de autenticación (TOTP)",
+    "fr": "Application d'authentification (TOTP)",
+    "de": "Authenticator-App (TOTP)"
+  },
+  "Authenticator TOTP": {
+    "zh-TW": "驗證器 TOTP",
+    "ja": "認証アプリ TOTP",
+    "ko": "인증 앱 TOTP",
+    "es": "Autenticador TOTP",
+    "fr": "Authentificateur TOTP",
+    "de": "Authenticator TOTP"
   },
   "Authenticator secret": {
     "zh-TW": "驗證器金鑰",
@@ -627,6 +843,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Remplir la page actuelle",
     "de": "Aktuelle Seite automatisch ausfüllen"
   },
+  "Autofilled": {
+    "zh-TW": "已自動填入",
+    "ja": "自動入力しました",
+    "ko": "자동 입력 완료",
+    "es": "Autocompletado",
+    "fr": "Saisie automatique effectuée",
+    "de": "Automatisch ausgefüllt"
+  },
+  "Autofilled & copied 2FA code": {
+    "zh-TW": "已自動填入並複製 2FA 驗證碼",
+    "ja": "自動入力し 2FA コードをコピーしました",
+    "ko": "자동 입력 및 2FA 코드 복사 완료",
+    "es": "Autocompletado y código 2FA copiado",
+    "fr": "Saisie automatique effectuée et code 2FA copié",
+    "de": "Automatisch ausgefüllt & 2FA-Code kopiert"
+  },
   "Automatically check for updates": {
     "zh-TW": "自動檢查更新",
     "ja": "アップデートを自動確認",
@@ -658,6 +890,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Frase de contraseña BIP-39 (opcional)",
     "fr": "Phrase secrète BIP-39 (facultative)",
     "de": "BIP-39-Passphrase (optional)"
+  },
+  "Back": {
+    "zh-TW": "返回",
+    "ja": "戻る",
+    "ko": "뒤로",
+    "es": "Atrás",
+    "fr": "Retour",
+    "de": "Zurück"
+  },
+  "Back to Settings": {
+    "zh-TW": "返回設定",
+    "ja": "設定に戻る",
+    "ko": "설정으로 돌아가기",
+    "es": "Volver a Configuración",
+    "fr": "Retour aux Paramètres",
+    "de": "Zurück zu den Einstellungen"
   },
   "Back to current account": {
     "zh-TW": "返回目前帳號",
@@ -707,6 +955,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Nom de la banque",
     "de": "Bankname"
   },
+  "Base Domain": {
+    "zh-TW": "基礎網域",
+    "ja": "ベースドメイン",
+    "ko": "기본 도메인",
+    "es": "Dominio base",
+    "fr": "Domaine de base",
+    "de": "Basisdomain"
+  },
+  "Base domain": {
+    "zh-TW": "基礎網域",
+    "ja": "ベースドメイン",
+    "ko": "기본 도메인",
+    "es": "Dominio base",
+    "fr": "Domaine de base",
+    "de": "Basisdomain"
+  },
   "Biometric & PIN Quick Unlock": {
     "zh-TW": "生物辨識與 PIN 碼快速解鎖",
     "ja": "生体認証と PIN クイックロック解除",
@@ -714,6 +978,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Desbloqueo rápido biométrico y con PIN",
     "fr": "Déverrouillage rapide biométrique et par PIN",
     "de": "Biometrie- & PIN-Schnellentsperrung"
+  },
+  "Biometric Unlock (OS user-bound)": {
+    "zh-TW": "生物辨識解鎖（綁定系統使用者）",
+    "ja": "生体認証ロック解除（OS ユーザー紐付け）",
+    "ko": "생체 인식 잠금 해제 (OS 사용자 연결)",
+    "es": "Desbloqueo biométrico (vinculado al usuario del SO)",
+    "fr": "Déverrouillage biométrique (lié à l'utilisateur du système)",
+    "de": "Biometrisches Entsperren (an OS-Benutzer gebunden)"
+  },
+  "Biometric unlock disabled": {
+    "zh-TW": "已停用生物辨識解鎖",
+    "ja": "生体認証ロック解除を無効にしました",
+    "ko": "생체 인식 잠금 해제가 비활성화되었습니다",
+    "es": "Desbloqueo biométrico desactivado",
+    "fr": "Déverrouillage biométrique désactivé",
+    "de": "Biometrisches Entsperren deaktiviert"
+  },
+  "Biometric unlock enabled": {
+    "zh-TW": "已啟用生物辨識解鎖",
+    "ja": "生体認証ロック解除を有効にしました",
+    "ko": "생체 인식 잠금 해제가 활성화되었습니다",
+    "es": "Desbloqueo biométrico activado",
+    "fr": "Déverrouillage biométrique activé",
+    "de": "Biometrisches Entsperren aktiviert"
   },
   "Biometric unlock failed": {
     "zh-TW": "生物辨識解鎖失敗",
@@ -779,6 +1067,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Agence",
     "de": "Filiale"
   },
+  "Brand": {
+    "zh-TW": "發卡機構",
+    "ja": "ブランド",
+    "ko": "브랜드",
+    "es": "Marca",
+    "fr": "Marque",
+    "de": "Marke"
+  },
+  "Breach check failed": {
+    "zh-TW": "外洩檢查失敗",
+    "ja": "漏洩チェックに失敗しました",
+    "ko": "유출 검사에 실패했습니다",
+    "es": "Error al comprobar filtraciones",
+    "fr": "Échec de la vérification des fuites",
+    "de": "Prüfung auf Datenlecks fehlgeschlagen"
+  },
+  "Breached": {
+    "zh-TW": "已外洩",
+    "ja": "漏洩済み",
+    "ko": "유출됨",
+    "es": "Filtradas",
+    "fr": "Compromis",
+    "de": "Geleakt"
+  },
+  "Breached passwords found, please change them immediately": {
+    "zh-TW": "發現已外洩的密碼，請立即變更",
+    "ja": "漏洩したパスワードが見つかりました。すぐに変更してください",
+    "ko": "유출된 비밀번호가 발견되었습니다. 즉시 변경해 주세요",
+    "es": "Se encontraron contraseñas filtradas; cámbialas de inmediato",
+    "fr": "Des mots de passe compromis ont été détectés, veuillez les modifier immédiatement",
+    "de": "Kompromittierte Passwörter gefunden – bitte umgehend ändern"
+  },
+  "Built-in": {
+    "zh-TW": "內建範本",
+    "ja": "組み込み",
+    "ko": "기본 제공",
+    "es": "Integrado",
+    "fr": "Intégré",
+    "de": "Integriert"
+  },
   "Built-in OpenSSH Agent (Approval Prompt)": {
     "zh-TW": "內建 OpenSSH Agent（核准提示）",
     "ja": "内蔵 OpenSSH Agent（承認プロンプト）",
@@ -786,6 +1114,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "OpenSSH Agent integrado (aviso de aprobación)",
     "fr": "OpenSSH Agent intégré (demande d'approbation)",
     "de": "Integrierter OpenSSH-Agent (Freigabeaufforderung)"
+  },
+  "Built-in SSH Agent started": {
+    "zh-TW": "已啟動內建 SSH Agent",
+    "ja": "内蔵 SSH Agent を起動しました",
+    "ko": "내장 SSH Agent가 시작되었습니다",
+    "es": "SSH Agent integrado iniciado",
+    "fr": "SSH Agent intégré démarré",
+    "de": "Integrierter SSH Agent gestartet"
+  },
+  "Bundled at": {
+    "zh-TW": "內建位置",
+    "ja": "同梱場所",
+    "ko": "내장 위치",
+    "es": "Incluido en",
+    "fr": "Intégré dans",
+    "de": "Gebündelt unter"
   },
   "CSPRNG Password, Passphrase & Username Generator": {
     "zh-TW": "CSPRNG 密碼、密碼片語與使用者名稱產生器",
@@ -802,6 +1146,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Cancelar",
     "fr": "Annuler",
     "de": "Abbrechen"
+  },
+  "Cancel Verification": {
+    "zh-TW": "取消驗證",
+    "ja": "認証をキャンセル",
+    "ko": "인증 취소",
+    "es": "Cancelar verificación",
+    "fr": "Annuler la vérification",
+    "de": "Verifizierung abbrechen"
   },
   "Cannot copy. Open the main window.": {
     "zh-TW": "無法複製，請開啟主視窗。",
@@ -835,6 +1187,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Carte",
     "de": "Karte"
   },
+  "Card Number": {
+    "zh-TW": "卡號",
+    "ja": "カード番号",
+    "ko": "카드 번호",
+    "es": "Número de tarjeta",
+    "fr": "Numéro de carte",
+    "de": "Kartennummer"
+  },
+  "Cardholder": {
+    "zh-TW": "持卡人",
+    "ja": "カード名義人",
+    "ko": "카드 소유자",
+    "es": "Titular",
+    "fr": "Titulaire",
+    "de": "Karteninhaber"
+  },
+  "Cardholder Name": {
+    "zh-TW": "持卡人姓名",
+    "ja": "カード名義人",
+    "ko": "카드 소유자 이름",
+    "es": "Nombre del titular",
+    "fr": "Nom du titulaire",
+    "de": "Name des Karteninhabers"
+  },
   "Catch-all email": {
     "zh-TW": "全收電子郵件",
     "ja": "キャッチオールメール",
@@ -850,6 +1226,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Categorías",
     "fr": "Catégories",
     "de": "Kategorien"
+  },
+  "Check Password Breaches (HIBP)": {
+    "zh-TW": "檢查密碼外洩 (HIBP)",
+    "ja": "パスワード漏洩をチェック (HIBP)",
+    "ko": "비밀번호 유출 검사 (HIBP)",
+    "es": "Comprobar filtraciones de contraseñas (HIBP)",
+    "fr": "Vérifier les fuites de mots de passe (HIBP)",
+    "de": "Passwörter auf Datenlecks prüfen (HIBP)"
   },
   "Check for Updates": {
     "zh-TW": "檢查更新",
@@ -891,6 +1275,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Choisir un fichier",
     "de": "Datei auswählen"
   },
+  "Choose File for Encrypted Send": {
+    "zh-TW": "選擇要透過加密 Send 分享的檔案",
+    "ja": "暗号化 Send で共有するファイルを選択",
+    "ko": "암호화 Send로 공유할 파일 선택",
+    "es": "Elegir archivo para Send cifrado",
+    "fr": "Choisir un fichier pour le Send chiffré",
+    "de": "Datei für verschlüsselten Send auswählen"
+  },
   "Choose Vault Export Location": {
     "zh-TW": "選擇密碼庫匯出位置",
     "ja": "保管庫のエクスポート先を選択",
@@ -907,6 +1299,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Appairage biométrique Chrome / Edge (Native Messaging)",
     "de": "Chrome- / Edge-Biometriekopplung (Native Messaging)"
   },
+  "Chrome / Edge Native Messaging paired!": {
+    "zh-TW": "Chrome / Edge Native Messaging 配對成功！",
+    "ja": "Chrome / Edge Native Messaging をペアリングしました！",
+    "ko": "Chrome / Edge Native Messaging이 페어링되었습니다!",
+    "es": "¡Chrome / Edge Native Messaging emparejado!",
+    "fr": "Chrome / Edge Native Messaging associé !",
+    "de": "Chrome / Edge Native Messaging gekoppelt!"
+  },
   "Cipher Protocol": {
     "zh-TW": "密文協定",
     "ja": "暗号プロトコル",
@@ -914,6 +1314,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Protocolo de cifrado",
     "fr": "Protocole de chiffrement",
     "de": "Verschlüsselungsprotokoll"
+  },
+  "City": {
+    "zh-TW": "城市",
+    "ja": "市区町村",
+    "ko": "도시",
+    "es": "Ciudad",
+    "fr": "Ville",
+    "de": "Stadt"
+  },
+  "City / State": {
+    "zh-TW": "城市 / 州省",
+    "ja": "市区町村 / 都道府県",
+    "ko": "시 / 도",
+    "es": "Ciudad / Estado",
+    "fr": "Ville / État",
+    "de": "Stadt / Bundesland"
   },
   "Clear": {
     "zh-TW": "清除",
@@ -1003,6 +1419,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Efface le cache chiffré local dans ce navigateur.",
     "de": "Löscht den lokalen verschlüsselten Cache in diesem Browser."
   },
+  "Click below to send a verification code to": {
+    "zh-TW": "點擊下方以傳送驗證碼至",
+    "ja": "下をクリックして確認コードを送信：",
+    "ko": "아래를 클릭하여 다음 주소로 인증 코드 전송:",
+    "es": "Haz clic abajo para enviar un código de verificación a",
+    "fr": "Cliquez ci-dessous pour envoyer un code de vérification à",
+    "de": "Klicken Sie unten, um einen Verifizierungscode zu senden an"
+  },
+  "Click the button to choose a local file...": {
+    "zh-TW": "點擊按鈕以選擇本機檔案...",
+    "ja": "ボタンをクリックしてローカルファイルを選択...",
+    "ko": "버튼을 클릭하여 로컬 파일을 선택하세요...",
+    "es": "Haz clic en el botón para elegir un archivo local...",
+    "fr": "Cliquez sur le bouton pour choisir un fichier local...",
+    "de": "Klicke auf die Schaltfläche, um eine lokale Datei auszuwählen..."
+  },
+  "Click to sign in": {
+    "zh-TW": "點擊登入",
+    "ja": "クリックしてサインイン",
+    "ko": "클릭하여 로그인",
+    "es": "Haz clic para iniciar sesión",
+    "fr": "Cliquer pour se connecter",
+    "de": "Zum Anmelden klicken"
+  },
   "Client Version": {
     "zh-TW": "用戶端版本",
     "ja": "クライアントバージョン",
@@ -1051,6 +1491,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Collections *",
     "de": "Sammlungen *"
   },
+  "Collections updated": {
+    "zh-TW": "集合已更新",
+    "ja": "コレクションを更新しました",
+    "ko": "컬렉션 업데이트됨",
+    "es": "Colecciones actualizadas",
+    "fr": "Collections mises à jour",
+    "de": "Sammlungen aktualisiert"
+  },
   "Command-Line Tool (aw CLI)": {
     "zh-TW": "命令列工具 (aw CLI)",
     "ja": "コマンドラインツール (aw CLI)",
@@ -1067,6 +1515,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Compact",
     "de": "Kompakt"
   },
+  "Company": {
+    "zh-TW": "公司",
+    "ja": "会社 / 組織",
+    "ko": "회사 / 조직",
+    "es": "Empresa",
+    "fr": "Entreprise",
+    "de": "Unternehmen"
+  },
   "Compatible with 1Password CSV import": {
     "zh-TW": "相容於 1Password CSV 匯入格式",
     "ja": "1Password CSV インポート互換",
@@ -1075,6 +1531,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Compatible avec l'import CSV 1Password",
     "de": "Kompatibel mit 1Password-CSV-Import"
   },
+  "Compatible with Bitwarden Cloud & Self-Hosted Vaultwarden": {
+    "zh-TW": "相容 Bitwarden Cloud 與自架 Vaultwarden",
+    "ja": "Bitwarden Cloud およびセルフホスト Vaultwarden に対応",
+    "ko": "Bitwarden Cloud 및 셀프 호스팅 Vaultwarden 호환",
+    "es": "Compatible con Bitwarden Cloud y Vaultwarden autoalojado",
+    "fr": "Compatible avec Bitwarden Cloud et Vaultwarden auto-hébergé",
+    "de": "Kompatibel mit Bitwarden Cloud & selbst gehostetem Vaultwarden"
+  },
   "Compatible with Chrome / Edge browsers": {
     "zh-TW": "相容於 Chrome / Edge 瀏覽器",
     "ja": "Chrome / Edge ブラウザ互換",
@@ -1082,6 +1546,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Compatible con navegadores Chrome / Edge",
     "fr": "Compatible avec les navigateurs Chrome / Edge",
     "de": "Kompatibel mit Chrome- / Edge-Browsern"
+  },
+  "Complete security key verification in Windows Security...": {
+    "zh-TW": "請在 Windows 安全性中完成安全金鑰驗證...",
+    "ja": "Windows セキュリティでセキュリティキーの認証を完了してください...",
+    "ko": "Windows 보안에서 보안 키 인증을 완료하세요...",
+    "es": "Completa la verificación de la clave de seguridad en Seguridad de Windows...",
+    "fr": "Terminez la vérification de la clé de sécurité dans Sécurité Windows...",
+    "de": "Schließe die Sicherheitsschlüssel-Verifizierung in Windows-Sicherheit ab..."
   },
   "Compressed / Base58 Public Key": {
     "zh-TW": "壓縮公鑰 / Base58 公鑰",
@@ -1155,6 +1627,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Copier .env",
     "de": ".env kopieren"
   },
+  "Copy 2FA code": {
+    "zh-TW": "複製 2FA 驗證碼",
+    "ja": "2FA コードをコピー",
+    "ko": "2FA 코드 복사",
+    "es": "Copiar código 2FA",
+    "fr": "Copier le code 2FA",
+    "de": "2FA-Code kopieren"
+  },
   "Copy Argon2id Hash": {
     "zh-TW": "複製 Argon2id 雜湊",
     "ja": "Argon2id ハッシュをコピー",
@@ -1170,6 +1650,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Copiar cabecera Bearer",
     "fr": "Copier l’en-tête Bearer",
     "de": "Bearer-Header kopieren"
+  },
+  "Copy CVV": {
+    "zh-TW": "複製 CVV",
+    "ja": "CVV をコピー",
+    "ko": "CVV 복사",
+    "es": "Copiar CVV",
+    "fr": "Copier le CVV",
+    "de": "CVV kopieren"
   },
   "Copy Connection URI": {
     "zh-TW": "一鍵複製連線 URI",
@@ -1195,6 +1683,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Copier l'ID",
     "de": "ID kopieren"
   },
+  "Copy Link": {
+    "zh-TW": "複製連結",
+    "ja": "リンクをコピー",
+    "ko": "링크 복사",
+    "es": "Copiar enlace",
+    "fr": "Copier le lien",
+    "de": "Link kopieren"
+  },
   "Copy OTP": {
     "zh-TW": "複製驗證碼",
     "ja": "OTP をコピー",
@@ -1210,6 +1706,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Copiar frase",
     "fr": "Copier la phrase",
     "de": "Phrase kopieren"
+  },
+  "Copy Private Key": {
+    "zh-TW": "複製私鑰",
+    "ja": "秘密鍵をコピー",
+    "ko": "개인 키 복사",
+    "es": "Copiar clave privada",
+    "fr": "Copier la clé privée",
+    "de": "Privaten Schlüssel kopieren"
+  },
+  "Copy Public Key": {
+    "zh-TW": "複製公鑰",
+    "ja": "公開鍵をコピー",
+    "ko": "공개 키 복사",
+    "es": "Copiar clave pública",
+    "fr": "Copier la clé publique",
+    "de": "Öffentlichen Schlüssel kopieren"
   },
   "Copy Share Link": {
     "zh-TW": "複製分享連結",
@@ -1307,6 +1819,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Impossible de charger. Réessayer",
     "de": "Laden fehlgeschlagen. Erneut versuchen"
   },
+  "Could not open Passkey verification window": {
+    "zh-TW": "無法開啟 Passkey 驗證視窗",
+    "ja": "Passkey 認証ウィンドウを開けませんでした",
+    "ko": "Passkey 인증 창을 열 수 없습니다",
+    "es": "No se pudo abrir la ventana de verificación de Passkey",
+    "fr": "Impossible d'ouvrir la fenêtre de vérification Passkey",
+    "de": "Passkey-Verifizierungsfenster konnte nicht geöffnet werden"
+  },
+  "Country": {
+    "zh-TW": "國家 / 地區",
+    "ja": "国 / 地域",
+    "ko": "국가 / 지역",
+    "es": "País / Región",
+    "fr": "Pays / Région",
+    "de": "Land / Region"
+  },
   "Create": {
     "zh-TW": "建立",
     "ja": "作成",
@@ -1314,6 +1842,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Crear",
     "fr": "Créer",
     "de": "Erstellen"
+  },
+  "Create Account": {
+    "zh-TW": "建立帳號",
+    "ja": "アカウント作成",
+    "ko": "계정 만들기",
+    "es": "Crear cuenta",
+    "fr": "Créer un compte",
+    "de": "Konto erstellen"
+  },
+  "Create Zero-Knowledge Account": {
+    "zh-TW": "建立零知識帳號",
+    "ja": "ゼロ知識アカウントを作成",
+    "ko": "제로 지식 계정 만들기",
+    "es": "Crear cuenta de conocimiento cero",
+    "fr": "Créer un compte à connaissance nulle",
+    "de": "Zero-Knowledge-Konto erstellen"
+  },
+  "Created": {
+    "zh-TW": "建立於",
+    "ja": "作成日時",
+    "ko": "생성일",
+    "es": "Creado",
+    "fr": "Créé le",
+    "de": "Erstellt"
   },
   "Created ": {
     "zh-TW": "建立於 ",
@@ -1331,6 +1883,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Portefeuille crypto",
     "de": "Krypto-Wallet"
   },
+  "Custom Field": {
+    "zh-TW": "自訂欄位",
+    "ja": "カスタムフィールド",
+    "ko": "사용자 지정 필드",
+    "es": "Campo personalizado",
+    "fr": "Champ personnalisé",
+    "de": "Benutzerdefiniertes Feld"
+  },
   "Custom Fields": {
     "zh-TW": "自訂欄位",
     "ja": "カスタムフィールド",
@@ -1338,6 +1898,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Campos personalizados",
     "fr": "Champs personnalisés",
     "de": "Benutzerdefinierte Felder"
+  },
+  "Custom Fields (Text / Hidden / Boolean / Linked)": {
+    "zh-TW": "自訂欄位（文字 / 隱藏 / 布林 / 連結）",
+    "ja": "カスタムフィールド（テキスト / 非表示 / ブール値 / リンク）",
+    "ko": "사용자 지정 필드 (텍스트 / 숨김 / 부울 / 연결)",
+    "es": "Campos personalizados (Texto / Oculto / Booleano / Vinculado)",
+    "fr": "Champs personnalisés (Texte / Masqué / Booléen / Lié)",
+    "de": "Benutzerdefinierte Felder (Text / Versteckt / Wahrheitswert / Verknüpft)"
   },
   "Custom Templates": {
     "zh-TW": "管理自訂範本",
@@ -1379,6 +1947,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Base de données",
     "de": "Datenbank"
   },
+  "Decrypt & Download": {
+    "zh-TW": "解密並下載",
+    "ja": "復号してダウンロード",
+    "ko": "복호화 및 다운로드",
+    "es": "Descifrar y descargar",
+    "fr": "Déchiffrer et télécharger",
+    "de": "Entschlüsseln & herunterladen"
+  },
+  "Decrypt & Download Attachment": {
+    "zh-TW": "解密並下載附件",
+    "ja": "添付ファイルを復号してダウンロード",
+    "ko": "첨부 파일 복호화 및 다운로드",
+    "es": "Descifrar y descargar archivo adjunto",
+    "fr": "Déchiffrer et télécharger la pièce jointe",
+    "de": "Anhang entschlüsseln und herunterladen"
+  },
+  "Decrypted & downloaded": {
+    "zh-TW": "已解密並下載",
+    "ja": "復号してダウンロードしました",
+    "ko": "복호화 및 다운로드 완료",
+    "es": "Descifrado y descargado",
+    "fr": "Déchiffré et téléchargé",
+    "de": "Entschlüsselt & heruntergeladen"
+  },
+  "Default": {
+    "zh-TW": "預設",
+    "ja": "デフォルト",
+    "ko": "기본값",
+    "es": "Predeterminado",
+    "fr": "Par défaut",
+    "de": "Standard"
+  },
+  "Default match": {
+    "zh-TW": "預設比對",
+    "ja": "デフォルト一致",
+    "ko": "기본 일치",
+    "es": "Coincidencia predeterminada",
+    "fr": "Correspondance par défaut",
+    "de": "Standard-Übereinstimmung"
+  },
   "Delete": {
     "zh-TW": "刪除",
     "ja": "削除",
@@ -1386,6 +1994,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Eliminar",
     "fr": "Supprimer",
     "de": "Löschen"
+  },
+  "Delete Attachment": {
+    "zh-TW": "刪除附件",
+    "ja": "添付ファイルを削除",
+    "ko": "첨부 파일 삭제",
+    "es": "Eliminar archivo adjunto",
+    "fr": "Supprimer la pièce jointe",
+    "de": "Anhang löschen"
   },
   "Delete Forever": {
     "zh-TW": "永久刪除",
@@ -1411,6 +2027,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Supprimer le Send",
     "de": "Send löschen"
   },
+  "Delete failed": {
+    "zh-TW": "刪除失敗",
+    "ja": "削除に失敗しました",
+    "ko": "삭제에 실패했습니다",
+    "es": "Error al eliminar",
+    "fr": "Échec de la suppression",
+    "de": "Löschen fehlgeschlagen"
+  },
   "Delete folder": {
     "zh-TW": "刪除資料夾",
     "ja": "フォルダーを削除",
@@ -1427,6 +2051,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Supprimer le modèle",
     "de": "Vorlage löschen"
   },
+  "Delete this Send? The share link will stop working immediately and cannot be recovered.": {
+    "zh-TW": "確定要刪除此 Send 嗎？分享連結將立即失效且無法復原。",
+    "ja": "この Send を削除しますか？共有リンクは直ちに無効となり、復元できません。",
+    "ko": "이 Send를 삭제하시겠습니까? 공유 링크는 즉시 만료되며 복구할 수 없습니다.",
+    "es": "¿Eliminar este Send? El enlace compartido dejará de funcionar de inmediato y no se podrá recuperar.",
+    "fr": "Supprimer ce Send ? Le lien de partage cessera immédiatement de fonctionner et ne pourra pas être récupéré.",
+    "de": "Diesen Send löschen? Der Freigabelink wird sofort ungültig und kann nicht wiederhergestellt werden."
+  },
   "Delete this folder? Its items will be kept.": {
     "zh-TW": "刪除此資料夾？其中的項目將會保留。",
     "ja": "このフォルダーを削除しますか？中のアイテムは保持されます。",
@@ -1434,6 +2066,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "¿Eliminar esta carpeta? Sus elementos se conservarán.",
     "fr": "Supprimer ce dossier ? Ses éléments seront conservés.",
     "de": "Diesen Ordner löschen? Die Einträge bleiben erhalten."
+  },
+  "Deletes at": {
+    "zh-TW": "刪除時間",
+    "ja": "削除日時",
+    "ko": "삭제 예정",
+    "es": "Se elimina el",
+    "fr": "Suppression le",
+    "de": "Wird gelöscht am"
+  },
+  "Deleting...": {
+    "zh-TW": "刪除中...",
+    "ja": "削除中...",
+    "ko": "삭제 중...",
+    "es": "Eliminando...",
+    "fr": "Suppression...",
+    "de": "Wird gelöscht..."
   },
   "Deletion Date": {
     "zh-TW": "刪除日期",
@@ -1467,6 +2115,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Chemin de dérivation",
     "de": "Ableitungspfad"
   },
+  "Derive address & key from the existing Seed Phrase below (switch chain without replacing seed)": {
+    "zh-TW": "從下方現有的助記詞衍生地址與私鑰（無需更換助記詞即可切換區塊鏈）",
+    "ja": "下の既存のシードフレーズからアドレスと鍵を派生します（シードを変更せずにチェーンを切り替え可能）",
+    "ko": "아래의 기존 시드 구문에서 주소와 키를 파생합니다 (시드를 교체하지 않고 체인 전환 가능)",
+    "es": "Derivar dirección y clave desde la frase semilla existente abajo (cambia de cadena sin reemplazar la semilla)",
+    "fr": "Dériver l'adresse et la clé à partir de la phrase de récupération existante ci-dessous (changer de chaîne sans remplacer la phrase)",
+    "de": "Adresse & Schlüssel aus der vorhandenen Seed-Phrase unten ableiten (Chain wechseln, ohne den Seed zu ersetzen)"
+  },
+  "Derive from Seed": {
+    "zh-TW": "從助記詞衍生",
+    "ja": "シードから派生",
+    "ko": "시드에서 파생",
+    "es": "Derivar desde la semilla",
+    "fr": "Dériver depuis la phrase de récupération",
+    "de": "Aus Seed ableiten"
+  },
   "Derive from existing Seed Phrase": {
     "zh-TW": "從現有助記詞衍生",
     "ja": "既存のシードフレーズから派生",
@@ -1475,6 +2139,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Dériver d'une phrase de récupération",
     "de": "Aus vorhandener Seed-Phrase ableiten"
   },
+  "Deriving keys and decrypting local vault...": {
+    "zh-TW": "正在派生金鑰並解密本機密碼庫...",
+    "ja": "鍵を導出してローカル保管庫を復号中...",
+    "ko": "키를 파생하고 로컬 보관함을 복호화하는 중...",
+    "es": "Derivando claves y descifrando la bóveda local...",
+    "fr": "Dérivation des clés et déchiffrement du coffre local...",
+    "de": "Schlüssel werden abgeleitet und lokaler Tresor entschlüsselt..."
+  },
   "Desktop Pairing & Autofill Blocklist": {
     "zh-TW": "桌面端配對與自動填入封鎖清單",
     "ja": "デスクトップ連携と自動入力ブロックリスト",
@@ -1482,6 +2154,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Emparejamiento de escritorio y lista de bloqueo",
     "fr": "Appairage bureau et liste de blocage",
     "de": "Desktop-Kopplung & Autofill-Sperrliste"
+  },
+  "Desktop active": {
+    "zh-TW": "桌面端目前帳號",
+    "ja": "デスクトップで有効",
+    "ko": "데스크톱 활성 계정",
+    "es": "Activo en escritorio",
+    "fr": "Actif sur le bureau",
+    "de": "Auf Desktop aktiv"
   },
   "Desktop linked": {
     "zh-TW": "已連結桌面版",
@@ -1579,6 +2259,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Échec de vérification de l'appareil. Reconnectez-vous et réessayez.",
     "de": "Geräteverifizierung fehlgeschlagen. Bitte erneut anmelden und wiederholen."
   },
+  "Disable this Send": {
+    "zh-TW": "停用此 Send",
+    "ja": "この Send を無効化",
+    "ko": "이 Send 비활성화",
+    "es": "Desactivar este Send",
+    "fr": "Désactiver ce Send",
+    "de": "Diesen Send deaktivieren"
+  },
+  "Disabled": {
+    "zh-TW": "已停用",
+    "ja": "無効",
+    "ko": "비활성화됨",
+    "es": "Desactivado",
+    "fr": "Désactivé",
+    "de": "Deaktiviert"
+  },
+  "Disabled (false)": {
+    "zh-TW": "已停用 (false)",
+    "ja": "無効 (false)",
+    "ko": "비활성화됨 (false)",
+    "es": "Desactivado (false)",
+    "fr": "Désactivé (false)",
+    "de": "Deaktiviert (false)"
+  },
   "Discard": {
     "zh-TW": "捨棄",
     "ja": "破棄",
@@ -1602,6 +2306,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Idioma de visualización",
     "fr": "Langue d'affichage",
     "de": "Anzeigesprache"
+  },
+  "Display name (optional)": {
+    "zh-TW": "顯示名稱（選填）",
+    "ja": "表示名（任意）",
+    "ko": "표시 이름 (선택 사항)",
+    "es": "Nombre visible (opcional)",
+    "fr": "Nom d'affichage (facultatif)",
+    "de": "Anzeigename (optional)"
   },
   "Document Number": {
     "zh-TW": "證件號碼",
@@ -1659,6 +2371,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Téléchargement de l'installateur…",
     "de": "Installer wird heruntergeladen…"
   },
+  "Drag to resize item list": {
+    "zh-TW": "拖曳以調整項目清單寬度",
+    "ja": "ドラッグして項目リストの幅を調整",
+    "ko": "드래그하여 항목 목록 크기 조절",
+    "es": "Arrastra para redimensionar la lista de elementos",
+    "fr": "Glisser pour redimensionner la liste des éléments",
+    "de": "Ziehen, um die Eintragsliste anzupassen"
+  },
+  "Drag to resize sidebar": {
+    "zh-TW": "拖曳以調整側邊欄寬度",
+    "ja": "ドラッグしてサイドバーの幅を調整",
+    "ko": "드래그하여 사이드바 크기 조절",
+    "es": "Arrastra para redimensionar la barra lateral",
+    "fr": "Glisser pour redimensionner la barre latérale",
+    "de": "Ziehen, um die Seitenleiste anzupassen"
+  },
+  "Duo Verification": {
+    "zh-TW": "Duo 驗證",
+    "ja": "Duo 認証",
+    "ko": "Duo 인증",
+    "es": "Verificación Duo",
+    "fr": "Vérification Duo",
+    "de": "Duo-Verifizierung"
+  },
   "Duplicate": {
     "zh-TW": "建立副本",
     "ja": "複製",
@@ -1666,6 +2402,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Duplicar",
     "fr": "Dupliquer",
     "de": "Duplizieren"
+  },
+  "Duplicated": {
+    "zh-TW": "已建立副本",
+    "ja": "複製しました",
+    "ko": "복제됨",
+    "es": "Duplicado",
+    "fr": "Dupliqué",
+    "de": "Dupliziert"
+  },
+  "EU Cloud": {
+    "zh-TW": "EU 雲端",
+    "ja": "EU クラウド",
+    "ko": "EU 클라우드",
+    "es": "Nube EU",
+    "fr": "Cloud EU",
+    "de": "EU-Cloud"
   },
   "EVM (Ethereum / L2)": {
     "zh-TW": "EVM (Ethereum / L2)",
@@ -1675,6 +2427,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "EVM (Ethereum / L2)",
     "de": "EVM (Ethereum / L2)"
   },
+  "Ed25519 (Recommended)": {
+    "zh-TW": "Ed25519（建議）",
+    "ja": "Ed25519（推奨）",
+    "ko": "Ed25519 (권장)",
+    "es": "Ed25519 (Recomendado)",
+    "fr": "Ed25519 (Recommandé)",
+    "de": "Ed25519 (Empfohlen)"
+  },
   "Edit": {
     "zh-TW": "編輯",
     "ja": "編集",
@@ -1682,6 +2442,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Editar",
     "fr": "Modifier",
     "de": "Bearbeiten"
+  },
+  "Edit Collections": {
+    "zh-TW": "編輯集合",
+    "ja": "コレクションを編集",
+    "ko": "컬렉션 편집",
+    "es": "Editar colecciones",
+    "fr": "Modifier les collections",
+    "de": "Sammlungen bearbeiten"
+  },
+  "Edit Custom Template": {
+    "zh-TW": "編輯自訂範本",
+    "ja": "カスタムテンプレートを編集",
+    "ko": "사용자 지정 템플릿 편집",
+    "es": "Editar plantilla personalizada",
+    "fr": "Modifier le modèle personnalisé",
+    "de": "Benutzerdefinierte Vorlage bearbeiten"
+  },
+  "Edit Send": {
+    "zh-TW": "編輯 Send",
+    "ja": "Send を編集",
+    "ko": "Send 편집",
+    "es": "Editar Send",
+    "fr": "Modifier le Send",
+    "de": "Send bearbeiten"
+  },
+  "Email": {
+    "zh-TW": "電子郵件",
+    "ja": "メールアドレス",
+    "ko": "이메일",
+    "es": "Correo electrónico",
+    "fr": "E-mail",
+    "de": "E-Mail"
   },
   "Email (required)": {
     "zh-TW": "電子郵件（必填）",
@@ -1698,6 +2490,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Correo electrónico (obligatorio, p. ej. you@gmail.com)",
     "fr": "E-mail (requis, ex. you@gmail.com)",
     "de": "E-Mail (erforderlich, z. B. you@gmail.com)"
+  },
+  "Email Verification Code": {
+    "zh-TW": "電子郵件驗證碼",
+    "ja": "メール認証コード",
+    "ko": "이메일 인증 코드",
+    "es": "Código de verificación por correo",
+    "fr": "Code de vérification par e-mail",
+    "de": "E-Mail-Bestätigungscode"
+  },
+  "Email address": {
+    "zh-TW": "電子郵件地址",
+    "ja": "メールアドレス",
+    "ko": "이메일 주소",
+    "es": "Dirección de correo electrónico",
+    "fr": "Adresse e-mail",
+    "de": "E-Mail-Adresse"
+  },
+  "Empty": {
+    "zh-TW": "空",
+    "ja": "空",
+    "ko": "비어 있음",
+    "es": "Vacío",
+    "fr": "Vide",
+    "de": "Leer"
   },
   "Empty Trash": {
     "zh-TW": "清空垃圾桶",
@@ -1731,6 +2547,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Activer l'agent SSH",
     "de": "SSH-Agent aktivieren"
   },
+  "Enable built-in SSH Agent in Settings for prompt-based signing without clipboard": {
+    "zh-TW": "在「設定」中啟用內建 SSH Agent，即可免經剪貼簿進行彈窗確認簽署",
+    "ja": "設定で内蔵 SSH Agent を有効にすると、クリップボードを使わず確認プロンプトで署名できます",
+    "ko": "설정에서 내장 SSH Agent를 활성화하면 클립보드 없이 승인 프롬프트로 서명할 수 있습니다",
+    "es": "Activa el SSH Agent integrado en Configuración para firmar mediante confirmación sin usar el portapapeles",
+    "fr": "Activez le SSH Agent intégré dans les Paramètres pour signer avec confirmation sans passer par le presse-papiers",
+    "de": "Aktiviere den integrierten SSH Agent in den Einstellungen zum Signieren per Bestätigung ohne Zwischenablage"
+  },
   "Enabled": {
     "zh-TW": "已啟用",
     "ja": "有効",
@@ -1747,6 +2571,70 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Activé (Désactiver)",
     "de": "Aktiviert (Deaktivieren)"
   },
+  "Enabled (true)": {
+    "zh-TW": "已啟用 (true)",
+    "ja": "有効 (true)",
+    "ko": "활성화됨 (true)",
+    "es": "Activado (true)",
+    "fr": "Activé (true)",
+    "de": "Aktiviert (true)"
+  },
+  "Encrypt & Copy Link": {
+    "zh-TW": "加密並複製連結",
+    "ja": "暗号化してリンクをコピー",
+    "ko": "암호화 및 링크 복사",
+    "es": "Cifrar y copiar enlace",
+    "fr": "Chiffrer et copier le lien",
+    "de": "Verschlüsseln & Link kopieren"
+  },
+  "Encrypted": {
+    "zh-TW": "已加密",
+    "ja": "暗号化済み",
+    "ko": "암호화됨",
+    "es": "Cifrado",
+    "fr": "Chiffré",
+    "de": "Verschlüsselt"
+  },
+  "Encrypted Attachments": {
+    "zh-TW": "加密附件",
+    "ja": "暗号化添付ファイル",
+    "ko": "암호화된 첨부 파일",
+    "es": "Archivos adjuntos cifrados",
+    "fr": "Pièces jointes chiffrées",
+    "de": "Verschlüsselte Anhänge"
+  },
+  "Encrypted FIDO2 passkey credentials will be preserved when editing this item": {
+    "zh-TW": "編輯此項目時將完整保留加密的 FIDO2 Passkey 憑證",
+    "ja": "この項目を編集しても、暗号化された FIDO2 Passkey 認証情報は保持されます",
+    "ko": "이 항목을 편집해도 암호화된 FIDO2 Passkey 자격 증명은 그대로 유지됩니다",
+    "es": "Las credenciales Passkey FIDO2 cifradas se conservarán al editar este elemento",
+    "fr": "Les identifiants Passkey FIDO2 chiffrés seront conservés lors de la modification de cet élément",
+    "de": "Verschlüsselte FIDO2-Passkey-Anmeldedaten bleiben beim Bearbeiten dieses Eintrags erhalten"
+  },
+  "Encrypted Send created": {
+    "zh-TW": "已建立加密 Send",
+    "ja": "暗号化 Send を作成しました",
+    "ko": "암호화된 Send 생성 완료",
+    "es": "Send cifrado creado",
+    "fr": "Send chiffré créé",
+    "de": "Verschlüsselter Send erstellt"
+  },
+  "Encrypted Text Send": {
+    "zh-TW": "加密文字 Send",
+    "ja": "暗号化テキスト Send",
+    "ko": "암호화 텍스트 Send",
+    "es": "Send de texto cifrado",
+    "fr": "Send de texte chiffré",
+    "de": "Verschlüsselter Text-Send"
+  },
+  "Encrypted attachment uploaded": {
+    "zh-TW": "加密附件已上傳",
+    "ja": "暗号化された添付ファイルをアップロードしました",
+    "ko": "암호화된 첨부 파일 업로드 완료",
+    "es": "Archivo adjunto cifrado subido",
+    "fr": "Pièce jointe chiffrée envoyée",
+    "de": "Verschlüsselter Anhang hochgeladen"
+  },
   "Encrypted attachments and account encryption migration can be managed in the Web Vault.": {
     "zh-TW": "加密附件與帳號加密遷移可在網頁密碼庫中管理。",
     "ja": "暗号化された添付ファイルやアカウントの暗号化移行は Web保管庫で管理できます。",
@@ -1754,6 +2642,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Los adjuntos cifrados y la migración del cifrado de la cuenta pueden gestionarse en la bóveda web.",
     "fr": "Les pièces jointes chiffrées et la migration du chiffrement du compte peuvent être gérées dans le coffre web.",
     "de": "Verschlüsselte Anhänge und die Kontoverschlüsselungs-Migration können im Web-Tresor verwaltet werden."
+  },
+  "Encrypted file Send link": {
+    "zh-TW": "加密檔案 Send 連結",
+    "ja": "暗号化ファイル Send リンク",
+    "ko": "암호화 파일 Send 링크",
+    "es": "Enlace de Send de archivo cifrado",
+    "fr": "Lien Send de fichier chiffré",
+    "de": "Verschlüsselter Datei-Send-Link"
+  },
+  "Encrypted file Send uploaded": {
+    "zh-TW": "已加密上傳檔案 Send",
+    "ja": "暗号化ファイル Send をアップロードしました",
+    "ko": "암호화된 파일 Send 업로드 완료",
+    "es": "Send de archivo cifrado subido",
+    "fr": "Fichier Send chiffré téléversé",
+    "de": "Verschlüsselter Datei-Send hochgeladen"
   },
   "Encrypted text": {
     "zh-TW": "加密文字",
@@ -1763,6 +2667,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Texte chiffré",
     "de": "Verschlüsselter Text"
   },
+  "Encrypting and uploading attachment...": {
+    "zh-TW": "正在加密並上傳附件...",
+    "ja": "添付ファイルを暗号化してアップロード中...",
+    "ko": "첨부 파일 암호화 및 업로드 중...",
+    "es": "Cifrando y subiendo archivo adjunto...",
+    "fr": "Chiffrement et envoi de la pièce jointe...",
+    "de": "Anhang wird verschlüsselt und hochgeladen..."
+  },
   "Encryption Version": {
     "zh-TW": "加密版本",
     "ja": "暗号化バージョン",
@@ -1770,6 +2682,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Versión de cifrado",
     "fr": "Version de chiffrement",
     "de": "Verschlüsselungsversion"
+  },
+  "End-to-end encrypted ephemeral text and file sharing (key stays in the # URL fragment)": {
+    "zh-TW": "端對端加密限時文字與檔案分享（金鑰僅保留於網址 # 片段中）",
+    "ja": "エンドツーエンド暗号化の一時的なテキスト・ファイル共有（鍵は URL の # フラグメントにのみ保持）",
+    "ko": "종단간 암호화된 임시 텍스트 및 파일 공유 (키는 URL # 프래그먼트에만 유지됨)",
+    "es": "Compartición efímera de texto y archivos con cifrado de extremo a extremo (la clave permanece en el fragmento # de la URL)",
+    "fr": "Partage éphémère de texte et de fichiers chiffré de bout en bout (la clé reste dans le fragment # de l'URL)",
+    "de": "Ende-zu-Ende-verschlüsseltes temporäres Teilen von Texten und Dateien (Schlüssel bleibt im #-URL-Fragment)"
   },
   "Endpoint URL": {
     "zh-TW": "API 位址",
@@ -1786,6 +2706,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Motor",
     "fr": "Moteur",
     "de": "Engine"
+  },
+  "Enter 6-8 digit code": {
+    "zh-TW": "輸入 6–8 位數驗證碼",
+    "ja": "6〜8 桁のコードを入力",
+    "ko": "6~8자리 코드 입력",
+    "es": "Ingresa el código de 6 a 8 dígitos",
+    "fr": "Saisissez le code à 6–8 chiffres",
+    "de": "6- bis 8-stelligen Code eingeben"
+  },
+  "Enter 6-digit 2FA or email code": {
+    "zh-TW": "輸入 6 位數 2FA 或電子郵件驗證碼",
+    "ja": "6 桁の 2FA またはメールコードを入力",
+    "ko": "6자리 2FA 또는 이메일 코드 입력",
+    "es": "Introduce el código 2FA o de correo de 6 dígitos",
+    "fr": "Saisissez le code 2FA ou e-mail à 6 chiffres",
+    "de": "6-stelligen 2FA- oder E-Mail-Code eingeben"
+  },
+  "Enter API Key / Token": {
+    "zh-TW": "輸入 API Key / Token",
+    "ja": "API Key / Token を入力",
+    "ko": "API Key / Token 입력",
+    "es": "Ingresa la API Key / Token",
+    "fr": "Saisissez l'API Key / Token",
+    "de": "API Key / Token eingeben"
+  },
+  "Enter Bitwarden email signed in on another device": {
+    "zh-TW": "輸入已在其他裝置登入的 Bitwarden 電子郵件",
+    "ja": "別のデバイスでログイン中の Bitwarden メールアドレスを入力",
+    "ko": "다른 기기에 로그인된 Bitwarden 이메일 입력",
+    "es": "Introduce el correo de Bitwarden con sesión iniciada en otro dispositivo",
+    "fr": "Saisissez l'e-mail Bitwarden connecté sur un autre appareil",
+    "de": "Auf einem anderen Gerät angemeldete Bitwarden-E-Mail eingeben"
   },
   "Enter PIN (Press Enter)": {
     "zh-TW": "輸入 PIN 碼（按 Enter 確認）",
@@ -1810,6 +2762,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Ingresa o genera una contraseña",
     "fr": "Saisissez ou générez un mot de passe",
     "de": "Passwort eingeben oder generieren"
+  },
+  "Enter sensitive text to share securely...": {
+    "zh-TW": "輸入要安全加密分享的敏感文字...",
+    "ja": "安全に共有する機密テキストを入力...",
+    "ko": "안전하게 공유할 민감한 텍스트를 입력하세요...",
+    "es": "Ingresa el texto confidencial para compartir de forma segura...",
+    "fr": "Saisissez le texte sensible à partager en toute sécurité...",
+    "de": "Vertraulichen Text zum sicheren Teilen eingeben..."
+  },
+  "Enter your two-step verification code to sign in.": {
+    "zh-TW": "請輸入您的兩步驟驗證碼以登入。",
+    "ja": "サインインするには 2 段階認証コードを入力してください。",
+    "ko": "로그인하려면 2단계 인증 코드를 입력하세요.",
+    "es": "Ingresa tu código de verificación en dos pasos para iniciar sesión.",
+    "fr": "Saisissez votre code de vérification en deux étapes pour vous connecter.",
+    "de": "Geben Sie Ihren zweistufigen Verifizierungscode ein, um sich anzumelden."
   },
   "Entropy: ": {
     "zh-TW": "熵值：",
@@ -1843,6 +2811,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Environnement (.env)",
     "de": "Umgebung (.env)"
   },
+  "Exact": {
+    "zh-TW": "完全相符",
+    "ja": "完全一致",
+    "ko": "정확히 일치",
+    "es": "Exacto",
+    "fr": "Exact",
+    "de": "Exakt"
+  },
+  "Excellent": {
+    "zh-TW": "極強",
+    "ja": "非常に強い",
+    "ko": "매우 강함",
+    "es": "Excelente",
+    "fr": "Excellent",
+    "de": "Ausgezeichnet"
+  },
+  "Excellent vault health": {
+    "zh-TW": "密碼庫健康狀況極佳",
+    "ja": "保管庫の安全性は極めて良好です",
+    "ko": "금고 보안 상태 매우 양호",
+    "es": "Estado de la bóveda excelente",
+    "fr": "Excellente santé du coffre",
+    "de": "Ausgezeichneter Tresorzustand"
+  },
   "Expand": {
     "zh-TW": "展開",
     "ja": "展開",
@@ -1859,6 +2851,54 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Développer les collections",
     "de": "Sammlungen ausklappen"
   },
+  "Expiration Month": {
+    "zh-TW": "到期月份",
+    "ja": "有効期限（月）",
+    "ko": "만료 월",
+    "es": "Mes de vencimiento",
+    "fr": "Mois d'expiration",
+    "de": "Ablaufmonat"
+  },
+  "Expiration Month (MM)": {
+    "zh-TW": "到期月份 (MM)",
+    "ja": "有効期限の月 (MM)",
+    "ko": "만료 월 (MM)",
+    "es": "Mes de vencimiento (MM)",
+    "fr": "Mois d'expiration (MM)",
+    "de": "Ablaufmonat (MM)"
+  },
+  "Expiration Year": {
+    "zh-TW": "到期年份",
+    "ja": "有効期限（年）",
+    "ko": "만료 연도",
+    "es": "Año de vencimiento",
+    "fr": "Année d'expiration",
+    "de": "Ablaufjahr"
+  },
+  "Expiration Year (YYYY)": {
+    "zh-TW": "到期年份 (YYYY)",
+    "ja": "有効期限の年 (YYYY)",
+    "ko": "만료 연도 (YYYY)",
+    "es": "Año de vencimiento (YYYY)",
+    "fr": "Année d'expiration (YYYY)",
+    "de": "Ablaufjahr (YYYY)"
+  },
+  "Expired": {
+    "zh-TW": "已過期",
+    "ja": "期限切れ",
+    "ko": "만료됨",
+    "es": "Caducado",
+    "fr": "Expiré",
+    "de": "Abgelaufen"
+  },
+  "Expires": {
+    "zh-TW": "有效期限",
+    "ja": "有効期限",
+    "ko": "만료일",
+    "es": "Vencimiento",
+    "fr": "Expiration",
+    "de": "Gültig bis"
+  },
   "Expires At": {
     "zh-TW": "過期日期",
     "ja": "有効期限",
@@ -1866,6 +2906,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Expira el",
     "fr": "Expire le",
     "de": "Läuft ab am"
+  },
+  "Expires in": {
+    "zh-TW": "距離到期尚餘",
+    "ja": "有効期限まで",
+    "ko": "만료까지",
+    "es": "Caduca en",
+    "fr": "Expire dans",
+    "de": "Läuft ab in"
+  },
+  "Expiring Cards": {
+    "zh-TW": "即將到期卡片",
+    "ja": "期限切れ間近のカード",
+    "ko": "만료 예정 카드",
+    "es": "Tarjetas por vencer",
+    "fr": "Cartes expirant bientôt",
+    "de": "Ablaufende Karten"
   },
   "Expiry Date": {
     "zh-TW": "有效日期",
@@ -1891,6 +2947,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Exporter le coffre",
     "de": "Tresor exportieren"
   },
+  "Export failed": {
+    "zh-TW": "匯出失敗",
+    "ja": "エクスポートに失敗しました",
+    "ko": "내보내기에 실패했습니다",
+    "es": "Error al exportar",
+    "fr": "Échec de l'exportation",
+    "de": "Export fehlgeschlagen"
+  },
+  "Exported items": {
+    "zh-TW": "已匯出項目",
+    "ja": "項目をエクスポートしました",
+    "ko": "항목을 내보냈습니다",
+    "es": "Elementos exportados",
+    "fr": "Éléments exportés",
+    "de": "Einträge exportiert"
+  },
   "Exposes the bundled aw CLI in your terminal PATH. Automatically reuses the unlocked desktop vault via authenticated local IPC with zero password re-entry.": {
     "zh-TW": "將內建 aw CLI 加入終端機 PATH，透過本機驗證 IPC 自動共用桌面版已解鎖的密碼庫，無需重複輸入密碼。",
     "ja": "同梱の aw CLI をターミナルの PATH に追加します。認証済みローカル IPC 経由でロック解除済みのデスクトップ保管庫を自動再利用し、パスワードの再入力は不要です。",
@@ -1915,6 +2987,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Le service d'arrière-plan est obsolète. Cliquez sur Actualiser pour Aster Warden dans chrome://extensions.",
     "de": "Hintergrundprozess der Erweiterung veraltet. Klicken Sie in chrome://extensions bei Aster Warden auf Neu laden."
   },
+  "Extension paired": {
+    "zh-TW": "擴充功能已配對",
+    "ja": "拡張機能をペアリングしました",
+    "ko": "확장 프로그램 페어링 완료",
+    "es": "Extensión emparejada",
+    "fr": "Extension appairée",
+    "de": "Erweiterung gekoppelt"
+  },
   "Failed to configure aw CLI": {
     "zh-TW": "設定 aw CLI 失敗",
     "ja": "aw CLI の設定に失敗しました",
@@ -1922,6 +3002,62 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Error al configurar la CLI aw",
     "fr": "Échec de la configuration de la CLI aw",
     "de": "Konfiguration der aw-CLI fehlgeschlagen"
+  },
+  "Failed to delete attachment": {
+    "zh-TW": "刪除附件失敗",
+    "ja": "添付ファイルの削除に失敗しました",
+    "ko": "첨부 파일 삭제 실패",
+    "es": "Error al eliminar el archivo adjunto",
+    "fr": "Échec de la suppression de la pièce jointe",
+    "de": "Löschen des Anhangs fehlgeschlagen"
+  },
+  "Failed to generate SSH key": {
+    "zh-TW": "產生 SSH 金鑰失敗",
+    "ja": "SSH 鍵の生成に失敗しました",
+    "ko": "SSH 키 생성에 실패했습니다",
+    "es": "Error al generar la clave SSH",
+    "fr": "Échec de la génération de la clé SSH",
+    "de": "SSH-Schlüssel konnte nicht generiert werden"
+  },
+  "Failed to register global shortcut (may conflict with another app)": {
+    "zh-TW": "全域快捷鍵註冊失敗（可能與其他應用程式衝突）",
+    "ja": "グローバルショートカットの登録に失敗しました（他のアプリと競合している可能性があります）",
+    "ko": "전역 단축키 등록 실패 (다른 앱과 충돌할 수 있음)",
+    "es": "No se pudo registrar el atajo global (puede entrar en conflicto con otra aplicación)",
+    "fr": "Échec de l'enregistrement du raccourci global (conflit possible avec une autre application)",
+    "de": "Globales Tastenkürzel konnte nicht registriert werden (möglicher Konflikt mit einer anderen App)"
+  },
+  "Failed to save settings": {
+    "zh-TW": "儲存設定失敗",
+    "ja": "設定の保存に失敗しました",
+    "ko": "설정 저장에 실패했습니다",
+    "es": "Error al guardar la configuración",
+    "fr": "Échec de l'enregistrement des paramètres",
+    "de": "Einstellungen konnten nicht gespeichert werden"
+  },
+  "Failed to send email verification code": {
+    "zh-TW": "傳送電子郵件驗證碼失敗",
+    "ja": "メール確認コードの送信に失敗しました",
+    "ko": "이메일 인증 코드 전송 실패",
+    "es": "Error al enviar el código de verificación por correo",
+    "fr": "Échec de l'envoi du code de vérification par e-mail",
+    "de": "Senden des E-Mail-Verifizierungscodes fehlgeschlagen"
+  },
+  "Failed to update collections": {
+    "zh-TW": "更新集合失敗",
+    "ja": "コレクションの更新に失敗しました",
+    "ko": "컬렉션 업데이트 실패",
+    "es": "Error al actualizar las colecciones",
+    "fr": "Échec de la mise à jour des collections",
+    "de": "Aktualisieren der Sammlungen fehlgeschlagen"
+  },
+  "Fair": {
+    "zh-TW": "中等",
+    "ja": "普通",
+    "ko": "보통",
+    "es": "Aceptable",
+    "fr": "Moyen",
+    "de": "Mittel"
   },
   "Favorite": {
     "zh-TW": "加入最愛",
@@ -1939,6 +3075,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Favoris",
     "de": "Favoriten"
   },
+  "Field": {
+    "zh-TW": "欄位",
+    "ja": "フィールド",
+    "ko": "필드",
+    "es": "Campo",
+    "fr": "Champ",
+    "de": "Feld"
+  },
   "Field name": {
     "zh-TW": "欄位名稱",
     "ja": "フィールド名",
@@ -1947,6 +3091,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Nom du champ",
     "de": "Feldname"
   },
+  "Field value": {
+    "zh-TW": "欄位值",
+    "ja": "フィールドの値",
+    "ko": "필드 값",
+    "es": "Valor del campo",
+    "fr": "Valeur du champ",
+    "de": "Feldwert"
+  },
   "File": {
     "zh-TW": "檔案",
     "ja": "ファイル",
@@ -1954,6 +3106,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Archivo",
     "fr": "Fichier",
     "de": "Datei"
+  },
+  "File Send Link": {
+    "zh-TW": "檔案 Send 分享連結",
+    "ja": "ファイル Send リンク",
+    "ko": "파일 Send 링크",
+    "es": "Enlace de Send de archivo",
+    "fr": "Lien Send de fichier",
+    "de": "Datei-Send-Link"
   },
   "Fill": {
     "zh-TW": "填入",
@@ -1971,6 +3131,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Remplissez les champs requis ci-dessous",
     "de": "Pflichtfelder unten ausfüllen"
   },
+  "Fingerprint": {
+    "zh-TW": "指紋",
+    "ja": "フィンガープリント",
+    "ko": "지문",
+    "es": "Huella digital",
+    "fr": "Empreinte",
+    "de": "Fingerabdruck"
+  },
   "Fingerprint Phrase": {
     "zh-TW": "指紋片語",
     "ja": "フィンガープリントフレーズ",
@@ -1978,6 +3146,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Frase de huella",
     "fr": "Phrase d'empreinte",
     "de": "Fingerabdruck-Phrase"
+  },
+  "First Name": {
+    "zh-TW": "名字",
+    "ja": "名",
+    "ko": "이름",
+    "es": "Nombre",
+    "fr": "Prénom",
+    "de": "Vorname"
+  },
+  "Fix →": {
+    "zh-TW": "前往修正 →",
+    "ja": "修正 →",
+    "ko": "해결 →",
+    "es": "Corregir →",
+    "fr": "Corriger →",
+    "de": "Beheben →"
   },
   "Focus search": {
     "zh-TW": "聚焦搜尋列",
@@ -2043,6 +3227,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Dossiers et appairage bureau",
     "de": "Ordner & Desktop-Kopplung"
   },
+  "Full Name": {
+    "zh-TW": "全名",
+    "ja": "氏名",
+    "ko": "성명",
+    "es": "Nombre completo",
+    "fr": "Nom complet",
+    "de": "Vollständiger Name"
+  },
   "GPU setting saved. Restart to apply.": {
     "zh-TW": "GPU 設定已儲存，重新啟動後生效。",
     "ja": "GPU 設定を保存しました。再起動して適用してください。",
@@ -2075,6 +3267,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Générer un portefeuille crypto",
     "de": "Krypto-Wallet generieren"
   },
+  "Generate Ed25519": {
+    "zh-TW": "產生 Ed25519",
+    "ja": "Ed25519 を生成",
+    "ko": "Ed25519 생성",
+    "es": "Generar Ed25519",
+    "fr": "Générer Ed25519",
+    "de": "Ed25519 generieren"
+  },
   "Generate Hash": {
     "zh-TW": "產生雜湊",
     "ja": "ハッシュを生成",
@@ -2082,6 +3282,62 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Generar hash",
     "fr": "Générer le hachage",
     "de": "Hash generieren"
+  },
+  "Generate OpenSSH key locally": {
+    "zh-TW": "在本機產生 OpenSSH 金鑰",
+    "ja": "OpenSSH 鍵をローカルで生成",
+    "ko": "로컬에서 OpenSSH 키 생성",
+    "es": "Generar clave OpenSSH localmente",
+    "fr": "Générer une clé OpenSSH localement",
+    "de": "OpenSSH-Schlüssel lokal generieren"
+  },
+  "Generate OpenSSH key pair locally:": {
+    "zh-TW": "在本機產生 OpenSSH 金鑰對：",
+    "ja": "ローカルで OpenSSH 鍵ペアを生成：",
+    "ko": "로컬에서 OpenSSH 키 쌍 생성:",
+    "es": "Generar par de claves OpenSSH localmente:",
+    "fr": "Générer une paire de clés OpenSSH localement :",
+    "de": "OpenSSH-Schlüsselpaar lokal generieren:"
+  },
+  "Generate Wallet": {
+    "zh-TW": "產生錢包",
+    "ja": "ウォレットを生成",
+    "ko": "지갑 생성",
+    "es": "Generar billetera",
+    "fr": "Générer un portefeuille",
+    "de": "Wallet generieren"
+  },
+  "Generated OpenSSH key pair": {
+    "zh-TW": "已產生 OpenSSH 金鑰對",
+    "ja": "OpenSSH 鍵ペアを生成しました",
+    "ko": "OpenSSH 키 쌍이 생성되었습니다",
+    "es": "Par de claves OpenSSH generado",
+    "fr": "Paire de clés OpenSSH générée",
+    "de": "OpenSSH-Schlüsselpaar generiert"
+  },
+  "Generated wallet": {
+    "zh-TW": "已產生錢包",
+    "ja": "ウォレットを生成しました",
+    "ko": "지갑 생성됨",
+    "es": "Billetera generada",
+    "fr": "Portefeuille généré",
+    "de": "Wallet generiert"
+  },
+  "Generating 2048-bit RSA keys and registering account...": {
+    "zh-TW": "正在產生 2048 位元 RSA 金鑰並註冊帳號...",
+    "ja": "2048 ビット RSA 鍵を生成してアカウントを登録中...",
+    "ko": "2048비트 RSA 키를 생성하고 계정을 등록하는 중...",
+    "es": "Generando claves RSA de 2048 bits y registrando cuenta...",
+    "fr": "Génération des clés RSA 2048 bits et création du compte...",
+    "de": "2048-Bit-RSA-Schlüssel werden generiert und Konto registriert..."
+  },
+  "Generating...": {
+    "zh-TW": "產生中...",
+    "ja": "生成中...",
+    "ko": "생성 중...",
+    "es": "Generando...",
+    "fr": "Génération...",
+    "de": "Wird generiert..."
   },
   "Generation failed": {
     "zh-TW": "產生失敗",
@@ -2114,6 +3370,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Atajo global de acceso rápido",
     "fr": "Raccourci global d'accès rapide",
     "de": "Globaler Schnellzugriff-Kurzbefehl"
+  },
+  "Great! No security issues found in your vault": {
+    "zh-TW": "太棒了！您的密碼庫中未發現安全性問題",
+    "ja": "素晴らしい！保管庫にセキュリティ上の問題は見つかりませんでした",
+    "ko": "훌륭합니다! 금고에서 보안 문제가 발견되지 않았습니다",
+    "es": "¡Excelente! No se encontraron problemas de seguridad en tu bóveda",
+    "fr": "Parfait ! Aucun problème de sécurité détecté dans votre coffre",
+    "de": "Großartig! Keine Sicherheitsprobleme in deinem Tresor gefunden"
+  },
+  "HIBP check complete: no known breaches found": {
+    "zh-TW": "HIBP 檢查完成：未發現已知外洩記錄",
+    "ja": "HIBP チェック完了：既知の漏洩は見つかりませんでした",
+    "ko": "HIBP 검사 완료: 알려진 유출 내역이 없습니다",
+    "es": "Comprobación de HIBP completada: no se encontraron filtraciones conocidas",
+    "fr": "Vérification HIBP terminée : aucune fuite connue détectée",
+    "de": "HIBP-Prüfung abgeschlossen: keine bekannten Datenlecks gefunden"
   },
   "Handle plain-text exports carefully and delete after use": {
     "zh-TW": "請妥善保管明文匯出檔案，使用後請立即刪除",
@@ -2163,6 +3435,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Éléments masqués",
     "de": "Ausgeblendete Einträge"
   },
+  "Hidden value": {
+    "zh-TW": "隱藏值",
+    "ja": "非表示の値",
+    "ko": "숨김 값",
+    "es": "Valor oculto",
+    "fr": "Valeur masquée",
+    "de": "Versteckter Wert"
+  },
   "Hide": {
     "zh-TW": "隱藏",
     "ja": "隠す",
@@ -2178,6 +3458,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Ocultar Argon2id",
     "fr": "Masquer Argon2id",
     "de": "Argon2id ausblenden"
+  },
+  "Hide ID & extra address fields": {
+    "zh-TW": "收合證件與額外地址欄位",
+    "ja": "ID 番号と追加の住所フィールドを隠す",
+    "ko": "신분증 및 추가 주소 필드 숨기기",
+    "es": "Ocultar campos de identificación y dirección adicional",
+    "fr": "Masquer les champs d'identité et d'adresse supplémentaires",
+    "de": "Ausweis- & zusätzliche Adressfelder ausblenden"
+  },
+  "Hide ID numbers & extra address": {
+    "zh-TW": "隱藏證件號碼與其他地址",
+    "ja": "身分証番号と追加住所を隠す",
+    "ko": "신분증 번호 및 추가 주소 숨기기",
+    "es": "Ocultar números de ID y dirección adicional",
+    "fr": "Masquer les numéros d'identité et l'adresse supplémentaire",
+    "de": "Ausweisnummern & Zusatzadresse ausblenden"
+  },
+  "Hide Password": {
+    "zh-TW": "隱藏密碼",
+    "ja": "パスワードを隠す",
+    "ko": "비밀번호 숨기기",
+    "es": "Ocultar contraseña",
+    "fr": "Masquer le mot de passe",
+    "de": "Passwort verbergen"
+  },
+  "Hide Private Key": {
+    "zh-TW": "隱藏私鑰",
+    "ja": "秘密鍵を非表示",
+    "ko": "개인 키 숨기기",
+    "es": "Ocultar clave privada",
+    "fr": "Masquer la clé privée",
+    "de": "Privaten Schlüssel ausblenden"
   },
   "Hide QR": {
     "zh-TW": "收起 QR Code",
@@ -2203,6 +3515,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Masquer le compteur numérique sur l'icône",
     "de": "Zähler-Badge auf dem Symbolleistensymbol ausblenden"
   },
+  "Hide text by default": {
+    "zh-TW": "預設隱藏文字內容",
+    "ja": "テキストをデフォルトで非表示",
+    "ko": "기본적으로 텍스트 숨기기",
+    "es": "Ocultar texto de forma predeterminada",
+    "fr": "Masquer le texte par défaut",
+    "de": "Text standardmäßig ausblenden"
+  },
   "Hide text by default when viewed": {
     "zh-TW": "檢視時預設隱藏文字",
     "ja": "表示時にテキストをデフォルトで隠す",
@@ -2210,6 +3530,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Ocultar texto de forma predeterminada al verlo",
     "fr": "Masquer le texte par défaut lors de l'affichage",
     "de": "Text beim Anzeigen standardmäßig verbergen"
+  },
+  "History": {
+    "zh-TW": "歷史紀錄",
+    "ja": "履歴",
+    "ko": "기록",
+    "es": "Historial",
+    "fr": "Historique",
+    "de": "Verlauf"
+  },
+  "Host": {
+    "zh-TW": "主機",
+    "ja": "ホスト",
+    "ko": "호스트",
+    "es": "Host",
+    "fr": "Hôte",
+    "de": "Host"
+  },
+  "Host permission is required to connect to this self-hosted server": {
+    "zh-TW": "需要授予此自架伺服器的主機存取權限才能連線",
+    "ja": "このセルフホストサーバーに接続するにはホスト権限が必要です",
+    "ko": "이 셀프 호스팅 서버에 연결하려면 호스트 권한이 필요합니다",
+    "es": "Se requiere permiso de host para conectarse a este servidor autoalojado",
+    "fr": "Une autorisation d'hôte est requise pour se connecter à ce serveur auto-hébergé",
+    "de": "Für die Verbindung zu diesem selbst gehosteten Server ist eine Host-Berechtigung erforderlich"
+  },
+  "Host permission is required to open the Passkey verification window": {
+    "zh-TW": "需要授予主機權限才能開啟 Passkey 驗證視窗",
+    "ja": "Passkey 認証ウィンドウを開くにはホスト権限が必要です",
+    "ko": "Passkey 인증 창을 열려면 호스트 권한이 필요합니다",
+    "es": "Se requiere permiso de host para abrir la ventana de verificación de Passkey",
+    "fr": "Une autorisation d'hôte est requise pour ouvrir la fenêtre de vérification Passkey",
+    "de": "Zum Öffnen des Passkey-Verifizierungsfensters ist eine Host-Berechtigung erforderlich"
   },
   "Hostname / IP": {
     "zh-TW": "主機位址 / IP",
@@ -2243,6 +3595,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Identité",
     "de": "Identität"
   },
+  "Immediately": {
+    "zh-TW": "立即",
+    "ja": "すぐ",
+    "ko": "즉시",
+    "es": "Inmediatamente",
+    "fr": "Immédiatement",
+    "de": "Sofort"
+  },
   "Immediately (on background)": {
     "zh-TW": "切換至背景時立即鎖定",
     "ja": "即時 (バックグラウンド移行時)",
@@ -2266,6 +3626,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Importar bóveda",
     "fr": "Importer un coffre",
     "de": "Tresor importieren"
+  },
+  "Import failed": {
+    "zh-TW": "匯入失敗",
+    "ja": "インポートに失敗しました",
+    "ko": "가져오기에 실패했습니다",
+    "es": "Error al importar",
+    "fr": "Échec de l'importation",
+    "de": "Import fehlgeschlagen"
+  },
+  "Imported items locally and queued for sync": {
+    "zh-TW": "已於本機匯入項目並排入同步佇列",
+    "ja": "項目をローカルにインポートし、同期キューに追加しました",
+    "ko": "항목을 로컬로 가져오고 동기화 대기열에 추가했습니다",
+    "es": "Elementos importados localmente y en cola para sincronización",
+    "fr": "Éléments importés localement et mis en file d'attente pour la synchronisation",
+    "de": "Einträge lokal importiert und zur Synchronisierung eingereiht"
   },
   "In 1 day": {
     "zh-TW": "1 天後",
@@ -2363,6 +3739,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Installer aw dans le PATH",
     "de": "aw im PATH installieren"
   },
+  "Installed aw CLI at": {
+    "zh-TW": "已將 aw CLI 安裝至",
+    "ja": "aw CLI のインストール先：",
+    "ko": "aw CLI 설치 경로:",
+    "es": "aw CLI instalado en",
+    "fr": "aw CLI installé dans",
+    "de": "aw CLI installiert unter"
+  },
   "Installer passed SHA-256 verification and has been opened.": {
     "zh-TW": "安裝程式已通過 SHA-256 驗證並開啟。",
     "ja": "インストーラーは SHA-256 検証に合格し、起動しました。",
@@ -2370,6 +3754,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "El instalador superó la verificación SHA-256 y se ha abierto.",
     "fr": "L'installateur a réussi la vérification SHA-256 et a été ouvert.",
     "de": "Der Installer hat die SHA-256-Prüfung bestanden und wurde geöffnet."
+  },
+  "Invalid master password": {
+    "zh-TW": "主密碼錯誤",
+    "ja": "マスターパスワードが正しくありません",
+    "ko": "마스터 비밀번호가 올바르지 않습니다",
+    "es": "Contraseña maestra incorrecta",
+    "fr": "Mot de passe maître incorrect",
+    "de": "Ungültiges Master-Passwort"
   },
   "Invalid or expired two-step verification code.": {
     "zh-TW": "兩步驟驗證碼無效或已過期。",
@@ -2394,6 +3786,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Fecha de emisión",
     "fr": "Date d’émission",
     "de": "Ausstellungsdatum"
+  },
+  "Issues found": {
+    "zh-TW": "發現問題",
+    "ja": "検出された問題",
+    "ko": "발견된 문제",
+    "es": "Problemas encontrados",
+    "fr": "Problèmes détectés",
+    "de": "Gefundene Probleme"
   },
   "Issuing Country": {
     "zh-TW": "簽發國家/地區",
@@ -2467,6 +3867,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Itérations (t)",
     "de": "Iterationen (t)"
   },
+  "JBSWY3DPEHPK3PXP or otpauth://totp/...": {
+    "zh-TW": "JBSWY3DPEHPK3PXP 或 otpauth://totp/...",
+    "ja": "JBSWY3DPEHPK3PXP または otpauth://totp/...",
+    "ko": "JBSWY3DPEHPK3PXP 또는 otpauth://totp/...",
+    "es": "JBSWY3DPEHPK3PXP o otpauth://totp/...",
+    "fr": "JBSWY3DPEHPK3PXP ou otpauth://totp/...",
+    "de": "JBSWY3DPEHPK3PXP oder otpauth://totp/..."
+  },
+  "Jump to any vault item... (Enter to open · Esc to close)": {
+    "zh-TW": "快速跳轉至任意密碼庫項目... (Enter 開啟 · Esc 關閉)",
+    "ja": "保管庫の項目へジャンプ... (Enter で開く · Esc で閉じる)",
+    "ko": "보관함 항목으로 바로 이동... (Enter로 열기 · Esc로 닫기)",
+    "es": "Ir a cualquier elemento de la bóveda... (Enter para abrir · Esc para cerrar)",
+    "fr": "Aller à un élément du coffre... (Entrée pour ouvrir · Échap pour fermer)",
+    "de": "Zu einem Tresoreintrag springen... (Enter zum Öffnen · Esc zum Schließen)"
+  },
   "KDF": {
     "zh-TW": "金鑰衍生",
     "ja": "KDF",
@@ -2482,6 +3898,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Mantener la fecha de eliminación actual",
     "fr": "Conserver la date de suppression actuelle",
     "de": "Vorhandenes Löschdatum beibehalten"
+  },
+  "Key Fingerprint": {
+    "zh-TW": "金鑰指紋",
+    "ja": "鍵のフィンガープリント",
+    "ko": "키 지문",
+    "es": "Huella digital de la clave",
+    "fr": "Empreinte de la clé",
+    "de": "Schlüssel-Fingerabdruck"
   },
   "Key stays in URL fragment — zero-knowledge E2EE": {
     "zh-TW": "金鑰僅保留在 URL 片段中 — 零知識端對端加密",
@@ -2515,6 +3939,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Langue, apparence et verrouillage auto",
     "de": "Sprache, Erscheinungsbild & Auto-Sperre"
   },
+  "Large Type": {
+    "zh-TW": "放大顯示 (Large Type)",
+    "ja": "拡大表示 (Large Type)",
+    "ko": "크게 보기 (Large Type)",
+    "es": "Large Type",
+    "fr": "Large Type",
+    "de": "Large Type"
+  },
+  "Large Type (Blue = digits · Amber/Rose = symbols)": {
+    "zh-TW": "Large Type（藍色 = 數字 · 琥珀/玫紅 = 符號）",
+    "ja": "Large Type（青 = 数字 · 琥珀/ローズ = 記号）",
+    "ko": "Large Type (파랑 = 숫자 · 호박/로즈 = 기호)",
+    "es": "Large Type (Azul = dígitos · Ámbar/Rosa = símbolos)",
+    "fr": "Large Type (Bleu = chiffres · Ambre/Rose = symboles)",
+    "de": "Large Type (Blau = Ziffern · Bernstein/Rosé = Symbole)"
+  },
+  "Last Name": {
+    "zh-TW": "姓氏",
+    "ja": "姓",
+    "ko": "성",
+    "es": "Apellido",
+    "fr": "Nom",
+    "de": "Nachname"
+  },
   "Last Sync": {
     "zh-TW": "上次同步",
     "ja": "最終同期",
@@ -2522,6 +3970,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Última sincronización",
     "fr": "Dernière synchronisation",
     "de": "Letzte Synchronisierung"
+  },
+  "Last used": {
+    "zh-TW": "上次使用",
+    "ja": "最終使用",
+    "ko": "마지막 사용",
+    "es": "Último uso",
+    "fr": "Dernière utilisation",
+    "de": "Zuletzt verwendet"
   },
   "Later": {
     "zh-TW": "稍後",
@@ -2547,6 +4003,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Quitter annulera vos modifications, y compris tout mot de passe nouvellement généré.",
     "de": "Beim Verlassen werden Ihre Änderungen einschließlich neu generierter Passwörter verworfen."
   },
+  "Len": {
+    "zh-TW": "長度",
+    "ja": "長さ",
+    "ko": "길이",
+    "es": "Long.",
+    "fr": "Long.",
+    "de": "Länge"
+  },
   "Length": {
     "zh-TW": "長度",
     "ja": "長さ",
@@ -2555,6 +4019,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Longueur",
     "de": "Länge"
   },
+  "Letters": {
+    "zh-TW": "字母",
+    "ja": "英字",
+    "ko": "문자",
+    "es": "Letras",
+    "fr": "Lettres",
+    "de": "Buchstaben"
+  },
   "License Key": {
     "zh-TW": "授權金鑰",
     "ja": "ライセンスキー",
@@ -2562,6 +4034,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Clave de licencia",
     "fr": "Clé de licence",
     "de": "Lizenzschlüssel"
+  },
+  "License Number": {
+    "zh-TW": "駕照號碼",
+    "ja": "運転免許証番号",
+    "ko": "운전면허 번호",
+    "es": "Número de licencia",
+    "fr": "Numéro de permis",
+    "de": "Führerscheinnummer"
   },
   "Licensed Email": {
     "zh-TW": "授權信箱",
@@ -2587,6 +4067,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Lié",
     "de": "Verknüpft"
   },
+  "Linked Field": {
+    "zh-TW": "連結欄位",
+    "ja": "リンクフィールド",
+    "ko": "연결된 필드",
+    "es": "Campo vinculado",
+    "fr": "Champ lié",
+    "de": "Verknüpftes Feld"
+  },
   "Linked: Password (101)": {
     "zh-TW": "關聯：密碼 (101)",
     "ja": "リンク: パスワード (101)",
@@ -2594,6 +4082,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Vinculado: Contraseña (101)",
     "fr": "Lié : Mot de passe (101)",
     "de": "Verknüpft: Passwort (101)"
+  },
+  "Linked: Username": {
+    "zh-TW": "已連結：使用者名稱",
+    "ja": "リンク：ユーザー名",
+    "ko": "연결됨: 사용자 이름",
+    "es": "Vinculado: Nombre de usuario",
+    "fr": "Lié : Nom d'utilisateur",
+    "de": "Verknüpft: Benutzername"
   },
   "Linked: Username (100)": {
     "zh-TW": "關聯：使用者名稱 (100)",
@@ -2627,6 +4123,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Chargement…",
     "de": "Wird geladen…"
   },
+  "Local Argon2id PIN unlock enabled": {
+    "zh-TW": "已啟用本機 Argon2id PIN 碼解鎖",
+    "ja": "ローカル Argon2id PIN ロック解除を有効にしました",
+    "ko": "로컬 Argon2id PIN 잠금 해제가 활성화되었습니다",
+    "es": "Desbloqueo local con PIN Argon2id activado",
+    "fr": "Déverrouillage local par code PIN Argon2id activé",
+    "de": "Lokales Argon2id-PIN-Entsperren aktiviert"
+  },
   "Local Database": {
     "zh-TW": "本機資料庫",
     "ja": "ローカルデータベース",
@@ -2651,6 +4155,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Coffre de démo chiffré local (Offline AES-256)",
     "de": "Lokaler verschlüsselter Demo-Tresor (Offline AES-256)"
   },
+  "Local PIN removed": {
+    "zh-TW": "已移除本機 PIN 碼",
+    "ja": "ローカル PIN を削除しました",
+    "ko": "로컬 PIN이 제거되었습니다",
+    "es": "PIN local eliminado",
+    "fr": "Code PIN local supprimé",
+    "de": "Lokale PIN entfernt"
+  },
   "Local demo": {
     "zh-TW": "本機示範庫",
     "ja": "ローカルデモ",
@@ -2666,6 +4178,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Se borrará la caché cifrada local de este navegador. Deberás volver a iniciar sesión.",
     "fr": "Le cache chiffré local de ce navigateur sera effacé. Vous devrez vous reconnecter.",
     "de": "Der lokale verschlüsselte Cache dieses Browsers wird gelöscht. Sie müssen sich erneut anmelden."
+  },
+  "Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.": {
+    "zh-TW": "登出後將清除本機加密快取、生物辨識與 PIN 解鎖設定，下次需重新登入。",
+    "ja": "ローカルの暗号化キャッシュ、生体認証、PIN ロック解除設定は消去されます。次回は再ログインが必要です。",
+    "ko": "로컬 암호화 캐시, 생체 인증 및 PIN 잠금 해제 설정이 삭제됩니다. 다시 로그인해야 합니다.",
+    "es": "Se borrarán la caché local cifrada y el desbloqueo biométrico y por PIN. Tendrás que volver a iniciar sesión.",
+    "fr": "Le cache local chiffré ainsi que le déverrouillage biométrique et par PIN seront effacés. Vous devrez vous reconnecter.",
+    "de": "Der lokale verschlüsselte Cache sowie biometrische und PIN-Entsperrung werden gelöscht. Du musst dich erneut anmelden."
   },
   "Lock vault": {
     "zh-TW": "鎖定密碼庫",
@@ -2699,6 +4219,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "La demande de connexion a été refusée ou a expiré",
     "de": "Anmeldeanfrage abgelehnt oder abgelaufen"
   },
+  "Login with Device": {
+    "zh-TW": "使用裝置登入",
+    "ja": "デバイスでログイン",
+    "ko": "기기로 로그인",
+    "es": "Iniciar sesión con dispositivo",
+    "fr": "Connexion avec un appareil",
+    "de": "Mit Gerät anmelden"
+  },
   "Login with Device Request": {
     "zh-TW": "使用裝置登入請求",
     "ja": "デバイスでのログイン要求",
@@ -2706,6 +4234,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Solicitud de inicio de sesión con dispositivo",
     "fr": "Demande de connexion par appareil",
     "de": "Anmeldeanfrage mit Gerät"
+  },
+  "Logins scanned locally (zero data uploaded)": {
+    "zh-TW": "已於本機掃描登入帳號（零資料上傳）",
+    "ja": "ログインをローカルでスキャン済み（データ送信なし）",
+    "ko": "로그인 로컬 스캔 완료 (데이터 업로드 없음)",
+    "es": "Inicios de sesión analizados localmente (sin subir datos)",
+    "fr": "Identifiants analysés localement (aucune donnée envoyée)",
+    "de": "Logins lokal gescannt (keine Daten hochgeladen)"
   },
   "Manage Collections": {
     "zh-TW": "管理集合",
@@ -2731,6 +4267,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Gérer les modèles personnalisés",
     "de": "Benutzerdefinierte Vorlagen verwalten"
   },
+  "Managed by built-in SSH Agent (prompts for approval on ssh / git signing)": {
+    "zh-TW": "由內建 SSH Agent 託管（ssh / git 簽署時彈出核准提示）",
+    "ja": "内蔵 SSH Agent で管理中（ssh / git 署名時に承認ダイアログを表示）",
+    "ko": "내장 SSH Agent로 관리됨 (ssh / git 서명 시 승인 요청)",
+    "es": "Gestionado por el SSH Agent integrado (solicita aprobación al firmar con ssh / git)",
+    "fr": "Géré par le SSH Agent intégré (demande une approbation lors de la signature ssh / git)",
+    "de": "Vom integrierten SSH Agent verwaltet (fordert Genehmigung bei ssh-/git-Signatur an)"
+  },
   "Mark used / unused": {
     "zh-TW": "標記已使用 / 未使用",
     "ja": "使用済み／未使用を切替",
@@ -2746,6 +4290,54 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Contraseña maestra",
     "fr": "Mot de passe principal",
     "de": "Master-Passwort"
+  },
+  "Master Password (Press Enter)": {
+    "zh-TW": "主密碼（按 Enter 登入）",
+    "ja": "マスターパスワード（Enter でログイン）",
+    "ko": "마스터 비밀번호 (Enter 키 입력)",
+    "es": "Contraseña maestra (pulsa Enter)",
+    "fr": "Mot de passe maître (appuyez sur Entrée)",
+    "de": "Master-Passwort (Enter drücken)"
+  },
+  "Master Password Reprompt": {
+    "zh-TW": "主密碼再次驗證",
+    "ja": "マスターパスワードの再入力",
+    "ko": "마스터 비밀번호 재확인",
+    "es": "Reconfirmación de contraseña maestra",
+    "fr": "Nouvelle saisie du mot de passe maître",
+    "de": "Master-Passwort erneut abfragen"
+  },
+  "Master password (at least 12 characters)": {
+    "zh-TW": "主密碼（至少 12 個字元）",
+    "ja": "マスターパスワード（12 文字以上）",
+    "ko": "마스터 비밀번호 (최소 12자)",
+    "es": "Contraseña maestra (al menos 12 caracteres)",
+    "fr": "Mot de passe maître (au moins 12 caractères)",
+    "de": "Master-Passwort (mindestens 12 Zeichen)"
+  },
+  "Master password (local decryption only)": {
+    "zh-TW": "主密碼（僅供本機解密）",
+    "ja": "マスターパスワード（ローカル復号のみ）",
+    "ko": "마스터 비밀번호 (로컬 복호화 전용)",
+    "es": "Contraseña maestra (solo descifrado local)",
+    "fr": "Mot de passe maître (déchiffrement local uniquement)",
+    "de": "Master-Passwort (nur lokale Entschlüsselung)"
+  },
+  "Master password hint (optional)": {
+    "zh-TW": "主密碼提示（選填）",
+    "ja": "マスターパスワードのヒント（任意）",
+    "ko": "마스터 비밀번호 힌트 (선택 사항)",
+    "es": "Pista de contraseña maestra (opcional)",
+    "fr": "Indice du mot de passe maître (facultatif)",
+    "de": "Master-Passwort-Hinweis (optional)"
+  },
+  "Master password reprompt is enabled for this item": {
+    "zh-TW": "此項目已啟用主密碼再次驗證",
+    "ja": "この項目はマスターパスワードの再入力が有効です",
+    "ko": "이 항목에 마스터 비밀번호 재확인이 활성화되어 있습니다",
+    "es": "La reconfirmación de contraseña maestra está activada para este elemento",
+    "fr": "La nouvelle saisie du mot de passe maître est activée pour cet élément",
+    "de": "Master-Passwort-Abfrage ist für diesen Eintrag aktiviert"
   },
   "Match: ": {
     "zh-TW": "比對規則：",
@@ -2771,6 +4363,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Nombre maximal d'accès",
     "de": "Maximale Zugriffsanzahl"
   },
+  "Max views (optional)": {
+    "zh-TW": "最大檢視次數（選填）",
+    "ja": "最大閲覧回数（任意）",
+    "ko": "최대 조회 수 (선택 사항)",
+    "es": "Vistas máximas (opcional)",
+    "fr": "Nombre maximal de vues (facultatif)",
+    "de": "Max. Aufrufe (optional)"
+  },
   "Memory": {
     "zh-TW": "記憶體",
     "ja": "メモリ",
@@ -2794,6 +4394,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Borrado de memoria (Zeroization)",
     "fr": "Mise à zéro de la mémoire",
     "de": "Speicher-Nullung (Zeroization)"
+  },
+  "Method": {
+    "zh-TW": "驗證方式",
+    "ja": "認証方法",
+    "ko": "방법",
+    "es": "Método",
+    "fr": "Méthode",
+    "de": "Methode"
+  },
+  "Middle Name": {
+    "zh-TW": "中間名",
+    "ja": "ミドルネーム",
+    "ko": "중간 이름",
+    "es": "Segundo nombre",
+    "fr": "Deuxième prénom",
+    "de": "Zweiter Vorname"
   },
   "Min numbers": {
     "zh-TW": "最少數字數",
@@ -2819,6 +4435,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Réduire dans la zone de notification à la fermeture",
     "de": "Beim Schließen des Fensters in den Systemtray minimieren"
   },
+  "Missing 2FA": {
+    "zh-TW": "缺少 2FA",
+    "ja": "2FA 未設定",
+    "ko": "2FA 미설정",
+    "es": "Sin 2FA",
+    "fr": "2FA manquante",
+    "de": "Fehlende 2FA"
+  },
   "Modified ↑": {
     "zh-TW": "修改時間 ↑",
     "ja": "更新日時 ↑",
@@ -2842,6 +4466,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Más acciones",
     "fr": "Plus d'actions",
     "de": "Weitere Aktionen"
+  },
+  "Move this item to Trash? You can restore it later from Trash.": {
+    "zh-TW": "確定要將此項目移至垃圾桶嗎？您稍後可從垃圾桶還原。",
+    "ja": "この項目をゴミ箱に移動しますか？後からゴミ箱から復元できます。",
+    "ko": "이 항목을 휴지통으로 이동하시겠습니까? 나중에 휴지통에서 복원할 수 있습니다.",
+    "es": "¿Mover este elemento a la papelera? Podrás restaurarlo más tarde desde la papelera.",
+    "fr": "Déplacer cet élément vers la corbeille ? Vous pourrez le restaurer ultérieurement.",
+    "de": "Diesen Eintrag in den Papierkorb verschieben? Du kannst ihn später wiederherstellen."
   },
   "Move to Trash": {
     "zh-TW": "移至垃圾桶",
@@ -2867,6 +4499,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Élément déplacé vers la corbeille",
     "de": "Eintrag in den Papierkorb verschoben"
   },
+  "Moved items": {
+    "zh-TW": "已移動項目",
+    "ja": "項目を移動しました",
+    "ko": "항목 이동됨",
+    "es": "Elementos movidos",
+    "fr": "Éléments déplacés",
+    "de": "Einträge verschoben"
+  },
   "Moved to Trash": {
     "zh-TW": "已移至垃圾桶",
     "ja": "ゴミ箱に移動しました",
@@ -2875,6 +4515,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Déplacé dans la corbeille",
     "de": "In den Papierkorb verschoben"
   },
+  "My Templates": {
+    "zh-TW": "我的範本",
+    "ja": "マイテンプレート",
+    "ko": "내 템플릿",
+    "es": "Mis plantillas",
+    "fr": "Mes modèles",
+    "de": "Meine Vorlagen"
+  },
   "My Vault": {
     "zh-TW": "我的密碼庫",
     "ja": "自分の保管庫",
@@ -2882,6 +4530,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Mi bóveda",
     "fr": "Mon coffre",
     "de": "Mein Tresor"
+  },
+  "Name": {
+    "zh-TW": "姓名",
+    "ja": "氏名",
+    "ko": "이름",
+    "es": "Nombre",
+    "fr": "Nom",
+    "de": "Name"
   },
   "Name ↑": {
     "zh-TW": "名稱 ↑",
@@ -2939,6 +4595,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Jamais",
     "de": "Nie"
   },
+  "New Custom Template": {
+    "zh-TW": "新增自訂範本",
+    "ja": "新規カスタムテンプレート",
+    "ko": "새 사용자 지정 템플릿",
+    "es": "Nueva plantilla personalizada",
+    "fr": "Nouveau modèle personnalisé",
+    "de": "Neue benutzerdefinierte Vorlage"
+  },
   "New Device": {
     "zh-TW": "新裝置",
     "ja": "新しいデバイス",
@@ -2954,6 +4618,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Verificación de nuevo dispositivo",
     "fr": "Vérification du nouvel appareil",
     "de": "Bestätigung eines neuen Geräts"
+  },
+  "New Encrypted File Send": {
+    "zh-TW": "新增加密檔案 Send",
+    "ja": "新しい暗号化ファイル Send",
+    "ko": "새 암호화 파일 Send",
+    "es": "Nuevo Send de archivo cifrado",
+    "fr": "Nouveau Send de fichier chiffré",
+    "de": "Neuer verschlüsselter Datei-Send"
+  },
+  "New Encrypted Text Send": {
+    "zh-TW": "新增加密文字 Send",
+    "ja": "新しい暗号化テキスト Send",
+    "ko": "새 암호화 텍스트 Send",
+    "es": "Nuevo Send de texto cifrado",
+    "fr": "Nouveau Send de texte chiffré",
+    "de": "Neuer verschlüsselter Text-Send"
   },
   "New File Send": {
     "zh-TW": "新增檔案 Send",
@@ -3043,6 +4723,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Aucun dossier",
     "de": "Kein Ordner"
   },
+  "No active Sends yet. Create an encrypted text or file Send above.": {
+    "zh-TW": "目前沒有啟用中的 Send。請從上方建立加密文字或檔案 Send。",
+    "ja": "有効な Send はまだありません。上部から暗号化テキストまたはファイルの Send を作成してください。",
+    "ko": "활성화된 Send가 아직 없습니다. 위에서 암호화 텍스트 또는 파일 Send를 생성하세요.",
+    "es": "Aún no hay Sends activos. Crea un Send de texto o archivo cifrado arriba.",
+    "fr": "Aucun Send actif pour le moment. Créez un Send de texte ou de fichier chiffré ci-dessus.",
+    "de": "Noch keine aktiven Sends vorhanden. Erstelle oben einen verschlüsselten Text- oder Datei-Send."
+  },
   "No blocked domains": {
     "zh-TW": "尚無封鎖網域",
     "ja": "ブロック済みドメインはありません",
@@ -3066,6 +4754,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Aún no hay plantillas personalizadas. Crea una a la derecha.",
     "fr": "Aucun modèle personnalisé. Créez-en un à droite.",
     "de": "Noch keine eigenen Vorlagen. Erstellen Sie rechts eine."
+  },
+  "No fillable form detected on this page": {
+    "zh-TW": "此頁面未偵測到可填入的表單",
+    "ja": "このページに入力可能なフォームが見つかりません",
+    "ko": "이 페이지에서 입력 가능한 양식이 감지되지 않았습니다",
+    "es": "No se detectó ningún formulario rellenable en esta página",
+    "fr": "Aucun formulaire remplissable détecté sur cette page",
+    "de": "Kein ausfüllbares Formular auf dieser Seite erkannt"
   },
   "No items in this category": {
     "zh-TW": "此分類中沒有項目",
@@ -3091,6 +4787,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Aucun type ni modèle correspondant",
     "de": "Keine passenden Typen oder Vorlagen"
   },
+  "No password history yet. Previous passwords are automatically archived here when updated (up to 5 entries per Bitwarden protocol).": {
+    "zh-TW": "尚無密碼歷程記錄。更新密碼後，舊密碼會自動加密封存於此（依 Bitwarden 協定最多保留 5 筆）。",
+    "ja": "パスワード履歴はまだありません。パスワードを更新すると、以前のパスワードが自動的にここへ保存されます（Bitwarden プロトコルにより最大 5 件）。",
+    "ko": "아직 비밀번호 기록이 없습니다. 비밀번호를 업데이트하면 이전 비밀번호가 여기에 자동으로 보관됩니다(Bitwarden 프로토콜 기준 최대 5개).",
+    "es": "Aún no hay historial de contraseñas. Las contraseñas anteriores se archivan aquí automáticamente al actualizarlas (hasta 5 entradas según el protocolo de Bitwarden).",
+    "fr": "Aucun historique de mots de passe pour le moment. Les anciens mots de passe sont automatiquement archivés ici lors de leur mise à jour (jusqu'à 5 entrées selon le protocole Bitwarden).",
+    "de": "Noch kein Passwortverlauf vorhanden. Frühere Passwörter werden bei Änderungen automatisch hier archiviert (bis zu 5 Einträge gemäß Bitwarden-Protokoll)."
+  },
+  "No password set": {
+    "zh-TW": "未設定密碼",
+    "ja": "パスワード未設定",
+    "ko": "비밀번호 미설정",
+    "es": "Sin contraseña",
+    "fr": "Aucun mot de passe défini",
+    "de": "Kein Passwort festgelegt"
+  },
   "No pending device login requests": {
     "zh-TW": "目前沒有待處理的裝置登入請求",
     "ja": "保留中のデバイスログイン要求はありません",
@@ -3106,6 +4818,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Sin usuario",
     "fr": "Sans nom d'utilisateur",
     "de": "Kein Benutzername"
+  },
+  "No weak passwords, reused passwords, or insecure links found.": {
+    "zh-TW": "未發現弱密碼、重複使用的密碼或不安全連結。",
+    "ja": "弱いパスワード、使い回しパスワード、安全でないリンクは見つかりませんでした。",
+    "ko": "취약한 비밀번호, 재사용된 비밀번호 또는 안전하지 않은 링크가 발견되지 않았습니다.",
+    "es": "No se encontraron contraseñas débiles, reutilizadas ni enlaces inseguros.",
+    "fr": "Aucun mot de passe faible, réutilisé ou lien non sécurisé n'a été trouvé.",
+    "de": "Keine schwachen Passwörter, wiederverwendeten Passwörter oder unsicheren Links gefunden."
   },
   "Not connected": {
     "zh-TW": "未連線",
@@ -3123,6 +4843,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Pas encore synchronisé",
     "de": "Noch nicht synchronisiert"
   },
+  "Notes": {
+    "zh-TW": "備註",
+    "ja": "メモ",
+    "ko": "메모",
+    "es": "Notas",
+    "fr": "Notes",
+    "de": "Notizen"
+  },
   "Number": {
     "zh-TW": "含數字",
     "ja": "数字",
@@ -3138,6 +4866,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Número de palabras",
     "fr": "Nombre de mots",
     "de": "Anzahl der Wörter"
+  },
+  "Numbers": {
+    "zh-TW": "數字",
+    "ja": "数字",
+    "ko": "숫자",
+    "es": "Números",
+    "fr": "Chiffres",
+    "de": "Zahlen"
   },
   "OS user-bound key protection (DPAPI / Keychain)": {
     "zh-TW": "作業系統使用者綁定金鑰保護 (DPAPI / Keychain)",
@@ -3162,6 +4898,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Desactivado",
     "fr": "Désactivé",
     "de": "Aus"
+  },
+  "Official EU": {
+    "zh-TW": "官方 EU",
+    "ja": "公式 EU",
+    "ko": "공식 EU",
+    "es": "Oficial EU",
+    "fr": "Officiel EU",
+    "de": "Offiziell EU"
+  },
+  "Official US": {
+    "zh-TW": "官方 US",
+    "ja": "公式 US",
+    "ko": "공식 US",
+    "es": "Oficial US",
+    "fr": "Officiel US",
+    "de": "Offiziell US"
   },
   "On": {
     "zh-TW": "開啟",
@@ -3194,6 +4946,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Generador de billetera cripto en un clic",
     "fr": "Générateur de portefeuille crypto en un clic",
     "de": "Ein-Klick-Krypto-Wallet-Generator"
+  },
+  "One-Time Code": {
+    "zh-TW": "一次性驗證碼",
+    "ja": "ワンタイムコード",
+    "ko": "일회용 코드",
+    "es": "Código de un solo uso",
+    "fr": "Code à usage unique",
+    "de": "Einmalcode"
+  },
+  "One-Time Code (TOTP)": {
+    "zh-TW": "一次性驗證碼 (TOTP)",
+    "ja": "ワンタイムコード (TOTP)",
+    "ko": "일회용 코드 (TOTP)",
+    "es": "Código de un solo uso (TOTP)",
+    "fr": "Code à usage unique (TOTP)",
+    "de": "Einmalcode (TOTP)"
+  },
+  "One-Time Password (TOTP)": {
+    "zh-TW": "一次性密碼 (TOTP)",
+    "ja": "ワンタイムパスワード (TOTP)",
+    "ko": "일회용 비밀번호 (TOTP)",
+    "es": "Contraseña de un solo uso (TOTP)",
+    "fr": "Mot de passe à usage unique (TOTP)",
+    "de": "Einmalpasswort (TOTP)"
   },
   "Open": {
     "zh-TW": "開啟",
@@ -3243,6 +5019,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Ouvrir le coffre web",
     "de": "Web-Tresor öffnen"
   },
+  "Open in Browser": {
+    "zh-TW": "在瀏覽器中開啟",
+    "ja": "ブラウザーで開く",
+    "ko": "브라우저에서 열기",
+    "es": "Abrir en el navegador",
+    "fr": "Ouvrir dans le navigateur",
+    "de": "Im Browser öffnen"
+  },
   "Open web vault": {
     "zh-TW": "開啟網頁密碼庫",
     "ja": "Web 保管庫を開く",
@@ -3250,6 +5034,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Abrir bóveda web",
     "fr": "Ouvrir le coffre web",
     "de": "Web-Tresor öffnen"
+  },
+  "Opened browser Passkey page. Complete verification or scan QR code...": {
+    "zh-TW": "已開啟瀏覽器 Passkey 頁面，請完成驗證或掃描 QR Code...",
+    "ja": "ブラウザで Passkey ページを開きました。認証を完了するか QR コードをスキャンしてください...",
+    "ko": "브라우저 Passkey 페이지가 열렸습니다. 인증을 완료하거나 QR 코드를 스캔하세요...",
+    "es": "Se abrió la página de Passkey en el navegador. Completa la verificación o escanea el código QR...",
+    "fr": "Page Passkey ouverte dans le navigateur. Terminez la vérification ou scannez le code QR...",
+    "de": "Passkey-Seite im Browser geöffnet. Verifizierung abschließen oder QR-Code scannen..."
+  },
+  "Operation failed": {
+    "zh-TW": "操作失敗",
+    "ja": "操作に失敗しました",
+    "ko": "작업에 실패했습니다",
+    "es": "Error en la operación",
+    "fr": "Échec de l'opération",
+    "de": "Vorgang fehlgeschlagen"
   },
   "Operation failed. Please try again.": {
     "zh-TW": "操作失敗，請稍後再試。",
@@ -3307,6 +5107,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Organisation",
     "de": "Organisation"
   },
+  "Organization Duo": {
+    "zh-TW": "組織 Duo",
+    "ja": "組織 Duo",
+    "ko": "조직 Duo",
+    "es": "Duo de la organización",
+    "fr": "Duo d'organisation",
+    "de": "Organisations-Duo"
+  },
   "Organizations": {
     "zh-TW": "組織",
     "ja": "組織",
@@ -3314,6 +5122,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Organizaciones",
     "fr": "Organisations",
     "de": "Organisationen"
+  },
+  "Overall Vault Security Score": {
+    "zh-TW": "密碼庫整體安全評分",
+    "ja": "保管庫の総合セキュリティスコア",
+    "ko": "전체 금고 보안 점수",
+    "es": "Puntuación general de seguridad de la bóveda",
+    "fr": "Score global de sécurité du coffre",
+    "de": "Gesamt-Sicherheitsbewertung des Tresors"
   },
   "Owner": {
     "zh-TW": "擁有者",
@@ -3323,6 +5139,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Propriétaire",
     "de": "Eigentümer"
   },
+  "PATH / Link": {
+    "zh-TW": "PATH 路徑 / 連結",
+    "ja": "PATH / リンク",
+    "ko": "PATH / 링크",
+    "es": "PATH / Enlace",
+    "fr": "PATH / Lien",
+    "de": "PATH / Link"
+  },
   "PIN Unlock": {
     "zh-TW": "PIN 碼解鎖",
     "ja": "PIN ロック解除",
@@ -3330,6 +5154,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Desbloqueo con PIN",
     "fr": "Déverrouillage par code PIN",
     "de": "PIN-Entsperrung"
+  },
+  "Pair": {
+    "zh-TW": "配對",
+    "ja": "ペアリング",
+    "ko": "페어링",
+    "es": "Emparejar",
+    "fr": "Appairer",
+    "de": "Koppeln"
   },
   "Pair Extension": {
     "zh-TW": "配對擴充功能",
@@ -3346,6 +5178,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Vincular escritorio",
     "fr": "Appairer le bureau",
     "de": "Desktop koppeln"
+  },
+  "Pairing failed. Retry in Settings.": {
+    "zh-TW": "配對失敗，請前往設定重試。",
+    "ja": "ペアリングに失敗しました。設定から再試行してください。",
+    "ko": "페어링에 실패했습니다. 설정에서 다시 시도하세요.",
+    "es": "Error al emparejar. Vuelve a intentarlo en Configuración.",
+    "fr": "Échec de l'appairage. Réessayez dans les Paramètres.",
+    "de": "Kopplung fehlgeschlagen. Bitte in den Einstellungen erneut versuchen."
   },
   "Panel URL": {
     "zh-TW": "控制面板位址",
@@ -3371,6 +5211,62 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Parallélisme (p)",
     "de": "Parallelität (p)"
   },
+  "Passkey / Security Key": {
+    "zh-TW": "Passkey / 安全金鑰",
+    "ja": "Passkey / セキュリティキー",
+    "ko": "Passkey / 보안 키",
+    "es": "Passkey / Clave de seguridad",
+    "fr": "Passkey / Clé de sécurité",
+    "de": "Passkey / Sicherheitsschlüssel"
+  },
+  "Passkey / Security Key (WebAuthn)": {
+    "zh-TW": "Passkey / 安全金鑰 (WebAuthn)",
+    "ja": "Passkey / セキュリティキー (WebAuthn)",
+    "ko": "Passkey / 보안 키 (WebAuthn)",
+    "es": "Passkey / Llave de seguridad (WebAuthn)",
+    "fr": "Passkey / Clé de sécurité (WebAuthn)",
+    "de": "Passkey / Sicherheitsschlüssel (WebAuthn)"
+  },
+  "Passkey / security key 2FA detected. Verification opens a native HTTPS browser page or QR code prompt; your master password never leaves the local engine.": {
+    "zh-TW": "偵測到 Passkey / 安全金鑰 2FA。驗證將開啟原生 HTTPS 瀏覽器頁面或 QR Code 提示；您的主密碼絕不會離開本機引擎。",
+    "ja": "Passkey / セキュリティキーの 2FA が検出されました。認証はネイティブ HTTPS ブラウザページまたは QR コードで行われ、マスターパスワードがローカルエンジン外に送信されることはありません。",
+    "ko": "Passkey / 보안 키 2FA가 감지되었습니다. 인증 시 기본 HTTPS 브라우저 페이지나 QR 코드 창이 열리며, 마스터 비밀번호는 로컬 엔진 밖으로 전송되지 않습니다.",
+    "es": "Se detectó 2FA con Passkey / clave de seguridad. La verificación abre una página HTTPS en el navegador o un código QR; tu contraseña maestra nunca sale del motor local.",
+    "fr": "2FA par Passkey / clé de sécurité détectée. La vérification ouvre une page HTTPS native dans le navigateur ou un code QR ; votre mot de passe maître ne quitte jamais le moteur local.",
+    "de": "Passkey-/Sicherheitsschlüssel-2FA erkannt. Die Verifizierung öffnet eine native HTTPS-Browserseite oder einen QR-Code; dein Master-Passwort verlässt niemals die lokale Engine."
+  },
+  "Passkey Saved": {
+    "zh-TW": "已儲存 Passkey",
+    "ja": "Passkey を保存済み",
+    "ko": "Passkey 저장됨",
+    "es": "Passkey guardada",
+    "fr": "Passkey enregistrée",
+    "de": "Passkey gespeichert"
+  },
+  "Passkey prompt opened. Confirm in the popup window and your vault will unlock and sync automatically.": {
+    "zh-TW": "已開啟 Passkey 驗證視窗。在彈出視窗確認後，密碼庫將會自動解鎖並同步。",
+    "ja": "Passkey プロンプトを開きました。ポップアップウィンドウで確認すると、保管庫が自動でロック解除・同期されます。",
+    "ko": "Passkey 인증 창이 열렸습니다. 팝업 창에서 확인하면 금고가 자동으로 잠금 해제되고 동기화됩니다.",
+    "es": "Se abrió el aviso de Passkey. Confirma en la ventana emergente y tu bóveda se desbloqueará y sincronizará automáticamente.",
+    "fr": "La fenêtre Passkey est ouverte. Confirmez dans la fenêtre contextuelle pour déverrouiller et synchroniser automatiquement votre coffre.",
+    "de": "Passkey-Eingabeaufforderung geöffnet. Bestätigen Sie im Popup-Fenster, um Ihren Tresor automatisch zu entsperren und zu synchronisieren."
+  },
+  "Passkey verification cancelled": {
+    "zh-TW": "已取消 Passkey 驗證",
+    "ja": "Passkey 認証をキャンセルしました",
+    "ko": "Passkey 인증이 취소되었습니다",
+    "es": "Verificación de Passkey cancelada",
+    "fr": "Vérification Passkey annulée",
+    "de": "Passkey-Verifizierung abgebrochen"
+  },
+  "Passkey verified, vault unlocked": {
+    "zh-TW": "Passkey 驗證成功，密碼庫已解鎖",
+    "ja": "Passkey を認証し、保管庫のロックを解除しました",
+    "ko": "Passkey 인증 완료, 금고 잠금 해제됨",
+    "es": "Passkey verificado, bóveda desbloqueada",
+    "fr": "Passkey vérifié, coffre déverrouillé",
+    "de": "Passkey verifiziert, Tresor entsperrt"
+  },
   "Passphrase": {
     "zh-TW": "密碼片語",
     "ja": "パスフレーズ",
@@ -3378,6 +5274,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Frase de paso",
     "fr": "Phrase secrète",
     "de": "Passphrase"
+  },
+  "Passport Number": {
+    "zh-TW": "護照號碼",
+    "ja": "パスポート番号",
+    "ko": "여권 번호",
+    "es": "Número de pasaporte",
+    "fr": "Numéro de passeport",
+    "de": "Reisepassnummer"
   },
   "Password": {
     "zh-TW": "密碼",
@@ -3395,6 +5299,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Mot de passe (facultatif)",
     "de": "Passwort (optional)"
   },
+  "Password History": {
+    "zh-TW": "密碼歷程記錄",
+    "ja": "パスワード履歴",
+    "ko": "비밀번호 기록",
+    "es": "Historial de contraseñas",
+    "fr": "Historique des mots de passe",
+    "de": "Passwortverlauf"
+  },
+  "Password Protected": {
+    "zh-TW": "密碼保護",
+    "ja": "パスワード保護",
+    "ko": "비밀번호 보호됨",
+    "es": "Protegido con contraseña",
+    "fr": "Protégé par mot de passe",
+    "de": "Passwortgeschützt"
+  },
+  "Password Strength": {
+    "zh-TW": "密碼強度",
+    "ja": "パスワード強度",
+    "ko": "비밀번호 강도",
+    "es": "Seguridad de la contraseña",
+    "fr": "Force du mot de passe",
+    "de": "Passwortstärke"
+  },
   "Password if importing encrypted JSON (leave blank for plain)": {
     "zh-TW": "匯入加密 JSON 時需輸入密碼（明文請留空）",
     "ja": "暗号化 JSON をインポートする場合のパスワード（平文は空欄）",
@@ -3402,6 +5330,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Contraseña si importas JSON cifrado (dejar vacío para plano)",
     "fr": "Mot de passe si import JSON chiffré (laisser vide si non chiffré)",
     "de": "Passwort für verschlüsselten JSON-Import (bei Klartext leer lassen)"
+  },
+  "Password updated": {
+    "zh-TW": "密碼更新於",
+    "ja": "パスワード更新日時",
+    "ko": "비밀번호 변경일",
+    "es": "Contraseña actualizada",
+    "fr": "Mot de passe mis à jour le",
+    "de": "Passwort aktualisiert"
   },
   "Password-encrypted full vault backup": {
     "zh-TW": "使用密碼加密的完整密碼庫備份",
@@ -3435,6 +5371,54 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "En attente",
     "de": "Ausstehend"
   },
+  "Pending changes": {
+    "zh-TW": "待上傳變更",
+    "ja": "未同期の変更",
+    "ko": "대기 중인 변경 사항",
+    "es": "Cambios pendientes",
+    "fr": "Modifications en attente",
+    "de": "Ausstehende Änderungen"
+  },
+  "Permanently delete all items in Trash? This cannot be undone.": {
+    "zh-TW": "確定要永久刪除垃圾桶中的所有項目嗎？此操作無法復原。",
+    "ja": "ゴミ箱内のすべての項目を完全に削除しますか？この操作は元に戻せません。",
+    "ko": "휴지통의 모든 항목을 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+    "es": "¿Eliminar permanentemente todos los elementos de la papelera? Esta acción no se puede deshacer.",
+    "fr": "Supprimer définitivement tous les éléments de la corbeille ? Cette action est irréversible.",
+    "de": "Alle Einträge im Papierkorb dauerhaft löschen? Dies kann nicht rückgängig gemacht werden."
+  },
+  "Permanently delete this attachment? This cannot be undone.": {
+    "zh-TW": "確定要永久刪除此附件嗎？此操作無法復原。",
+    "ja": "この添付ファイルを完全に削除しますか？この操作は元に戻せません。",
+    "ko": "이 첨부 파일을 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+    "es": "¿Eliminar permanentemente este archivo adjunto? Esta acción no se puede deshacer.",
+    "fr": "Supprimer définitivement cette pièce jointe ? Cette action est irréversible.",
+    "de": "Diesen Anhang dauerhaft löschen? Dies kann nicht rückgängig gemacht werden."
+  },
+  "Permanently delete this item? This action cannot be undone.": {
+    "zh-TW": "確定要永久刪除此項目嗎？此操作無法復原。",
+    "ja": "この項目を完全に削除しますか？この操作は元に戻せません。",
+    "ko": "이 항목을 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+    "es": "¿Eliminar permanentemente este elemento? Esta acción no se puede deshacer.",
+    "fr": "Supprimer définitivement cet élément ? Cette action est irréversible.",
+    "de": "Diesen Eintrag dauerhaft löschen? Dies kann nicht rückgängig gemacht werden."
+  },
+  "Permanently deleted": {
+    "zh-TW": "已永久刪除",
+    "ja": "完全に削除しました",
+    "ko": "영구 삭제됨",
+    "es": "Eliminado permanentemente",
+    "fr": "Supprimé définitivement",
+    "de": "Dauerhaft gelöscht"
+  },
+  "Phone": {
+    "zh-TW": "電話",
+    "ja": "電話番号",
+    "ko": "전화번호",
+    "es": "Teléfono",
+    "fr": "Téléphone",
+    "de": "Telefon"
+  },
   "Phrase": {
     "zh-TW": "助記詞",
     "ja": "フレーズ",
@@ -3451,6 +5435,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Joue un son discret lorsqu'une demande d'approbation apparaît en mode déverrouillé",
     "de": "Spielt einen dezenten Ton ab, wenn im entsperrten Zustand eine Freigabeaufforderung erscheint"
   },
+  "Please choose a file to share": {
+    "zh-TW": "請選擇要分享的檔案",
+    "ja": "共有するファイルを選択してください",
+    "ko": "공유할 파일을 선택하세요",
+    "es": "Selecciona un archivo para compartir",
+    "fr": "Veuillez choisir un fichier à partager",
+    "de": "Bitte wähle eine Datei zum Teilen aus"
+  },
+  "Please enter Client ID, Client Secret, and Master Password": {
+    "zh-TW": "請輸入 Client ID、Client Secret 與主密碼",
+    "ja": "Client ID、Client Secret、マスターパスワードを入力してください",
+    "ko": "Client ID, Client Secret 및 마스터 비밀번호를 입력하세요",
+    "es": "Introduce Client ID, Client Secret y la contraseña maestra",
+    "fr": "Veuillez saisir le Client ID, le Client Secret et le mot de passe maître",
+    "de": "Bitte gib Client ID, Client Secret und Master-Passwort ein"
+  },
+  "Please enter a self-hosted Bitwarden / Vaultwarden server URL": {
+    "zh-TW": "請輸入自架 Bitwarden / Vaultwarden 伺服器網址",
+    "ja": "セルフホストの Bitwarden / Vaultwarden サーバー URL を入力してください",
+    "ko": "셀프 호스팅 Bitwarden / Vaultwarden 서버 URL을 입력하세요",
+    "es": "Ingresa la URL de un servidor Bitwarden / Vaultwarden autoalojado",
+    "fr": "Veuillez saisir l'URL d'un serveur Bitwarden / Vaultwarden auto-hébergé",
+    "de": "Bitte geben Sie die URL eines selbst gehosteten Bitwarden- / Vaultwarden-Servers ein"
+  },
+  "Please enter a valid email and a master password of at least 12 characters": {
+    "zh-TW": "請輸入有效的電子郵件及至少 12 個字元的主密碼",
+    "ja": "有効なメールアドレスと 12 文字以上のマスターパスワードを入力してください",
+    "ko": "유효한 이메일과 12자 이상의 마스터 비밀번호를 입력하세요",
+    "es": "Introduce un correo válido y una contraseña maestra de al menos 12 caracteres",
+    "fr": "Veuillez saisir une adresse e-mail valide et un mot de passe maître d'au moins 12 caractères",
+    "de": "Bitte gib eine gültige E-Mail-Adresse und ein Master-Passwort mit mindestens 12 Zeichen ein"
+  },
   "Please enter an item name": {
     "zh-TW": "請輸入項目名稱",
     "ja": "アイテム名を入力してください",
@@ -3466,6 +5482,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Ingresa tu correo electrónico y contraseña maestra",
     "fr": "Veuillez saisir votre e-mail et votre mot de passe principal",
     "de": "Bitte E-Mail-Adresse und Master-Passwort eingeben"
+  },
+  "Please enter your account email": {
+    "zh-TW": "請輸入您的帳號電子郵件",
+    "ja": "アカウントのメールアドレスを入力してください",
+    "ko": "계정 이메일을 입력하세요",
+    "es": "Introduce el correo electrónico de tu cuenta",
+    "fr": "Veuillez saisir l'adresse e-mail de votre compte",
+    "de": "Bitte gib deine Konto-E-Mail-Adresse ein"
+  },
+  "Please enter your local PIN": {
+    "zh-TW": "請輸入本機 PIN 碼",
+    "ja": "ローカル PIN を入力してください",
+    "ko": "로컬 PIN을 입력하세요",
+    "es": "Introduce tu PIN local",
+    "fr": "Veuillez saisir votre code PIN local",
+    "de": "Bitte gib deine lokale PIN ein"
+  },
+  "Please enter your master password": {
+    "zh-TW": "請輸入主密碼",
+    "ja": "マスターパスワードを入力してください",
+    "ko": "마스터 비밀번호를 입력하세요",
+    "es": "Introduce tu contraseña maestra",
+    "fr": "Veuillez saisir votre mot de passe maître",
+    "de": "Bitte gib dein Master-Passwort ein"
   },
   "Please select at least one collection": {
     "zh-TW": "請至少選擇一個集合",
@@ -3491,6 +5531,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "E-mail avec sous-adressage (+)",
     "de": "Plus-adressierte E-Mail"
   },
+  "Point your phone camera at this offline QR code to join the network instantly.": {
+    "zh-TW": "使用手機相機掃描此離線 QR Code，即可立即連線至此網路。",
+    "ja": "スマートフォンのカメラでこのオフライン QR コードをスキャンすると、すぐにネットワークに接続できます。",
+    "ko": "휴대폰 카메라로 이 오프라인 QR 코드를 스캔하여 즉시 네트워크에 연결하세요.",
+    "es": "Apunta la cámara de tu teléfono a este código QR sin conexión para unirte a la red al instante.",
+    "fr": "Pointez l'appareil photo de votre téléphone vers ce code QR hors ligne pour rejoindre le réseau instantanément.",
+    "de": "Richten Sie Ihre Smartphone-Kamera auf diesen Offline-QR-Code, um sich sofort mit dem Netzwerk zu verbinden."
+  },
   "Port": {
     "zh-TW": "連接埠",
     "ja": "ポート",
@@ -3498,6 +5546,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Puerto",
     "fr": "Port",
     "de": "Port"
+  },
+  "Postal Code": {
+    "zh-TW": "郵遞區號",
+    "ja": "郵便番号",
+    "ko": "우편번호",
+    "es": "Código postal",
+    "fr": "Code postal",
+    "de": "Postleitzahl"
   },
   "PostgreSQL": {
     "zh-TW": "PostgreSQL",
@@ -3547,6 +5603,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Clé privée",
     "de": "Privater Schlüssel"
   },
+  "Private Key (OpenSSH PEM)": {
+    "zh-TW": "私鑰 (OpenSSH PEM)",
+    "ja": "秘密鍵 (OpenSSH PEM)",
+    "ko": "개인 키 (OpenSSH PEM)",
+    "es": "Clave privada (OpenSSH PEM)",
+    "fr": "Clé privée (OpenSSH PEM)",
+    "de": "Privater Schlüssel (OpenSSH PEM)"
+  },
   "Private notes (only visible to you)": {
     "zh-TW": "私人備註（僅自己可見）",
     "ja": "プライベートメモ（自分のみ表示）",
@@ -3587,6 +5651,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Proposer d'enregistrer les nouveaux identifiants",
     "de": "Zum Speichern neuer Anmeldedaten auffordern"
   },
+  "Prompting biometric verification": {
+    "zh-TW": "正在喚起生物辨識驗證",
+    "ja": "生体認証を要求しています",
+    "ko": "생체 인증을 요청하는 중",
+    "es": "Solicitando verificación biométrica",
+    "fr": "Demande de vérification biométrique",
+    "de": "Biometrische Verifizierung wird angefordert"
+  },
   "Provider": {
     "zh-TW": "服務商",
     "ja": "プロバイダー",
@@ -3603,6 +5675,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Fournisseur / Région",
     "de": "Anbieter / Region"
   },
+  "Public Key": {
+    "zh-TW": "公鑰",
+    "ja": "公開鍵",
+    "ko": "공개 키",
+    "es": "Clave pública",
+    "fr": "Clé publique",
+    "de": "Öffentlicher Schlüssel"
+  },
   "Random word": {
     "zh-TW": "隨機單字",
     "ja": "ランダムな単語",
@@ -3610,6 +5690,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Palabra aleatoria",
     "fr": "Mot aléatoire",
     "de": "Zufälliges Wort"
+  },
+  "Re-check HIBP Breaches": {
+    "zh-TW": "重新檢查 HIBP 外洩記錄",
+    "ja": "HIBP 漏洩を再チェック",
+    "ko": "HIBP 유출 다시 검사",
+    "es": "Volver a comprobar filtraciones en HIBP",
+    "fr": "Revérifier les fuites HIBP",
+    "de": "HIBP-Datenlecks erneut prüfen"
+  },
+  "Re-encrypted and shared with organization": {
+    "zh-TW": "已重新加密並共用至組織",
+    "ja": "再暗号化して組織と共有しました",
+    "ko": "다시 암호화하여 조직과 공유했습니다",
+    "es": "Recifrado y compartido con la organización",
+    "fr": "Rechiffré et partagé avec l'organisation",
+    "de": "Neu verschlüsselt und mit Organisation geteilt"
+  },
+  "Re-enter master password...": {
+    "zh-TW": "請重新輸入主密碼...",
+    "ja": "マスターパスワードを再入力...",
+    "ko": "마스터 비밀번호 다시 입력...",
+    "es": "Vuelve a introducir la contraseña maestra...",
+    "fr": "Saisissez à nouveau le mot de passe maître...",
+    "de": "Master-Passwort erneut eingeben..."
   },
   "Real-Time Sync": {
     "zh-TW": "即時同步",
@@ -3651,6 +5755,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Actualiser les Sends",
     "de": "Sends aktualisieren"
   },
+  "Refresh access counts": {
+    "zh-TW": "重新整理存取次數",
+    "ja": "アクセス回数を更新",
+    "ko": "접근 횟수 새로고침",
+    "es": "Actualizar recuento de accesos",
+    "fr": "Actualiser le nombre d'accès",
+    "de": "Zugriffszähler aktualisieren"
+  },
+  "Refresh failed": {
+    "zh-TW": "重新整理失敗",
+    "ja": "更新に失敗しました",
+    "ko": "새로고침에 실패했습니다",
+    "es": "Error al actualizar",
+    "fr": "Échec de l'actualisation",
+    "de": "Aktualisierung fehlgeschlagen"
+  },
+  "Refreshed Send access counts": {
+    "zh-TW": "已重新整理 Send 存取次數",
+    "ja": "Send のアクセス回数を更新しました",
+    "ko": "Send 접근 횟수를 새로고침했습니다",
+    "es": "Recuento de accesos de Send actualizado",
+    "fr": "Nombre d'accès Send actualisé",
+    "de": "Send-Zugriffszähler aktualisiert"
+  },
+  "Refreshed Sends": {
+    "zh-TW": "已重新整理 Send 狀態",
+    "ja": "Send を更新しました",
+    "ko": "Send 새로고침 완료",
+    "es": "Sends actualizados",
+    "fr": "Sends actualisés",
+    "de": "Sends aktualisiert"
+  },
+  "Refreshed, pending requests": {
+    "zh-TW": "已重新整理，待批准請求",
+    "ja": "更新しました・承認待ちのリクエスト",
+    "ko": "새로고침됨, 대기 중인 요청",
+    "es": "Actualizado, solicitudes pendientes",
+    "fr": "Actualisé, demandes en attente",
+    "de": "Aktualisiert, ausstehende Anfragen"
+  },
   "Refreshed: no pending device login requests": {
     "zh-TW": "已重新整理，目前沒有待處理的裝置登入請求",
     "ja": "更新完了：保留中のデバイスログイン要求はありません",
@@ -3667,6 +5811,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Actualisé : aucune demande en attente",
     "de": "Aktualisiert: keine ausstehenden Anfragen"
   },
+  "RegEx": {
+    "zh-TW": "正規表示式 (RegEx)",
+    "ja": "正規表現 (RegEx)",
+    "ko": "정규식 (RegEx)",
+    "es": "RegEx",
+    "fr": "RegEx",
+    "de": "RegEx"
+  },
   "Regenerate": {
     "zh-TW": "重新產生",
     "ja": "再生成",
@@ -3674,6 +5826,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Regenerar",
     "fr": "Régénérer",
     "de": "Neu generieren"
+  },
+  "Regex": {
+    "zh-TW": "正規表示式 (RegEx)",
+    "ja": "正規表現 (RegEx)",
+    "ko": "정규식 (RegEx)",
+    "es": "RegEx",
+    "fr": "RegEx",
+    "de": "RegEx"
   },
   "Registers the local Native Messaging host so the browser extension can unlock via desktop biometrics.": {
     "zh-TW": "註冊本機 Native Messaging 主機，讓瀏覽器擴充功能可透過桌面端生物辨識解鎖。",
@@ -3683,6 +5843,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Enregistre l'hôte Native Messaging local pour permettre à l'extension de se déverrouiller via la biométrie du bureau.",
     "de": "Registriert den lokalen Native-Messaging-Host, damit die Browsererweiterung per Desktop-Biometrie entsperren kann."
   },
+  "Released": {
+    "zh-TW": "發佈日期",
+    "ja": "リリース日",
+    "ko": "출시일",
+    "es": "Publicado",
+    "fr": "Publié le",
+    "de": "Veröffentlicht"
+  },
   "Released: ": {
     "zh-TW": "發布日期：",
     "ja": "公開日：",
@@ -3690,6 +5858,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Publicado: ",
     "fr": "Publié le : ",
     "de": "Veröffentlicht: "
+  },
+  "Remember two-step verification on this device": {
+    "zh-TW": "在此裝置上記住兩步驟驗證",
+    "ja": "このデバイスで 2 段階認証を記憶する",
+    "ko": "이 기기에서 2단계 인증 기억",
+    "es": "Recordar la verificación en dos pasos en este dispositivo",
+    "fr": "Mémoriser la vérification en deux étapes sur cet appareil",
+    "de": "Zweistufige Verifizierung auf diesem Gerät merken"
   },
   "Removed aw CLI from PATH": {
     "zh-TW": "已從 PATH 移除 aw CLI",
@@ -3706,6 +5882,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Eliminado de favoritos",
     "fr": "Retiré des favoris",
     "de": "Aus Favoriten entfernt"
+  },
+  "Removed local account cache securely": {
+    "zh-TW": "已安全移除本機帳號快取",
+    "ja": "ローカルアカウントのキャッシュを安全に削除しました",
+    "ko": "로컬 계정 캐시를 안전하게 제거했습니다",
+    "es": "Caché local de la cuenta eliminada de forma segura",
+    "fr": "Cache local du compte supprimé en toute sécurité",
+    "de": "Lokaler Kontocache sicher entfernt"
   },
   "Rename": {
     "zh-TW": "重新命名",
@@ -3730,6 +5914,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Renovación / Vencimiento",
     "fr": "Renouvellement / Expiration",
     "de": "Verlängerung / Ablauf"
+  },
+  "Reopen Passkey Window": {
+    "zh-TW": "重新開啟 Passkey 視窗",
+    "ja": "Passkey ウィンドウを再度開く",
+    "ko": "Passkey 창 다시 열기",
+    "es": "Volver a abrir ventana de Passkey",
+    "fr": "Rouvrir la fenêtre Passkey",
+    "de": "Passkey-Fenster erneut öffnen"
+  },
+  "Reprompt": {
+    "zh-TW": "再次驗證",
+    "ja": "再認証",
+    "ko": "재확인",
+    "es": "Reconfirmar",
+    "fr": "Redemander",
+    "de": "Erneut abfragen"
   },
   "Requested resource was not found.": {
     "zh-TW": "找不到要求的資源。",
@@ -3762,6 +5962,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Regenerar sal",
     "fr": "Nouveau sel",
     "de": "Neues Salt"
+  },
+  "Reset password (leave blank to keep)": {
+    "zh-TW": "重設存取密碼（留空則保留原密碼）",
+    "ja": "パスワードをリセット（変更しない場合は空欄）",
+    "ko": "비밀번호 재설정 (유지하려면 비워 두세요)",
+    "es": "Restablecer contraseña (dejar vacío para mantener)",
+    "fr": "Réinitialiser le mot de passe (laisser vide pour conserver)",
+    "de": "Passwort zurücksetzen (leer lassen zum Beibehalten)"
   },
   "Restart Now": {
     "zh-TW": "立即重新啟動",
@@ -3803,6 +6011,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Réessayer",
     "de": "Erneut versuchen"
   },
+  "Reused": {
+    "zh-TW": "重複使用",
+    "ja": "使い回し",
+    "ko": "중복 사용",
+    "es": "Reutilizadas",
+    "fr": "Réutilisés",
+    "de": "Wiederverwendet"
+  },
+  "Reused Passwords": {
+    "zh-TW": "重複使用的密碼",
+    "ja": "使い回しパスワード",
+    "ko": "재사용된 비밀번호",
+    "es": "Contraseñas reutilizadas",
+    "fr": "Mots de passe réutilisés",
+    "de": "Wiederverwendete Passwörter"
+  },
   "Reveal": {
     "zh-TW": "顯示",
     "ja": "表示",
@@ -3810,6 +6034,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Mostrar",
     "fr": "Afficher",
     "de": "Anzeigen"
+  },
+  "Reveal Private Key": {
+    "zh-TW": "顯示私鑰",
+    "ja": "秘密鍵を表示",
+    "ko": "개인 키 표시",
+    "es": "Mostrar clave privada",
+    "fr": "Afficher la clé privée",
+    "de": "Privaten Schlüssel anzeigen"
   },
   "Review & approve login requests": {
     "zh-TW": "檢視並核准登入請求",
@@ -3867,6 +6099,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "SHA-256 vérifié avant l'installation",
     "de": "SHA-256 vor Installation geprüft"
   },
+  "SSH Agent Signing Request": {
+    "zh-TW": "SSH Agent 簽章授權請求",
+    "ja": "SSH Agent 署名リクエスト",
+    "ko": "SSH Agent 서명 요청",
+    "es": "Solicitud de firma de SSH Agent",
+    "fr": "Demande de signature SSH Agent",
+    "de": "SSH-Agent-Signaturanfrage"
+  },
   "SSH Agent running": {
     "zh-TW": "SSH Agent 執行中",
     "ja": "SSH Agent 実行中",
@@ -3875,6 +6115,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "SSH Agent actif",
     "de": "SSH Agent läuft"
   },
+  "SSH Agent stopped": {
+    "zh-TW": "已停止 SSH Agent",
+    "ja": "SSH Agent を停止しました",
+    "ko": "SSH Agent가 중지되었습니다",
+    "es": "SSH Agent detenido",
+    "fr": "SSH Agent arrêté",
+    "de": "SSH Agent gestoppt"
+  },
   "SSH Command": {
     "zh-TW": "SSH 指令",
     "ja": "SSH コマンド",
@@ -3882,6 +6130,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Comando SSH",
     "fr": "Commande SSH",
     "de": "SSH-Befehl"
+  },
+  "SSH Fingerprint": {
+    "zh-TW": "SSH 指紋",
+    "ja": "SSH フィンガープリント",
+    "ko": "SSH 지문",
+    "es": "Huella digital SSH",
+    "fr": "Empreinte SSH",
+    "de": "SSH-Fingerabdruck"
   },
   "SSH Key": {
     "zh-TW": "SSH 金鑰",
@@ -3899,6 +6155,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Port SSH",
     "de": "SSH-Port"
   },
+  "SSH Private Key": {
+    "zh-TW": "SSH 私鑰",
+    "ja": "SSH 秘密鍵",
+    "ko": "SSH 개인 키",
+    "es": "Clave privada SSH",
+    "fr": "Clé privée SSH",
+    "de": "Privater SSH-Schlüssel"
+  },
+  "SSH Private Key (OpenSSH PEM)": {
+    "zh-TW": "SSH 私鑰 (OpenSSH PEM)",
+    "ja": "SSH 秘密鍵 (OpenSSH PEM)",
+    "ko": "SSH 개인 키 (OpenSSH PEM)",
+    "es": "Clave privada SSH (OpenSSH PEM)",
+    "fr": "Clé privée SSH (OpenSSH PEM)",
+    "de": "Privater SSH-Schlüssel (OpenSSH PEM)"
+  },
+  "SSH Public Key": {
+    "zh-TW": "SSH 公鑰",
+    "ja": "SSH 公開鍵",
+    "ko": "SSH 공개 키",
+    "es": "Clave pública SSH",
+    "fr": "Clé publique SSH",
+    "de": "Öffentlicher SSH-Schlüssel"
+  },
   "SSL Mode": {
     "zh-TW": "SSL 模式",
     "ja": "SSLモード",
@@ -3906,6 +6186,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Modo SSL",
     "fr": "Mode SSL",
     "de": "SSL-Modus"
+  },
+  "SSN": {
+    "zh-TW": "社會安全碼 (SSN)",
+    "ja": "社会保障番号 (SSN)",
+    "ko": "사회보장번호 (SSN)",
+    "es": "SSN",
+    "fr": "SSN",
+    "de": "SSN"
   },
   "Salt Len": {
     "zh-TW": "鹽值長度",
@@ -3923,6 +6211,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Enregistrer",
     "de": "Speichern"
   },
+  "Save Changes": {
+    "zh-TW": "儲存變更",
+    "ja": "変更を保存",
+    "ko": "변경 사항 저장",
+    "es": "Guardar cambios",
+    "fr": "Enregistrer les modifications",
+    "de": "Änderungen speichern"
+  },
   "Save PIN": {
     "zh-TW": "儲存 PIN",
     "ja": "PIN を保存",
@@ -3938,6 +6234,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Guardar plantilla",
     "fr": "Enregistrer le modèle",
     "de": "Vorlage speichern"
+  },
+  "Save decrypted attachment": {
+    "zh-TW": "儲存解密後的附件",
+    "ja": "復号した添付ファイルを保存",
+    "ko": "복호화된 첨부 파일 저장",
+    "es": "Guardar archivo adjunto descifrado",
+    "fr": "Enregistrer la pièce jointe déchiffrée",
+    "de": "Entschlüsselten Anhang speichern"
+  },
+  "Save failed": {
+    "zh-TW": "儲存失敗",
+    "ja": "保存に失敗しました",
+    "ko": "저장 실패",
+    "es": "Error al guardar",
+    "fr": "Échec de l'enregistrement",
+    "de": "Speichern fehlgeschlagen"
   },
   "Saved locally. Sync pending.": {
     "zh-TW": "已儲存於本機，等待同步。",
@@ -3971,6 +6283,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Enregistrement…",
     "de": "Speichern…"
   },
+  "Scanned": {
+    "zh-TW": "已掃描",
+    "ja": "スキャン済み",
+    "ko": "검사됨",
+    "es": "Analizados",
+    "fr": "Analysés",
+    "de": "Geprüft"
+  },
+  "Scans for weak, reused, or breached passwords (HIBP k-Anonymity), HTTP URLs, missing 2FA, and expiring cards": {
+    "zh-TW": "掃描弱密碼、重複密碼或已外洩密碼 (HIBP k-Anonymity)、HTTP 網址、缺少 2FA 及即將到期的卡片",
+    "ja": "脆弱・使い回し・漏洩パスワード (HIBP k-Anonymity)、HTTP URL、2FA 未設定、有効期限間近のカードをスキャンします",
+    "ko": "취약하거나 중복·유출된 비밀번호(HIBP k-Anonymity), HTTP URL, 2FA 미설정 및 만료 예정 카드를 검사합니다",
+    "es": "Analiza contraseñas débiles, reutilizadas o filtradas (HIBP k-Anonymity), URL HTTP, falta de 2FA y tarjetas próximas a vencer",
+    "fr": "Analyse les mots de passe faibles, réutilisés ou compromis (HIBP k-Anonymity), les URL HTTP, la 2FA manquante et les cartes arrivant à expiration",
+    "de": "Prüft auf schwache, wiederverwendete oder geleakte Passwörter (HIBP k-Anonymity), HTTP-URLs, fehlende 2FA und ablaufende Karten"
+  },
   "Scope": {
     "zh-TW": "權限範圍",
     "ja": "スコープ",
@@ -3978,6 +6306,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Alcance",
     "fr": "Portée",
     "de": "Bereich"
+  },
+  "Score": {
+    "zh-TW": "安全評分",
+    "ja": "スコア",
+    "ko": "점수",
+    "es": "Puntuación",
+    "fr": "Score",
+    "de": "Punktzahl"
+  },
+  "Search": {
+    "zh-TW": "搜尋",
+    "ja": "検索",
+    "ko": "검색",
+    "es": "Buscar",
+    "fr": "Rechercher",
+    "de": "Suchen"
   },
   "Search Results": {
     "zh-TW": "搜尋結果",
@@ -4003,6 +6347,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Rechercher des types ou modèles…",
     "de": "Typen oder Vorlagen suchen…"
   },
+  "Search vault...": {
+    "zh-TW": "搜尋密碼庫...",
+    "ja": "保管庫を検索...",
+    "ko": "보관함 검색...",
+    "es": "Buscar en la bóveda...",
+    "fr": "Rechercher dans le coffre...",
+    "de": "Tresor durchsuchen..."
+  },
   "Secret / Token": {
     "zh-TW": "Secret / Token",
     "ja": "シークレット / トークン",
@@ -4018,6 +6370,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Nota segura",
     "fr": "Note sécurisée",
     "de": "Sichere Notiz"
+  },
+  "Secure Notes": {
+    "zh-TW": "安全備註",
+    "ja": "セキュアノート",
+    "ko": "보안 메모",
+    "es": "Notas seguras",
+    "fr": "Notes sécurisées",
+    "de": "Sichere Notizen"
   },
   "Secure notes": {
     "zh-TW": "安全筆記",
@@ -4035,6 +6395,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Sécurité et saisie automatique",
     "de": "Sicherheit & Automatisches Ausfüllen"
   },
+  "Security Code": {
+    "zh-TW": "安全碼",
+    "ja": "セキュリティコード",
+    "ko": "보안 코드",
+    "es": "Código de seguridad",
+    "fr": "Code de sécurité",
+    "de": "Sicherheitscode"
+  },
+  "Security Code (CVV / CVC)": {
+    "zh-TW": "安全碼 (CVV / CVC)",
+    "ja": "セキュリティコード (CVV / CVC)",
+    "ko": "보안 코드 (CVV / CVC)",
+    "es": "Código de seguridad (CVV / CVC)",
+    "fr": "Code de sécurité (CVV / CVC)",
+    "de": "Sicherheitscode (CVV / CVC)"
+  },
+  "Security Code (CVV)": {
+    "zh-TW": "安全碼 (CVV)",
+    "ja": "セキュリティコード (CVV)",
+    "ko": "보안 코드 (CVV)",
+    "es": "Código de seguridad (CVV)",
+    "fr": "Code de sécurité (CVV)",
+    "de": "Sicherheitscode (CVV)"
+  },
+  "Security Issues (Click to fix)": {
+    "zh-TW": "安全性問題（點擊立即修正）",
+    "ja": "セキュリティ上の問題（クリックして修正）",
+    "ko": "보안 문제 (클릭하여 해결)",
+    "es": "Problemas de seguridad (Haz clic para corregir)",
+    "fr": "Problèmes de sécurité (Cliquer pour corriger)",
+    "de": "Sicherheitsprobleme (Zum Beheben klicken)"
+  },
   "Seed Phrase (12/24 words)": {
     "zh-TW": "助記詞 (12/24 詞)",
     "ja": "シードフレーズ (12/24 語)",
@@ -4050,6 +6442,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Seleccionar",
     "fr": "Sélectionner",
     "de": "Auswählen"
+  },
+  "Select Bitwarden JSON (Plain or Encrypted)": {
+    "zh-TW": "選擇 Bitwarden JSON（純文字或加密）",
+    "ja": "Bitwarden JSON を選択（平文または暗号化）",
+    "ko": "Bitwarden JSON 선택 (일반 텍스트 또는 암호화)",
+    "es": "Seleccionar JSON de Bitwarden (sin cifrar o cifrado)",
+    "fr": "Sélectionner un fichier JSON Bitwarden (en clair ou chiffré)",
+    "de": "Bitwarden-JSON auswählen (Klartext oder verschlüsselt)"
+  },
+  "Select Organization": {
+    "zh-TW": "選擇組織",
+    "ja": "組織を選択",
+    "ko": "조직 선택",
+    "es": "Seleccionar organización",
+    "fr": "Sélectionner une organisation",
+    "de": "Organisation auswählen"
+  },
+  "Select an item on the left, or press shortcut to search": {
+    "zh-TW": "選擇左側項目以檢視詳情，或按快捷鍵快速搜尋",
+    "ja": "左側から項目を選択するか、ショートカットで検索してください",
+    "ko": "왼쪽에서 항목을 선택하거나 단축키를 눌러 검색하세요",
+    "es": "Selecciona un elemento a la izquierda o pulsa el atajo para buscar",
+    "fr": "Sélectionnez un élément à gauche ou utilisez le raccourci pour rechercher",
+    "de": "Wähle links einen Eintrag aus oder nutze das Tastenkürzel zum Suchen"
+  },
+  "Select file to encrypt and attach": {
+    "zh-TW": "選擇要加密並附加的檔案",
+    "ja": "暗号化して添付するファイルを選択",
+    "ko": "암호화하여 첨부할 파일 선택",
+    "es": "Seleccionar archivo para cifrar y adjuntar",
+    "fr": "Sélectionner un fichier à chiffrer et joindre",
+    "de": "Datei zum Verschlüsseln und Anhängen auswählen"
+  },
+  "Selected": {
+    "zh-TW": "已選取",
+    "ja": "選択済み",
+    "ko": "선택됨",
+    "es": "Seleccionados",
+    "fr": "Sélectionnés",
+    "de": "Ausgewählt"
   },
   "Self-Hosted": {
     "zh-TW": "自我託管",
@@ -4075,8 +6507,48 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Détails du Send",
     "de": "Send-Details"
   },
+  "Send Email Verification Code": {
+    "zh-TW": "傳送電子郵件驗證碼",
+    "ja": "メール認証コードを送信",
+    "ko": "이메일 인증 코드 전송",
+    "es": "Enviar código de verificación por correo",
+    "fr": "Envoyer le code de vérification par e-mail",
+    "de": "E-Mail-Bestätigungscode senden"
+  },
   "Send Link": {
     "zh-TW": "Send 分享連結",
+    "ja": "Send リンク",
+    "ko": "Send 링크",
+    "es": "Enlace de Send",
+    "fr": "Lien Send",
+    "de": "Send-Link"
+  },
+  "Send Login with Device Request": {
+    "zh-TW": "傳送裝置登入請求",
+    "ja": "デバイスログインリクエストを送信",
+    "ko": "기기로 로그인 요청 보내기",
+    "es": "Enviar solicitud de inicio con dispositivo",
+    "fr": "Envoyer la demande de connexion par appareil",
+    "de": "Geräte-Anmeldeanfrage senden"
+  },
+  "Send Verification Code": {
+    "zh-TW": "傳送驗證碼",
+    "ja": "確認コードを送信",
+    "ko": "인증 코드 전송",
+    "es": "Enviar código de verificación",
+    "fr": "Envoyer le code de vérification",
+    "de": "Verifizierungscode senden"
+  },
+  "Send deleted": {
+    "zh-TW": "Send 已刪除",
+    "ja": "Send を削除しました",
+    "ko": "Send가 삭제되었습니다",
+    "es": "Send eliminado",
+    "fr": "Send supprimé",
+    "de": "Send gelöscht"
+  },
+  "Send link": {
+    "zh-TW": "Send 連結",
     "ja": "Send リンク",
     "ko": "Send 링크",
     "es": "Enlace de Send",
@@ -4099,6 +6571,38 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Envoyez des informations sensibles en toute sécurité",
     "de": "Sensible Informationen sicher senden"
   },
+  "Send title": {
+    "zh-TW": "Send 標題",
+    "ja": "Send のタイトル",
+    "ko": "Send 제목",
+    "es": "Título del Send",
+    "fr": "Titre du Send",
+    "de": "Send-Titel"
+  },
+  "Send updated": {
+    "zh-TW": "Send 已更新",
+    "ja": "Send を更新しました",
+    "ko": "Send가 업데이트되었습니다",
+    "es": "Send actualizado",
+    "fr": "Send mis à jour",
+    "de": "Send aktualisiert"
+  },
+  "Sending email verification code...": {
+    "zh-TW": "正在傳送電子郵件驗證碼...",
+    "ja": "メール認証コードを送信中...",
+    "ko": "이메일 인증 코드 전송 중...",
+    "es": "Enviando código de verificación por correo...",
+    "fr": "Envoi du code de vérification par e-mail...",
+    "de": "E-Mail-Bestätigungscode wird gesendet..."
+  },
+  "Sending login approval request to your devices...": {
+    "zh-TW": "正在向您的裝置傳送登入核准請求...",
+    "ja": "デバイスにログイン承認リクエストを送信中...",
+    "ko": "기기로 로그인 승인 요청을 보내는 중...",
+    "es": "Enviando solicitud de aprobación de inicio de sesión a tus dispositivos...",
+    "fr": "Envoi de la demande d'approbation de connexion à vos appareils...",
+    "de": "Anmeldegenehmigungsanfrage wird an deine Geräte gesendet..."
+  },
   "Server": {
     "zh-TW": "伺服器",
     "ja": "サーバー",
@@ -4115,6 +6619,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Compatibilité serveur",
     "de": "Serverkompatibilität"
   },
+  "Server URL (HTTPS)": {
+    "zh-TW": "伺服器網址 (HTTPS)",
+    "ja": "サーバー URL (HTTPS)",
+    "ko": "서버 URL (HTTPS)",
+    "es": "URL del servidor (HTTPS)",
+    "fr": "URL du serveur (HTTPS)",
+    "de": "Server-URL (HTTPS)"
+  },
   "Server Version": {
     "zh-TW": "伺服器版本",
     "ja": "サーバーバージョン",
@@ -4122,6 +6634,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Versión del servidor",
     "fr": "Version du serveur",
     "de": "Serverversion"
+  },
+  "Server did not return Passkey challenge parameters": {
+    "zh-TW": "伺服器未傳回 Passkey 挑戰參數",
+    "ja": "サーバーから Passkey のチャレンジパラメータが返されませんでした",
+    "ko": "서버가 Passkey 챌린지 매개변수를 반환하지 않았습니다",
+    "es": "El servidor no devolvió los parámetros de desafío de Passkey",
+    "fr": "Le serveur n'a pas renvoyé les paramètres de défi Passkey",
+    "de": "Server hat keine Passkey-Challenge-Parameter zurückgegeben"
+  },
+  "Server did not return WebAuthn challenge parameters. Go back and try signing in again.": {
+    "zh-TW": "伺服器未回傳 WebAuthn 驗證參數，請返回並重新登入。",
+    "ja": "サーバーから WebAuthn チャレンジパラメーターが返されませんでした。戻って再度サインインしてください。",
+    "ko": "서버가 WebAuthn 챌린지 매개변수를 반환하지 않았습니다. 돌아가서 다시 로그인해 주세요.",
+    "es": "El servidor no devolvió los parámetros de desafío WebAuthn. Vuelve atrás e intenta iniciar sesión de nuevo.",
+    "fr": "Le serveur n'a pas renvoyé les paramètres de défi WebAuthn. Revenez en arrière et essayez de vous reconnecter.",
+    "de": "Der Server hat keine WebAuthn-Challenge-Parameter zurückgegeben. Gehen Sie zurück und versuchen Sie sich erneut anzumelden."
   },
   "Server is temporarily unavailable. Please try again later.": {
     "zh-TW": "伺服器暫時無法使用，請稍後再試。",
@@ -4203,6 +6731,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Paramètres",
     "de": "Einstellungen"
   },
+  "Share File": {
+    "zh-TW": "分享檔案",
+    "ja": "ファイルを共有",
+    "ko": "파일 공유",
+    "es": "Compartir archivo",
+    "fr": "Partager un fichier",
+    "de": "Datei teilen"
+  },
+  "Share Item to Organization": {
+    "zh-TW": "共用項目至組織",
+    "ja": "組織に項目を共有",
+    "ko": "조직에 항목 공유",
+    "es": "Compartir elemento con la organización",
+    "fr": "Partager l'élément avec l'organisation",
+    "de": "Eintrag mit Organisation teilen"
+  },
   "Share encrypted text or files with expiration, max access count, and optional password protection.": {
     "zh-TW": "安全分享加密文字或檔案，支援到期時間、最大存取次數與選用密碼保護。",
     "ja": "有効期限、最大アクセス回数、任意のパスワード保護付きで暗号化されたテキストやファイルを共有できます。",
@@ -4210,6 +6754,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Comparte texto o archivos cifrados con caducidad, límite de accesos y protección opcional con contraseña.",
     "fr": "Partagez du texte ou des fichiers chiffrés avec expiration, limite d'accès et mot de passe facultatif.",
     "de": "Teilen Sie verschlüsselte Texte oder Dateien mit Ablaufdatum, Zugriffslimit und optionalem Passwortschutz."
+  },
+  "Share failed": {
+    "zh-TW": "共用失敗",
+    "ja": "共有に失敗しました",
+    "ko": "공유 실패",
+    "es": "Error al compartir",
+    "fr": "Échec du partage",
+    "de": "Teilen fehlgeschlagen"
   },
   "Share to Organization": {
     "zh-TW": "分享至組織",
@@ -4235,6 +6787,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Raccourcis",
     "de": "Tastenkürzel"
   },
+  "Show ID numbers & extra address fields (Passport / License / SSN / Middle Name)": {
+    "zh-TW": "顯示證件號碼與額外地址欄位（護照 / 駕照 / SSN / 中間名）",
+    "ja": "ID 番号と追加の住所フィールドを表示（パスポート / 免許証 / SSN / ミドルネーム）",
+    "ko": "신분증 번호 및 추가 주소 필드 표시 (여권 / 운전면허 / SSN / 중간 이름)",
+    "es": "Mostrar números de identificación y campos de dirección adicionales (Pasaporte / Licencia / SSN / Segundo nombre)",
+    "fr": "Afficher les numéros d'identité et champs d'adresse supplémentaires (Passeport / Permis / SSN / Deuxième prénom)",
+    "de": "Ausweisnummern & zusätzliche Adressfelder anzeigen (Reisepass / Führerschein / SSN / Zweiter Vorname)"
+  },
+  "Show ID numbers (Passport / License / SSN / Address)": {
+    "zh-TW": "顯示證件號碼（護照 / 駕照 / SSN / 地址）",
+    "ja": "身分証番号を表示（パスポート / 免許証 / SSN / 住所）",
+    "ko": "신분증 번호 표시 (여권 / 운전면허 / SSN / 주소)",
+    "es": "Mostrar números de ID (Pasaporte / Licencia / SSN / Dirección)",
+    "fr": "Afficher les numéros d'identité (Passeport / Permis / SSN / Adresse)",
+    "de": "Ausweisnummern anzeigen (Reisepass / Führerschein / SSN / Adresse)"
+  },
+  "Show Password": {
+    "zh-TW": "顯示密碼",
+    "ja": "パスワードを表示",
+    "ko": "비밀번호 표시",
+    "es": "Mostrar contraseña",
+    "fr": "Afficher le mot de passe",
+    "de": "Passwort anzeigen"
+  },
   "Show QR": {
     "zh-TW": "顯示 QR 碼",
     "ja": "QR を表示",
@@ -4242,6 +6818,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Mostrar QR",
     "fr": "Afficher QR",
     "de": "QR zeigen"
+  },
+  "Show in Large Type": {
+    "zh-TW": "以 Large Type 放大顯示",
+    "ja": "Large Type で拡大表示",
+    "ko": "Large Type으로 크게 보기",
+    "es": "Mostrar en Large Type",
+    "fr": "Afficher en Large Type",
+    "de": "In Large Type anzeigen"
   },
   "Show isolated quick-fill button inside login fields": {
     "zh-TW": "在登入欄位內顯示隔離的快速填入按鈕",
@@ -4267,6 +6851,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Afficher les icônes des sites web",
     "de": "Website-Symbole anzeigen"
   },
+  "Showing first 200 items — use Search to narrow down": {
+    "zh-TW": "僅顯示前 200 個項目 — 請使用搜尋縮小範圍",
+    "ja": "最初の 200 件を表示中 — 検索で絞り込んでください",
+    "ko": "처음 200개 항목 표시 중 — 검색으로 범위를 좁히세요",
+    "es": "Mostrando los primeros 200 elementos — usa Buscar para filtrar",
+    "fr": "Affichage des 200 premiers éléments — utilisez la recherche pour affiner",
+    "de": "Erste 200 Einträge werden angezeigt — Suche zum Eingrenzen verwenden"
+  },
   "Sign Out": {
     "zh-TW": "登出",
     "ja": "サインアウト",
@@ -4283,6 +6875,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Se connecter à Bitwarden",
     "de": "Bei Bitwarden anmelden"
   },
+  "Sign in with API Key": {
+    "zh-TW": "使用 API Key 登入",
+    "ja": "API Key でログイン",
+    "ko": "API Key로 로그인",
+    "es": "Iniciar sesión con API Key",
+    "fr": "Se connecter avec une clé API",
+    "de": "Mit API Key anmelden"
+  },
   "SignalR WebSocket connected": {
     "zh-TW": "SignalR WebSocket 已連線",
     "ja": "SignalR WebSocket 接続済み",
@@ -4298,6 +6898,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Sesión iniciada y dispositivo recordado",
     "fr": "Connecté et appareil mémorisé",
     "de": "Angemeldet und Gerät gemerkt"
+  },
+  "Signed in securely with real-time sync": {
+    "zh-TW": "已安全登入並啟用即時同步",
+    "ja": "安全にログインし、リアルタイム同期を有効にしました",
+    "ko": "실시간 동기화로 안전하게 로그인되었습니다",
+    "es": "Sesión iniciada de forma segura con sincronización en tiempo real",
+    "fr": "Connecté en toute sécurité avec synchronisation en temps réel",
+    "de": "Sicher angemeldet mit Echtzeit-Synchronisierung"
+  },
+  "Signed in with API Key": {
+    "zh-TW": "已透過 API Key 登入",
+    "ja": "API Key でログインしました",
+    "ko": "API Key로 로그인됨",
+    "es": "Sesión iniciada con API Key",
+    "fr": "Connecté avec la clé API",
+    "de": "Mit API Key angemeldet"
+  },
+  "Signed out securely": {
+    "zh-TW": "已安全登出帳號",
+    "ja": "安全にログアウトしました",
+    "ko": "안전하게 로그아웃되었습니다",
+    "es": "Sesión cerrada de forma segura",
+    "fr": "Déconnexion sécurisée effectuée",
+    "de": "Sicher abgemeldet"
+  },
+  "Signing in with Bitwarden API Key...": {
+    "zh-TW": "正在透過 Bitwarden API Key 登入...",
+    "ja": "Bitwarden API Key でログイン中...",
+    "ko": "Bitwarden API Key로 로그인 중...",
+    "es": "Iniciando sesión con Bitwarden API Key...",
+    "fr": "Connexion avec la clé API Bitwarden...",
+    "de": "Anmeldung mit Bitwarden API Key..."
+  },
+  "Signing out will lose these changes and clear the local cache and unlock settings. Sync first to keep your changes.": {
+    "zh-TW": "登出將會遺失這些變更，並清除本機快取與解鎖設定。請先同步以保留變更。",
+    "ja": "ログアウトするとこれらの変更が失われ、ローカルキャッシュとロック解除設定が消去されます。変更を保持するには先に同期してください。",
+    "ko": "로그아웃하면 이러한 변경 사항이 손실되고 로컬 캐시와 잠금 해제 설정이 지워집니다. 변경 사항을 유지하려면 먼저 동기화하세요.",
+    "es": "Al cerrar sesión se perderán estos cambios y se borrarán la caché local y los ajustes de desbloqueo. Sincroniza primero para conservarlos.",
+    "fr": "La déconnexion entraînera la perte de ces modifications et effacera le cache local ainsi que les paramètres de déverrouillage. Synchronisez d'abord pour les conserver.",
+    "de": "Beim Abmelden gehen diese Änderungen verloren und der lokale Cache sowie die Entsperreinstellungen werden gelöscht. Synchronisiere zuerst, um deine Änderungen zu behalten."
   },
   "Silent (Off)": {
     "zh-TW": "靜音（關閉）",
@@ -4323,6 +6963,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Cette version a été ignorée",
     "de": "Diese Version übersprungen"
   },
+  "Social Security Number (SSN)": {
+    "zh-TW": "社會安全號碼 (SSN)",
+    "ja": "社会保障番号 (SSN)",
+    "ko": "사회보장번호 (SSN)",
+    "es": "Número de Seguro Social (SSN)",
+    "fr": "Numéro de sécurité sociale (SSN)",
+    "de": "Sozialversicherungsnummer (SSN)"
+  },
   "Soft Chime": {
     "zh-TW": "柔和鈴聲",
     "ja": "ソフトチャイム",
@@ -4346,6 +6994,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Licencia de software",
     "fr": "Licence logicielle",
     "de": "Softwarelizenz"
+  },
+  "Some security improvements available": {
+    "zh-TW": "有可強化的安全性項目",
+    "ja": "セキュリティ改善の余地があります",
+    "ko": "보안 개선 권장 항목이 있습니다",
+    "es": "Hay mejoras de seguridad disponibles",
+    "fr": "Des améliorations de sécurité sont disponibles",
+    "de": "Einige Sicherheitsverbesserungen verfügbar"
   },
   "Sort items": {
     "zh-TW": "排序項目",
@@ -4379,6 +7035,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Types standard",
     "de": "Standardtypen"
   },
+  "Starts With": {
+    "zh-TW": "開頭相符",
+    "ja": "前方一致",
+    "ko": "시작 문자열",
+    "es": "Comienza con",
+    "fr": "Commence par",
+    "de": "Beginnt mit"
+  },
+  "Starts with": {
+    "zh-TW": "開頭為",
+    "ja": "前方一致",
+    "ko": "다음으로 시작",
+    "es": "Comienza con",
+    "fr": "Commence par",
+    "de": "Beginnt mit"
+  },
+  "State / Province": {
+    "zh-TW": "州 / 省 / 縣市",
+    "ja": "都道府県 / 州",
+    "ko": "주 / 도",
+    "es": "Estado / Provincia",
+    "fr": "État / Province",
+    "de": "Bundesland / Kanton"
+  },
+  "Strength": {
+    "zh-TW": "強度",
+    "ja": "強度",
+    "ko": "강도",
+    "es": "Seguridad",
+    "fr": "Force",
+    "de": "Stärke"
+  },
+  "Strong": {
+    "zh-TW": "強",
+    "ja": "強い",
+    "ko": "강함",
+    "es": "Segura",
+    "fr": "Fort",
+    "de": "Stark"
+  },
   "Subtle Tap": {
     "zh-TW": "輕觸聲",
     "ja": "軽いタップ",
@@ -4403,6 +7099,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Prend en charge Bitwarden JSON chiffré/brut, Bitwarden CSV, 1Password (.1pux / CSV) et Chrome CSV",
     "de": "Unterstützt Bitwarden-JSON (verschlüsselt/Klartext), Bitwarden-CSV, 1Password (.1pux / CSV) & Chrome-CSV"
   },
+  "Supports TOTP · Click to add secret": {
+    "zh-TW": "支援 TOTP · 點擊新增金鑰",
+    "ja": "TOTP 対応 · クリックしてシークレットを追加",
+    "ko": "TOTP 지원 · 클릭하여 시크릿 추가",
+    "es": "Admite TOTP · Haz clic para añadir la clave secreta",
+    "fr": "Prend en charge TOTP · Cliquer pour ajouter une clé secrète",
+    "de": "Unterstützt TOTP · Klicken, um Schlüssel hinzuzufügen"
+  },
   "Switch": {
     "zh-TW": "切換",
     "ja": "切り替え",
@@ -4411,6 +7115,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Basculer",
     "de": "Wechseln"
   },
+  "Switch verification method": {
+    "zh-TW": "切換驗證方式",
+    "ja": "認証方法を切り替え",
+    "ko": "인증 방법 전환",
+    "es": "Cambiar método de verificación",
+    "fr": "Changer de méthode de vérification",
+    "de": "Verifizierungsmethode wechseln"
+  },
   "Switched account & notified desktop": {
     "zh-TW": "已切換帳號並通知桌面版",
     "ja": "アカウントを切り替え、デスクトップに通知しました",
@@ -4418,6 +7130,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Cuenta cambiada y escritorio notificado",
     "fr": "Compte basculé et bureau notifié",
     "de": "Konto gewechselt & Desktop benachrichtigt"
+  },
+  "Symbols": {
+    "zh-TW": "符號",
+    "ja": "記号",
+    "ko": "기호",
+    "es": "Símbolos",
+    "fr": "Symboles",
+    "de": "Symbole"
   },
   "Sync Vault Now": {
     "zh-TW": "立即同步密碼庫",
@@ -4467,6 +7187,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Synchronisé",
     "de": "Synchronisiert"
   },
+  "Synced end-to-end encrypted inside your Bitwarden vault as template definitions.": {
+    "zh-TW": "以端對端加密方式作為範本定義儲存在您的 Bitwarden 密碼庫中並自動同步。",
+    "ja": "テンプレート定義として Bitwarden 保管庫内にエンドツーエンド暗号化で保存・同期されます。",
+    "ko": "템플릿 정의로 Bitwarden 금고 내에 종단간 암호화되어 저장 및 동기화됩니다.",
+    "es": "Sincronizado con cifrado de extremo a extremo en tu bóveda de Bitwarden como definiciones de plantilla.",
+    "fr": "Synchronisé avec chiffrement de bout en bout dans votre coffre Bitwarden en tant que définitions de modèle.",
+    "de": "Ende-zu-Ende-verschlüsselt als Vorlagendefinitionen in Ihrem Bitwarden-Tresor synchronisiert."
+  },
   "Syncing…": {
     "zh-TW": "同步中…",
     "ja": "同期中…",
@@ -4482,6 +7210,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Bandeja del sistema, bloqueo de pantalla y acceso rápido",
     "fr": "Zone de notification, verrouillage et accès rapide",
     "de": "Systemtray, Bildschirmsperre & Schnellzugriff"
+  },
+  "System settings updated": {
+    "zh-TW": "系統設定已更新",
+    "ja": "システム設定を更新しました",
+    "ko": "시스템 설정이 업데이트되었습니다",
+    "es": "Configuración del sistema actualizada",
+    "fr": "Paramètres système mis à jour",
+    "de": "Systemeinstellungen aktualisiert"
+  },
+  "Template Fields": {
+    "zh-TW": "範本欄位",
+    "ja": "テンプレートフィールド",
+    "ko": "템플릿 필드",
+    "es": "Campos de plantilla",
+    "fr": "Champs du modèle",
+    "de": "Vorlagenfelder"
   },
   "Template changed or is protected. Sync and reopen it.": {
     "zh-TW": "範本已變更或受保護，請同步後重新開啟。",
@@ -4531,6 +7275,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Texte à partager (requis)",
     "de": "Zu teilender Text (erforderlich)"
   },
+  "The share link will stop working immediately and cannot be recovered.": {
+    "zh-TW": "此分享連結將立即失效且無法復原。",
+    "ja": "共有リンクは直ちに無効になり、復元できません。",
+    "ko": "공유 링크는 즉시 작동이 중단되며 복구할 수 없습니다.",
+    "es": "El enlace compartido dejará de funcionar de inmediato y no se podrá recuperar.",
+    "fr": "Le lien de partage cessera immédiatement de fonctionner et ne pourra pas être récupéré.",
+    "de": "Der Freigabelink wird sofort ungültig und kann nicht wiederhergestellt werden."
+  },
   "Theme": {
     "zh-TW": "外觀主題",
     "ja": "テーマ",
@@ -4546,6 +7298,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Este Send se eliminará permanentemente tras el periodo elegido.",
     "fr": "Ce Send sera définitivement supprimé après la période choisie.",
     "de": "Dieser Send wird nach dem gewählten Zeitraum dauerhaft gelöscht."
+  },
+  "This browser does not support WebCrypto Ed25519. Generate on desktop or paste keys manually.": {
+    "zh-TW": "此瀏覽器不支援 WebCrypto Ed25519。請在桌面端產生或手動貼上金鑰。",
+    "ja": "このブラウザーは WebCrypto Ed25519 に対応していません。デスクトップで生成するか、鍵を手動で貼り付けてください。",
+    "ko": "이 브라우저는 WebCrypto Ed25519를 지원하지 않습니다. 데스크톱에서 생성하거나 키를 수동으로 붙여넣으세요.",
+    "es": "Este navegador no admite WebCrypto Ed25519. Genera las claves en el escritorio o pégalas manualmente.",
+    "fr": "Ce navigateur ne prend pas en charge WebCrypto Ed25519. Générez les clés sur le bureau ou collez-les manuellement.",
+    "de": "Dieser Browser unterstützt WebCrypto Ed25519 nicht. Erstellen Sie die Schlüssel auf dem Desktop oder fügen Sie sie manuell ein."
   },
   "This device login request has already been handled on another device.": {
     "zh-TW": "此裝置登入請求已在其他裝置處理完畢。",
@@ -4571,6 +7331,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Cet élément ou dossier a été modifié sur un autre appareil. Synchronisez et réessayez.",
     "de": "Dieser Eintrag oder Ordner wurde auf einem anderen Gerät geändert. Synchronisieren und erneut versuchen."
   },
+  "This password is reused across multiple accounts": {
+    "zh-TW": "此密碼在多個帳號中重複使用",
+    "ja": "このパスワードは複数のアカウントで使い回されています",
+    "ko": "이 비밀번호는 여러 계정에서 재사용되고 있습니다",
+    "es": "Esta contraseña se reutiliza en varias cuentas",
+    "fr": "Ce mot de passe est réutilisé sur plusieurs comptes",
+    "de": "Dieses Passwort wird bei mehreren Konten wiederverwendet"
+  },
+  "This sensitive item requires master password verification": {
+    "zh-TW": "此敏感項目需要驗證主密碼才能存取",
+    "ja": "この機密項目にはマスターパスワードの確認が必要です",
+    "ko": "이 민감한 항목은 마스터 비밀번호 확인이 필요합니다",
+    "es": "Este elemento sensible requiere verificación de la contraseña maestra",
+    "fr": "Cet élément sensible nécessite la vérification du mot de passe maître",
+    "de": "Dieser sensible Eintrag erfordert eine Master-Passwort-Bestätigung"
+  },
   "This server requires a newer client. Use a compatible version or open the server’s web vault.": {
     "zh-TW": "此伺服器需要較新版本的用戶端，請使用相容版本或開啟該伺服器的網頁版密碼庫。",
     "ja": "このサーバーには新しいクライアントが必要です。互換バージョンを使用するか、サーバーのウェブ保管庫を開いてください。",
@@ -4578,6 +7354,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Este servidor requiere un cliente más reciente. Usa una versión compatible o abre su bóveda web.",
     "fr": "Ce serveur exige un client plus récent. Utilisez une version compatible ou ouvrez son coffre web.",
     "de": "Dieser Server erfordert einen neueren Client. Nutzen Sie eine kompatible Version oder den Web-Tresor."
+  },
+  "Title": {
+    "zh-TW": "稱謂",
+    "ja": "敬称",
+    "ko": "호칭",
+    "es": "Tratamiento",
+    "fr": "Civilité",
+    "de": "Anrede"
+  },
+  "Title (Mr./Ms.)": {
+    "zh-TW": "稱謂 (Mr./Ms.)",
+    "ja": "敬称 (Mr./Ms.)",
+    "ko": "호칭 (Mr./Ms.)",
+    "es": "Tratamiento (Sr./Sra.)",
+    "fr": "Civilité (M./Mme)",
+    "de": "Anrede (Herr/Frau)"
   },
   "Token & Biometric Key": {
     "zh-TW": "權杖與生物辨識金鑰",
@@ -4603,6 +7395,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Outils et sécurité",
     "de": "Werkzeuge & Sicherheit"
   },
+  "Touch YubiKey for OTP": {
+    "zh-TW": "輕觸 YubiKey 以取得 OTP",
+    "ja": "YubiKey にタッチして OTP を入力",
+    "ko": "YubiKey를 터치하여 OTP 입력",
+    "es": "Toca tu YubiKey para obtener el OTP",
+    "fr": "Touchez votre YubiKey pour l'OTP",
+    "de": "YubiKey für OTP berühren"
+  },
+  "Touch your YubiKey to enter OTP...": {
+    "zh-TW": "輕觸您的 YubiKey 以輸入 OTP...",
+    "ja": "YubiKey にタッチして OTP を入力...",
+    "ko": "YubiKey를 터치하여 OTP 입력...",
+    "es": "Toca tu YubiKey para introducir el OTP...",
+    "fr": "Touchez votre YubiKey pour saisir l'OTP...",
+    "de": "YubiKey berühren, um OTP einzugeben..."
+  },
+  "Touch your YubiKey...": {
+    "zh-TW": "請輕觸您的 YubiKey...",
+    "ja": "YubiKey にタッチしてください...",
+    "ko": "YubiKey를 터치하세요...",
+    "es": "Toca tu YubiKey...",
+    "fr": "Touchez votre YubiKey...",
+    "de": "Berühren Sie Ihren YubiKey..."
+  },
   "Trash": {
     "zh-TW": "垃圾桶",
     "ja": "ゴミ箱",
@@ -4610,6 +7426,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Papelera",
     "fr": "Corbeille",
     "de": "Papierkorb"
+  },
+  "Trash emptied": {
+    "zh-TW": "已清空垃圾桶",
+    "ja": "ゴミ箱を空にしました",
+    "ko": "휴지통을 비웠습니다",
+    "es": "Papelera vaciada",
+    "fr": "Corbeille vidée",
+    "de": "Papierkorb geleert"
+  },
+  "Trash is empty": {
+    "zh-TW": "垃圾桶是空的",
+    "ja": "ゴミ箱は空です",
+    "ko": "휴지통이 비어 있습니다",
+    "es": "La papelera está vacía",
+    "fr": "La corbeille est vide",
+    "de": "Der Papierkorb ist leer"
   },
   "Two-Step Verification": {
     "zh-TW": "兩步驟驗證",
@@ -4634,6 +7466,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Error en la verificación en dos pasos",
     "fr": "Échec de la validation en deux étapes",
     "de": "Zweistufige Bestätigung fehlgeschlagen"
+  },
+  "US Cloud": {
+    "zh-TW": "US 雲端",
+    "ja": "US クラウド",
+    "ko": "US 클라우드",
+    "es": "Nube US",
+    "fr": "Cloud US",
+    "de": "US-Cloud"
   },
   "Unarchive": {
     "zh-TW": "取消封存",
@@ -4707,6 +7547,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Illimité (jamais d'expiration)",
     "de": "Unbegrenzt (kein Timeout)"
   },
+  "Unlock failed": {
+    "zh-TW": "解鎖失敗",
+    "ja": "ロック解除に失敗しました",
+    "ko": "잠금 해제 실패",
+    "es": "Error al desbloquear",
+    "fr": "Échec du déverrouillage",
+    "de": "Entsperren fehlgeschlagen"
+  },
   "Unlock with PIN": {
     "zh-TW": "使用 PIN 碼解鎖",
     "ja": "PIN でロック解除",
@@ -4714,6 +7562,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Desbloquear con PIN",
     "fr": "Déverrouiller avec le code PIN",
     "de": "Mit PIN entsperren"
+  },
+  "Unlocked via desktop Windows Hello": {
+    "zh-TW": "已透過桌面端 Windows Hello 解鎖",
+    "ja": "デスクトップの Windows Hello でロック解除しました",
+    "ko": "데스크톱 Windows Hello로 잠금 해제됨",
+    "es": "Desbloqueado mediante Windows Hello de escritorio",
+    "fr": "Déverrouillé via Windows Hello sur le bureau",
+    "de": "Über Desktop-Windows Hello entsperrt"
+  },
+  "Unlocked with PIN": {
+    "zh-TW": "已透過 PIN 碼解鎖",
+    "ja": "PIN でロックを解除しました",
+    "ko": "PIN으로 잠금 해제됨",
+    "es": "Desbloqueado con PIN",
+    "fr": "Déverrouillé par code PIN",
+    "de": "Mit PIN entsperrt"
+  },
+  "Unlocked with biometrics": {
+    "zh-TW": "已透過生物辨識解鎖",
+    "ja": "生体認証でロックを解除しました",
+    "ko": "생체 인증으로 잠금 해제됨",
+    "es": "Desbloqueado con biometría",
+    "fr": "Déverrouillé par biométrie",
+    "de": "Biometrisch entsperrt"
+  },
+  "Unsecured HTTP": {
+    "zh-TW": "未加密 HTTP",
+    "ja": "非暗号化 HTTP",
+    "ko": "보안되지 않은 HTTP",
+    "es": "HTTP sin cifrar",
+    "fr": "HTTP non sécurisé",
+    "de": "Ungesichertes HTTP"
+  },
+  "Unsecured HTTP Websites": {
+    "zh-TW": "未加密的 HTTP 網站",
+    "ja": "暗号化されていない HTTP サイト",
+    "ko": "보안되지 않은 HTTP 웹사이트",
+    "es": "Sitios web HTTP no seguros",
+    "fr": "Sites web HTTP non sécurisés",
+    "de": "Ungesicherte HTTP-Websites"
   },
   "Unused": {
     "zh-TW": "未使用",
@@ -4731,6 +7619,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Mise à jour disponible",
     "de": "Update verfügbar"
   },
+  "Update available": {
+    "zh-TW": "有可用更新",
+    "ja": "アップデートがあります",
+    "ko": "업데이트 가능",
+    "es": "Actualización disponible",
+    "fr": "Mise à jour disponible",
+    "de": "Update verfügbar"
+  },
+  "Update check failed": {
+    "zh-TW": "檢查更新失敗",
+    "ja": "アップデートの確認に失敗しました",
+    "ko": "업데이트 확인에 실패했습니다",
+    "es": "Error al comprobar actualizaciones",
+    "fr": "Échec de la vérification des mises à jour",
+    "de": "Suche nach Updates fehlgeschlagen"
+  },
+  "Updated": {
+    "zh-TW": "更新於",
+    "ja": "更新日時",
+    "ko": "수정일",
+    "es": "Actualizado",
+    "fr": "Mis à jour le",
+    "de": "Aktualisiert"
+  },
   "Updated ": {
     "zh-TW": "更新於 ",
     "ja": "更新日時：",
@@ -4746,6 +7658,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Colecciones actualizadas",
     "fr": "Collections mises à jour",
     "de": "Sammlungen aktualisiert"
+  },
+  "Uploading...": {
+    "zh-TW": "上傳中...",
+    "ja": "アップロード中...",
+    "ko": "업로드 중...",
+    "es": "Subiendo...",
+    "fr": "Téléversement...",
+    "de": "Wird hochgeladen..."
+  },
+  "Use Windows Native Security (Windows Hello / USB Key)": {
+    "zh-TW": "改用 Windows 原生安全性（Windows Hello / USB 金鑰）",
+    "ja": "Windows ネイティブセキュリティを使用（Windows Hello / USB キー）",
+    "ko": "Windows 기본 보안 사용 (Windows Hello / USB 키)",
+    "es": "Usar seguridad nativa de Windows (Windows Hello / llave USB)",
+    "fr": "Utiliser la sécurité native Windows (Windows Hello / clé USB)",
+    "de": "Native Windows-Sicherheit verwenden (Windows Hello / USB-Schlüssel)"
   },
   "Use the web vault for encrypted attachments or account encryption migration.": {
     "zh-TW": "請使用網頁密碼庫管理加密附件或進行帳號加密版本遷移。",
@@ -4779,6 +7707,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Nom d'utilisateur",
     "de": "Benutzername"
   },
+  "Username / Email": {
+    "zh-TW": "使用者名稱 / 電子郵件",
+    "ja": "ユーザー名 / メールアドレス",
+    "ko": "사용자 이름 / 이메일",
+    "es": "Usuario / Correo electrónico",
+    "fr": "Nom d'utilisateur / E-mail",
+    "de": "Benutzername / E-Mail"
+  },
   "Username Type": {
     "zh-TW": "使用者名稱類型",
     "ja": "ユーザー名の種類",
@@ -4802,6 +7738,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Vista previa de solo lectura V2 · Elementos personales",
     "fr": "Aperçu en lecture seule V2 · Éléments personnels",
     "de": "V2-Vorschau (schreibgeschützt) · Persönliche Einträge"
+  },
+  "Valid until": {
+    "zh-TW": "有效期限至",
+    "ja": "有効期限",
+    "ko": "유효 기간",
+    "es": "Válido hasta",
+    "fr": "Valide jusqu'au",
+    "de": "Gültig bis"
   },
   "Variables (.env)": {
     "zh-TW": "變數內容 (.env)",
@@ -4827,6 +7771,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Watchtower du coffre",
     "de": "Tresor-Watchtower"
   },
+  "Vault automatically locked due to inactivity": {
+    "zh-TW": "因長時間未操作，密碼庫已自動鎖定",
+    "ja": "一定時間操作がなかったため、保管庫を自動的にロックしました",
+    "ko": "장시간 활동이 없어 보관함이 자동으로 잠겼습니다",
+    "es": "La bóveda se bloqueó automáticamente por inactividad",
+    "fr": "Coffre verrouillé automatiquement pour cause d'inactivité",
+    "de": "Tresor wegen Inaktivität automatisch gesperrt"
+  },
   "Vault is locked — Unlock to use Quick Access": {
     "zh-TW": "密碼庫已鎖定 — 解鎖以使用快速存取",
     "ja": "保管庫はロックされています — ロック解除してクイックアクセスを使用",
@@ -4834,6 +7786,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "La bóveda está bloqueada — Desbloquea para usar Acceso rápido",
     "fr": "Le coffre est verrouillé — Déverrouillez pour utiliser l'accès rapide",
     "de": "Tresor ist gesperrt — Entsperren für Schnellzugriff"
+  },
+  "Vault unlocked": {
+    "zh-TW": "密碼庫已解鎖",
+    "ja": "保管庫のロックを解除しました",
+    "ko": "보관함 잠금이 해제되었습니다",
+    "es": "Bóveda desbloqueada",
+    "fr": "Coffre déverrouillé",
+    "de": "Tresor entsperrt"
   },
   "Vendor": {
     "zh-TW": "廠商 / 來源",
@@ -4843,6 +7803,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Éditeur",
     "de": "Anbieter"
   },
+  "Verification Code": {
+    "zh-TW": "驗證碼",
+    "ja": "確認コード",
+    "ko": "인증 코드",
+    "es": "Código de verificación",
+    "fr": "Code de vérification",
+    "de": "Verifizierungscode"
+  },
+  "Verification code requested. Please check your email.": {
+    "zh-TW": "已請求傳送驗證碼，請檢查您的電子郵件。",
+    "ja": "確認コードをリクエストしました。メールをご確認ください。",
+    "ko": "인증 코드를 요청했습니다. 이메일을 확인해 주세요.",
+    "es": "Código de verificación solicitado. Revisa tu correo electrónico.",
+    "fr": "Code de vérification demandé. Veuillez vérifier vos e-mails.",
+    "de": "Verifizierungscode angefordert. Bitte überprüfen Sie Ihre E-Mails."
+  },
+  "Verification code sent to your email": {
+    "zh-TW": "驗證碼已傳送至您的電子郵件",
+    "ja": "認証コードをメールに送信しました",
+    "ko": "인증 코드가 이메일로 전송되었습니다",
+    "es": "Código de verificación enviado a tu correo",
+    "fr": "Code de vérification envoyé à votre adresse e-mail",
+    "de": "Bestätigungscode an deine E-Mail gesendet"
+  },
   "Verification required": {
     "zh-TW": "需驗證主密碼",
     "ja": "マスターパスワードの確認が必要",
@@ -4850,6 +7834,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Verificación requerida",
     "fr": "Vérification requise",
     "de": "Bestätigung erforderlich"
+  },
+  "Verify & Continue": {
+    "zh-TW": "驗證並繼續",
+    "ja": "確認して続行",
+    "ko": "확인 후 계속",
+    "es": "Verificar y continuar",
+    "fr": "Vérifier et continuer",
+    "de": "Bestätigen & fortfahren"
+  },
+  "Verify & Sign In": {
+    "zh-TW": "驗證並登入",
+    "ja": "認証してログイン",
+    "ko": "인증 및 로그인",
+    "es": "Verificar e iniciar sesión",
+    "fr": "Vérifier et se connecter",
+    "de": "Bestätigen & anmelden"
+  },
+  "Verify & Unlock": {
+    "zh-TW": "驗證並解鎖",
+    "ja": "認証してロック解除",
+    "ko": "인증 및 잠금 해제",
+    "es": "Verificar y desbloquear",
+    "fr": "Vérifier et déverrouiller",
+    "de": "Verifizieren & entsperren"
   },
   "Verify in main window": {
     "zh-TW": "在主視窗中驗證",
@@ -4867,6 +7875,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Vérifiez le mot de passe principal pour afficher",
     "de": "Master-Passwort zur Anzeige bestätigen"
   },
+  "Verify the fingerprint phrase in your Bitwarden mobile app or web vault and tap Approve:": {
+    "zh-TW": "請在 Bitwarden 行動應用程式或網頁密碼庫中核對指紋短語並點選「核准」：",
+    "ja": "Bitwarden モバイルアプリまたはウェブ保管庫でフィンガープリントフレーズを確認し、「承認」をタップしてください：",
+    "ko": "Bitwarden 모바일 앱 또는 웹 보관함에서 지문 문구를 확인하고 승인을 탭하세요:",
+    "es": "Verifica la frase de huella digital en tu app móvil o bóveda web de Bitwarden y toca Aprobar:",
+    "fr": "Vérifiez la phrase d'empreinte dans votre application mobile ou coffre web Bitwarden puis appuyez sur Approuver :",
+    "de": "Prüfe die Fingerabdruck-Phrase in deiner Bitwarden-App oder im Web-Tresor und tippe auf Genehmigen:"
+  },
   "Verify the fingerprint phrase matches the requesting device before approving": {
     "zh-TW": "核准前請確認指紋片語與請求裝置顯示的一致",
     "ja": "承認する前に、フィンガープリントフレーズが要求元のデバイスと一致することを確認してください",
@@ -4874,6 +7890,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Verifica que la frase de huella coincida con el dispositivo solicitante antes de aprobar",
     "fr": "Vérifiez que la phrase d'empreinte correspond à l'appareil demandeur avant d'approuver",
     "de": "Prüfen Sie vor dem Genehmigen, ob die Fingerabdruck-Phrase mit dem anfragenden Gerät übereinstimmt"
+  },
+  "Verify with Passkey / QR Code": {
+    "zh-TW": "使用 Passkey / QR Code 驗證",
+    "ja": "Passkey / QR コードで認証",
+    "ko": "Passkey / QR 코드로 인증",
+    "es": "Verificar con Passkey / Código QR",
+    "fr": "Vérifier avec Passkey / Code QR",
+    "de": "Mit Passkey / QR-Code verifizieren"
+  },
+  "Verify with Passkey / Security Key": {
+    "zh-TW": "使用 Passkey / 安全金鑰驗證",
+    "ja": "Passkey / セキュリティキーで認証",
+    "ko": "Passkey / 보안 키로 인증",
+    "es": "Verificar con Passkey / llave de seguridad",
+    "fr": "Vérifier avec Passkey / clé de sécurité",
+    "de": "Mit Passkey / Sicherheitsschlüssel verifizieren"
+  },
+  "Verifying Argon2id PIN...": {
+    "zh-TW": "正在驗證 Argon2id PIN 碼...",
+    "ja": "Argon2id PIN を検証中...",
+    "ko": "Argon2id PIN 확인 중...",
+    "es": "Verificando PIN con Argon2id...",
+    "fr": "Vérification du code PIN Argon2id...",
+    "de": "Argon2id-PIN wird überprüft..."
   },
   "Verifying installer SHA-256 digest…": {
     "zh-TW": "正在驗證安裝程式 SHA-256 摘要…",
@@ -4915,6 +7955,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Version 2 (XAES-256-GCM)",
     "de": "Version 2 (XAES-256-GCM)"
   },
+  "Very Strong": {
+    "zh-TW": "非常強",
+    "ja": "非常に強い",
+    "ko": "매우 강함",
+    "es": "Muy segura",
+    "fr": "Très fort",
+    "de": "Sehr stark"
+  },
+  "Very Weak": {
+    "zh-TW": "極弱",
+    "ja": "非常に弱い",
+    "ko": "매우 약함",
+    "es": "Muy débil",
+    "fr": "Très faible",
+    "de": "Sehr schwach"
+  },
   "View": {
     "zh-TW": "檢視",
     "ja": "表示",
@@ -4922,6 +7978,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Ver",
     "fr": "Afficher",
     "de": "Anzeigen"
+  },
+  "Views": {
+    "zh-TW": "檢視次數",
+    "ja": "閲覧回数",
+    "ko": "조회 수",
+    "es": "Vistas",
+    "fr": "Vues",
+    "de": "Aufrufe"
+  },
+  "Waiting for approval on another device...": {
+    "zh-TW": "等待其他裝置核准...",
+    "ja": "別のデバイスでの承認を待っています...",
+    "ko": "다른 기기의 승인을 기다리는 중...",
+    "es": "Esperando aprobación en otro dispositivo...",
+    "fr": "En attente d'approbation sur un autre appareil...",
+    "de": "Warten auf Genehmigung auf einem anderen Gerät..."
   },
   "Wallet Address": {
     "zh-TW": "錢包地址",
@@ -4939,6 +8011,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Échec de génération du portefeuille",
     "de": "Wallet-Erstellung fehlgeschlagen"
   },
+  "Watchtower": {
+    "zh-TW": "Watchtower 安全健檢",
+    "ja": "Watchtower",
+    "ko": "Watchtower",
+    "es": "Watchtower",
+    "fr": "Watchtower",
+    "de": "Watchtower"
+  },
+  "Watchtower local zero-knowledge scan": {
+    "zh-TW": "Watchtower 本機零知識掃描",
+    "ja": "Watchtower ローカルゼロ知識スキャン",
+    "ko": "Watchtower 로컬 영지식 스캔",
+    "es": "Análisis local de conocimiento cero de Watchtower",
+    "fr": "Analyse locale zéro connaissance Watchtower",
+    "de": "Lokaler Watchtower-Zero-Knowledge-Scan"
+  },
   "Water Drop": {
     "zh-TW": "水滴聲",
     "ja": "水滴",
@@ -4946,6 +8034,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Gota de agua",
     "fr": "Goutte d'eau",
     "de": "Wassertropfen"
+  },
+  "Weak": {
+    "zh-TW": "弱",
+    "ja": "弱い",
+    "ko": "약함",
+    "es": "Débil",
+    "fr": "Faible",
+    "de": "Schwach"
+  },
+  "Weak Passwords": {
+    "zh-TW": "弱密碼",
+    "ja": "弱いパスワード",
+    "ko": "취약한 비밀번호",
+    "es": "Contraseñas débiles",
+    "fr": "Mots de passe faibles",
+    "de": "Schwache Passwörter"
+  },
+  "Weak password — click Edit above to replace with a stronger one": {
+    "zh-TW": "密碼強度偏弱 — 請點擊上方的「編輯」以更換為更強的密碼",
+    "ja": "弱いパスワードです — 上の「編集」をクリックして、より強力なパスワードに変更してください",
+    "ko": "취약한 비밀번호입니다 — 위의 편집을 클릭하여 더 강력한 비밀번호로 변경하세요",
+    "es": "Contraseña débil — haz clic en Editar arriba para reemplazarla por una más segura",
+    "fr": "Mot de passe faible — cliquez sur Modifier ci-dessus pour le remplacer par un mot de passe plus fort",
+    "de": "Schwaches Passwort — klicken Sie oben auf Bearbeiten, um es durch ein stärkeres zu ersetzen"
   },
   "Web Vault": {
     "zh-TW": "網頁密碼庫",
@@ -5043,6 +8155,22 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Séparateur de mots",
     "de": "Worttrennzeichen"
   },
+  "Words": {
+    "zh-TW": "單字數",
+    "ja": "単語数",
+    "ko": "단어 수",
+    "es": "Palabras",
+    "fr": "Mots",
+    "de": "Wörter"
+  },
+  "Working...": {
+    "zh-TW": "處理中...",
+    "ja": "処理中...",
+    "ko": "처리 중...",
+    "es": "Procesando...",
+    "fr": "Traitement...",
+    "de": "Wird verarbeitet..."
+  },
   "Working…": {
     "zh-TW": "處理中…",
     "ja": "処理中…",
@@ -5067,6 +8195,30 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Oui",
     "de": "Ja"
   },
+  "You are up to date": {
+    "zh-TW": "目前已是最新版本",
+    "ja": "最新バージョンです",
+    "ko": "최신 버전입니다",
+    "es": "Estás al día",
+    "fr": "Vous êtes à jour",
+    "de": "Du bist auf dem neuesten Stand"
+  },
+  "Your account uses Passkey / Security Key 2FA. Click below to open the secure verification window; your vault will unlock automatically after verification.": {
+    "zh-TW": "您的帳號已啟用 Passkey / 安全金鑰 2FA。點擊下方按鈕開啟安全驗證視窗，驗證完成後密碼庫將自動解鎖。",
+    "ja": "アカウントで Passkey / セキュリティキー 2FA が有効です。下をクリックして安全な認証ウィンドウを開くと、認証後に保管庫が自動でロック解除されます。",
+    "ko": "계정에 Passkey / 보안 키 2FA가 설정되어 있습니다. 아래를 클릭해 보안 인증 창을 열면 인증 후 금고가 자동으로 잠금 해제됩니다.",
+    "es": "Tu cuenta usa 2FA con Passkey / llave de seguridad. Haz clic abajo para abrir la ventana de verificación segura; tu bóveda se desbloqueará automáticamente tras verificar.",
+    "fr": "Votre compte utilise la 2FA par Passkey / clé de sécurité. Cliquez ci-dessous pour ouvrir la fenêtre de vérification sécurisée ; votre coffre se déverrouillera automatiquement après vérification.",
+    "de": "Ihr Konto verwendet Passkey- / Sicherheitsschlüssel-2FA. Klicken Sie unten, um das sichere Verifizierungsfenster zu öffnen; Ihr Tresor wird nach der Verifizierung automatisch entsperrt."
+  },
+  "Your server requires New Device Verification by email. Check your inbox and enter the code below. If SMTP is not configured on your self-hosted server, disable new device verification or enable Passkey 2FA.": {
+    "zh-TW": "您的伺服器要求透過電子郵件進行新裝置驗證。請檢查收件匣並在下方輸入驗證碼。如果您的自架伺服器未設定 SMTP，請關閉新裝置驗證或啟用 Passkey 2FA。",
+    "ja": "サーバーでメールによる新しいデバイスの確認が必要です。受信トレイを確認し、下にコードを入力してください。セルフホストサーバーで SMTP が設定されていない場合は、新しいデバイスの確認を無効にするか Passkey 2FA を有効にしてください。",
+    "ko": "서버에서 이메일을 통한 새 기기 인증을 요구합니다. 받은편지함을 확인하고 아래에 코드를 입력하세요. 셀프 호스팅 서버에 SMTP가 설정되지 않은 경우 새 기기 인증을 비활성화하거나 Passkey 2FA를 활성화하세요.",
+    "es": "Tu servidor requiere verificación de nuevo dispositivo por correo. Revisa tu bandeja de entrada e ingresa el código abajo. Si SMTP no está configurado en tu servidor autoalojado, desactiva la verificación de nuevo dispositivo o habilita 2FA con Passkey.",
+    "fr": "Votre serveur exige une vérification de nouvel appareil par e-mail. Vérifiez votre boîte de réception et saisissez le code ci-dessous. Si SMTP n'est pas configuré sur votre serveur auto-hébergé, désactivez la vérification de nouvel appareil ou activez la 2FA par Passkey.",
+    "de": "Ihr Server erfordert eine Verifizierung neuer Geräte per E-Mail. Prüfen Sie Ihr Postfach und geben Sie den Code unten ein. Falls auf Ihrem selbst gehosteten Server kein SMTP konfiguriert ist, deaktivieren Sie die Verifizierung neuer Geräte oder aktivieren Sie Passkey-2FA."
+  },
   "Zero-Knowledge Storage & Process Isolation": {
     "zh-TW": "零知識儲存與程序隔離架構",
     "ja": "ゼロ知識ストレージとプロセス分離",
@@ -5083,6 +8235,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "ZeroizeOnDrop + effacement instantané au verrouillage/veille/écran verrouillé",
     "de": "ZeroizeOnDrop + sofortige Löschung bei Sperre/Ruhezustand/Bildschirmsperre"
   },
+  "addy.io alias domain (e.g. user.anonaddy.com)": {
+    "zh-TW": "addy.io 別名網域（例如 user.anonaddy.com）",
+    "ja": "addy.io エイリアスドメイン（例：user.anonaddy.com）",
+    "ko": "addy.io 별칭 도메인 (예: user.anonaddy.com)",
+    "es": "Dominio de alias de addy.io (p. ej., user.anonaddy.com)",
+    "fr": "Domaine d'alias addy.io (ex. : user.anonaddy.com)",
+    "de": "addy.io-Alias-Domain (z. B. user.anonaddy.com)"
+  },
   "aw Binary Not Found": {
     "zh-TW": "找不到 aw 執行檔",
     "ja": "aw バイナリが見つかりません",
@@ -5090,6 +8250,46 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "No se encontró el binario aw",
     "fr": "Binaire aw introuvable",
     "de": "aw-Binärdatei nicht gefunden"
+  },
+  "chars": {
+    "zh-TW": "字元",
+    "ja": "文字",
+    "ko": "자",
+    "es": "caracteres",
+    "fr": "caractères",
+    "de": "Zeichen"
+  },
+  "client_id (e.g. user.xxxxxxxx-xxxx-...)": {
+    "zh-TW": "client_id（例如 user.xxxxxxxx-xxxx-...）",
+    "ja": "client_id（例: user.xxxxxxxx-xxxx-...）",
+    "ko": "client_id (예: user.xxxxxxxx-xxxx-...)",
+    "es": "client_id (ej. user.xxxxxxxx-xxxx-...)",
+    "fr": "client_id (ex. user.xxxxxxxx-xxxx-...)",
+    "de": "client_id (z. B. user.xxxxxxxx-xxxx-...)"
+  },
+  "days": {
+    "zh-TW": "天",
+    "ja": "日",
+    "ko": "일",
+    "es": "días",
+    "fr": "jours",
+    "de": "Tage"
+  },
+  "days left": {
+    "zh-TW": "天後到期",
+    "ja": "日残り",
+    "ko": "일 남음",
+    "es": "días restantes",
+    "fr": "jours restants",
+    "de": "Tage verbleibend"
+  },
+  "e.g. 1": {
+    "zh-TW": "例如：1",
+    "ja": "例：1",
+    "ko": "예: 1",
+    "es": "p. ej., 1",
+    "fr": "ex. : 1",
+    "de": "z. B. 1"
   },
   "e.g. GitHub, Main Wallet": {
     "zh-TW": "例如：GitHub、主錢包",
@@ -5115,6 +8315,14 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "champs",
     "de": "Felder"
   },
+  "hours left": {
+    "zh-TW": "小時後到期",
+    "ja": "時間残り",
+    "ko": "시간 남음",
+    "es": "horas restantes",
+    "fr": "heures restantes",
+    "de": "Std. verbleibend"
+  },
   "items": {
     "zh-TW": "個項目",
     "ja": "件",
@@ -5123,6 +8331,54 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "éléments",
     "de": "Einträge"
   },
+  "matched": {
+    "zh-TW": "項符合",
+    "ja": "件一致",
+    "ko": "개 일치",
+    "es": "coincidencias",
+    "fr": "correspondances",
+    "de": "Treffer"
+  },
+  "min left": {
+    "zh-TW": "分鐘後到期",
+    "ja": "分残り",
+    "ko": "분 남음",
+    "es": "min restantes",
+    "fr": "min restantes",
+    "de": "Min. verbleibend"
+  },
+  "pending": {
+    "zh-TW": "待上傳",
+    "ja": "未同期",
+    "ko": "대기 중",
+    "es": "pendiente",
+    "fr": "en attente",
+    "de": "ausstehend"
+  },
+  "pending changes will be lost. Signing out clears local cache and unlock settings. Sync first to keep your changes.": {
+    "zh-TW": "項待上傳變更將會遺失。登出會清除本機快取與解鎖設定，請先同步以保留變更。",
+    "ja": "件の未同期の変更が失われます。ログアウトするとローカルキャッシュとロック解除設定が消去されます。変更を保持するには先に同期してください。",
+    "ko": "개의 대기 중인 변경 사항이 손실됩니다. 로그아웃하면 로컬 캐시와 잠금 해제 설정이 지워집니다. 변경 사항을 유지하려면 먼저 동기화하세요.",
+    "es": "cambios pendientes se perderán. Cerrar sesión borra la caché local y los ajustes de desbloqueo. Sincroniza primero para conservar tus cambios.",
+    "fr": "modifications en attente seront perdues. La déconnexion efface le cache local et les paramètres de déverrouillage. Synchronisez d'abord pour les conserver.",
+    "de": "ausstehende Änderungen gehen verloren. Beim Abmelden werden lokaler Cache und Entsperreinstellungen gelöscht. Synchronisiere zuerst, um deine Änderungen zu behalten."
+  },
+  "until auto-clear": {
+    "zh-TW": "後自動清除",
+    "ja": "後に自動消去",
+    "ko": "후 자동 삭제",
+    "es": "hasta la limpieza automática",
+    "fr": "avant effacement automatique",
+    "de": "bis zur automatischen Löschung"
+  },
+  "unused": {
+    "zh-TW": "未使用",
+    "ja": "未使用",
+    "ko": "미사용",
+    "es": "sin usar",
+    "fr": "inutilisé",
+    "de": "unbenutzt"
+  },
   "words": {
     "zh-TW": "詞",
     "ja": "語",
@@ -5130,5 +8386,13 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "palabras",
     "fr": "mots",
     "de": "Wörter"
+  },
+  "your email": {
+    "zh-TW": "您的電子郵件",
+    "ja": "ご登録のメールアドレス",
+    "ko": "이메일 주소",
+    "es": "tu correo electrónico",
+    "fr": "votre adresse e-mail",
+    "de": "Ihre E-Mail-Adresse"
   }
 };

@@ -17,7 +17,10 @@ data class TemplateFieldBlueprint(
     val labelEn: String,
     val fieldType: Int = 0, // 0=Text, 1=Hidden, 2=Boolean
     val multiline: Boolean = false,
-)
+) {
+    fun displayLabel(i18n: AppI18n): String = i18n.l(labelZh, labelEn)
+    fun displayLabel(isEn: Boolean): String = if (isEn) labelEn else labelZh
+}
 
 data class VaultTemplateBlueprint(
     val id: String,
@@ -28,6 +31,8 @@ data class VaultTemplateBlueprint(
     val defaultReprompt: Boolean = false,
     val fields: List<TemplateFieldBlueprint>,
 ) {
+    fun displayName(i18n: AppI18n): String =
+        if (id.startsWith(CUSTOM_TEMPLATE_PREFIX)) nameEn else i18n.l(nameZh, nameEn)
     fun displayName(isEn: Boolean): String = if (isEn) nameEn else nameZh
     fun accentColor(): Color = Color(accentHex)
     fun iconVector(): ImageVector = templateIconVector(icon)

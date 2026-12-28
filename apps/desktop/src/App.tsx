@@ -302,7 +302,7 @@ export const App: React.FC = () => {
         if (!silent) {
           showToast(
             arr.length > 0
-              ? L(`已刷新，当前有 ${arr.length} 条待批准请求`, `Refreshed: ${arr.length} pending request(s)`)
+              ? `${L('已刷新，待批准请求', 'Refreshed, pending requests')}: ${arr.length}`
               : L('已刷新，暂无待批准的设备登录请求', 'Refreshed: no pending device login requests'),
           );
         }
@@ -475,8 +475,8 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     setEditorMode({ open: false, item: null });
     setAddingAccount(false);
-    showToast('已安全退出当前账号');
-  }, [showToast]);
+    showToast(L('已安全退出当前账号', 'Signed out securely'));
+  }, [L, showToast]);
 
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const writing = useRef(false);
@@ -532,7 +532,7 @@ export const App: React.FC = () => {
       if (snapshot.status === 'unlocked' && autoLockMins > 0) {
         if (Date.now() - lastActivityRef.current >= autoLockMins * 60 * 1000) {
           void handleLock();
-          showToast('因长时间无操作，密码库已自动清零锁定');
+          showToast(L('因长时间无操作，密码库已自动清零锁定', 'Vault automatically locked due to inactivity'));
         }
       }
     }, 5000);
@@ -541,7 +541,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onAct);
       window.clearInterval(timer);
     };
-  }, [isQuickMode, snapshot.status, autoLockMins, handleLock, showToast]);
+  }, [isQuickMode, snapshot.status, autoLockMins, handleLock, L, showToast]);
 
   // Global in-window keyboard shortcuts (100% reliable regardless of focused input!)
   useEffect(() => {
@@ -816,9 +816,13 @@ export const App: React.FC = () => {
         value,
         clearSecs: clipboardClearSecs,
       });
-      showToast(`已复制${label}（${clipboardClearSecs} 秒后自动清空剪贴板）`);
+      showToast(
+        clipboardClearSecs
+          ? `${L('已复制', 'Copied')} ${label} (${clipboardClearSecs}s)`
+          : `${L('已复制', 'Copied')} ${label}`,
+      );
     } catch (e) {
-      showToast(`复制失败: ${e}`);
+      showToast(`${L('复制失败', 'Copy failed')}: ${e}`);
     }
   };
 
@@ -860,7 +864,7 @@ export const App: React.FC = () => {
       if (detailRequest.current.modal !== repromptModal) return;
       setRepromptModal((prev) => ({
         ...prev,
-        error: err instanceof Error ? err.message : '主密码错误',
+        error: err instanceof Error ? err.message : L('主密码错误', 'Invalid master password'),
       }));
     }
   };
@@ -875,7 +879,7 @@ export const App: React.FC = () => {
         const target = item.id + field;
         setCopiedAction(target);
         setTimeout(() => setCopiedAction(prev => prev === target ? '' : prev), 1500);
-        showToast(clipboardClearSecs ? L(`已复制，${clipboardClearSecs} 秒后清空剪贴板`, `Copied. Clipboard clears in ${clipboardClearSecs}s.`) : L('已复制','Copied'));
+        showToast(clipboardClearSecs ? `${L('已复制', 'Copied')} (${clipboardClearSecs}s)` : L('已复制', 'Copied'));
       } catch { showToast(L('复制失败','Copy failed')); }
     };
     if (!item.reprompt) void action();
@@ -934,7 +938,7 @@ export const App: React.FC = () => {
       rememberItem(res.item.id);
       showToast(res.snapshot.syncStatus.pendingCount ? L('已保存到本机，等待同步','Saved locally. Sync pending.') : L('项目已保存','Item saved'));
     } catch (e) {
-      showToast(`保存失败: ${e}`);
+      showToast(`${L('保存失败', 'Save failed')}: ${e}`);
     }
   };
 
@@ -950,7 +954,7 @@ export const App: React.FC = () => {
       { id },
     );
     setSnapshot(res.snapshot);
-    showToast(res.item.favorite ? '已加入收藏夹' : '已移出收藏夹');
+    showToast(res.item.favorite ? L('已加入收藏夹', 'Added to favorites') : L('已移出收藏夹', 'Removed from favorites'));
   };
 
   const handleDuplicate = async (id: string) => {
@@ -960,7 +964,7 @@ export const App: React.FC = () => {
     );
     setSnapshot(res.snapshot);
     setSelectedItemId(res.item.id);
-    showToast(`已创建副本「${res.item.name}」`);
+    showToast(`${L('已创建副本', 'Duplicated')}: ${res.item.name}`);
   };
 
   const handleDelete = async (id: string) => {
@@ -986,7 +990,7 @@ export const App: React.FC = () => {
   const handlePermanentDelete = async (id: string) => {
     const snap = await window.asterwarden.invoke<VaultSnapshot>('permanent_delete_item', { id });
     setSnapshot(snap);
-    showToast('已彻底删除');
+    showToast(L('已彻底删除', 'Permanently deleted'));
   };
 
   const handleEmptyTrash = async () => {
@@ -994,7 +998,7 @@ export const App: React.FC = () => {
       'empty_trash',
     );
     setSnapshot(res.snapshot);
-    showToast(`已清空回收站（共 ${res.count} 项）`);
+    showToast(`${L('已清空回收站', 'Trash emptied')} (${res.count})`);
   };
 
   const handleBatchMove = async (folderId: string | null) => {
@@ -1007,7 +1011,7 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     setBatchSelected(new Set());
     setBatchMode(false);
-    showToast(`已批量移动 ${ids.length} 个项目`);
+    showToast(`${L('已批量移动项目', 'Moved items')}: ${ids.length}`);
   };
 
   const handleBatchDelete = async () => {
@@ -1017,7 +1021,7 @@ export const App: React.FC = () => {
     setSnapshot(snap);
     setBatchSelected(new Set());
     setBatchMode(false);
-    showToast(`已批量移入回收站 ${ids.length} 个项目`);
+    showToast(`${L('已批量移入回收站', 'Moved to Trash')}: ${ids.length}`);
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {
@@ -1046,28 +1050,28 @@ export const App: React.FC = () => {
       setSnapshot(snap);
     }
     if (nav.kind === 'folder' && nav.id === id) setNav({ kind: 'all' });
-    showToast('文件夹已删除');
+    showToast(L('文件夹已删除', 'Folder deleted'));
   };
 
   const handleUploadAttachment = async (cipherId: string) => {
-    const filePath = await window.asterwarden.pickFile({ title: '选择要加密上传的附件' });
+    const filePath = await window.asterwarden.pickFile({ title: L('选择要加密上传的附件', 'Select file to encrypt and attach') });
     if (!filePath) return;
     try {
-      showToast('正在端到端加密上传附件...');
+      showToast(L('正在端到端加密上传附件...', 'Encrypting and uploading attachment...'));
       const res = await window.asterwarden.invoke<{ snapshot: VaultSnapshot }>('upload_attachment', {
         cipherId,
         filePath,
       });
       setSnapshot(res.snapshot);
-      showToast('加密附件上传成功');
+      showToast(L('加密附件上传成功', 'Encrypted attachment uploaded'));
     } catch (e) {
-      showToast(`附件上传失败: ${e}`);
+      showToast(`${L('附件上传失败', 'Attachment upload failed')}: ${e}`);
     }
   };
 
   const handleDownloadAttachment = async (cipherId: string, attachmentId: string, fileName: string) => {
     const savePath = await window.asterwarden.pickSaveFile({
-      title: '保存解密后的附件',
+      title: L('保存解密后的附件', 'Save decrypted attachment'),
       defaultPath: fileName,
     });
     if (!savePath) return;
@@ -1077,9 +1081,9 @@ export const App: React.FC = () => {
         attachmentId,
         savePath,
       });
-      showToast(`附件已解密保存至 ${res.savedPath}`);
+      showToast(`${L('附件已解密保存至', 'Attachment decrypted and saved to')} ${res.savedPath}`);
     } catch (e) {
-      showToast(`附件下载失败: ${e}`);
+      showToast(`${L('附件下载失败', 'Attachment download failed')}: ${e}`);
     }
   };
 
@@ -1090,9 +1094,9 @@ export const App: React.FC = () => {
         attachmentId,
       });
       setSnapshot(snap);
-      showToast('附件已删除');
+      showToast(L('附件已删除', 'Attachment deleted'));
     } catch (e) {
-      showToast(`删除附件失败: ${e}`);
+      showToast(`${L('删除附件失败', 'Failed to delete attachment')}: ${e}`);
     }
   };
 
@@ -1104,9 +1108,9 @@ export const App: React.FC = () => {
         collectionIds,
       });
       setSnapshot(res.snapshot);
-      showToast('已使用组织密钥重加密并共享到组织');
+      showToast(L('已使用组织密钥重加密并共享到组织', 'Re-encrypted and shared with organization'));
     } catch (e) {
-      showToast(`共享失败: ${e}`);
+      showToast(`${L('共享失败', 'Share failed')}: ${e}`);
     }
   };
 
@@ -1117,9 +1121,9 @@ export const App: React.FC = () => {
         collectionIds,
       });
       setSnapshot(snap);
-      showToast('组织集合已更新');
+      showToast(L('组织集合已更新', 'Collections updated'));
     } catch (e) {
-      showToast(`更新集合失败: ${e}`);
+      showToast(`${L('更新集合失败', 'Failed to update collections')}: ${e}`);
     }
   };
 
@@ -1220,11 +1224,11 @@ export const App: React.FC = () => {
     ? webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '') : null;
   const { state: syncState, pendingCount, realtimeConnected, lastError, lastSync } = snapshot.syncStatus;
   const syncFailed = syncState === 'offline' || syncState === 'error';
-  const syncLabel = syncState === 'syncing' ? L('同步中…','Syncing…')
-    : syncFailed ? (pendingCount ? L(`同步失败 · 待上传 ${pendingCount} 项`,`Sync failed · ${pendingCount} pending`) : L('同步失败','Sync failed'))
-    : pendingCount ? L(`待同步 ${pendingCount} 项`,`${pendingCount} pending`)
-    : snapshot.account?.isDemo ? L('本地演示库','Local demo')
-    : lastSync ? (realtimeConnected ? L('已实时同步','Live synced') : L('已同步','Synced')) : L('尚未同步','Not yet synced');
+  const syncLabel = syncState === 'syncing' ? L('同步中…', 'Syncing…')
+    : syncFailed ? (pendingCount ? `${L('同步失败', 'Sync failed')} · ${pendingCount} ${L('待上传', 'pending')}` : L('同步失败', 'Sync failed'))
+    : pendingCount ? `${pendingCount} ${L('待同步', 'pending')}`
+    : snapshot.account?.isDemo ? L('本地演示库', 'Local demo')
+    : lastSync ? (realtimeConnected ? L('已实时同步', 'Live synced') : L('已同步', 'Synced')) : L('尚未同步', 'Not yet synced');
 
   const toggleOrgExpand = (orgId: string) => {
     setCollapsedOrgIds((prev) => {
@@ -1767,10 +1771,7 @@ export const App: React.FC = () => {
                 })}
                 title={
                   updateState?.hasUpdate && !updateState.skipped
-                    ? L(
-                        `设置（发现新版本 v${updateState.latestVersion}）`,
-                        `Settings (Update available: v${updateState.latestVersion})`,
-                      )
+                    ? `${t('settings')} (${L('发现新版本', 'Update available')}: v${updateState.latestVersion})`
                     : t('settings')
                 }
                 aria-label={t('settings')}
@@ -1834,7 +1835,7 @@ export const App: React.FC = () => {
                     className="absolute bottom-14 left-2.5 right-2.5 z-40 rounded-2xl bg-white dark:bg-[#161e2e] border border-[var(--aw-border)] shadow-2xl p-2 space-y-1"
                   >
                     <div className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">
-                      {L(`切换账号 (${snapshot.accounts.length})`, `Accounts (${snapshot.accounts.length})`)}
+                      {L('切换账号', 'Accounts')} ({snapshot.accounts.length})
                     </div>
                     {snapshot.accounts.map((acc) => (
                       <button
@@ -1893,7 +1894,7 @@ export const App: React.FC = () => {
         {/* Sidebar <-> List Drag Resizer */}
         <div
           onMouseDown={startResize('sidebar')}
-          title="拖动调整侧边栏宽度"
+          title={L('拖动调整侧边栏宽度', 'Drag to resize sidebar')}
           className={`w-1 -ml-[2px] z-20 cursor-col-resize shrink-0 transition-colors ${
             draggingPane === 'sidebar' ? 'bg-blue-500/70' : 'hover:bg-blue-500/40'
           }`}
@@ -1915,7 +1916,7 @@ export const App: React.FC = () => {
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder={L(`搜索密码库... (${MOD_SHORT} + K)`, `Search vault... (${MOD_SHORT} + K)`)}
+                    placeholder={`${L('搜索密码库...', 'Search vault...')} (${MOD_SHORT} + K)`}
                     className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white dark:bg-[#161e2d] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 </div>
@@ -1923,7 +1924,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => leaveEditor(() => { setEditorMode({open:false,item:null}); setShowCreateMenu(true); })}
-                    title={L(`新建项目 (${MOD_SHORT} + N)`, `New item (${MOD_SHORT} + N)`)}
+                    title={`${L('新建项目', 'New item')} (${MOD_SHORT} + N)`}
                     className="w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-sm shadow-blue-600/30 transition cursor-pointer"
                   >
                     <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -2017,7 +2018,7 @@ export const App: React.FC = () => {
               </div>
 
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
-                <span>{L(`${filteredItems.length} 个项目`, `${filteredItems.length} items`)}</span>
+                <span>{filteredItems.length} {L('个项目', 'items')}</span>
                 <div className="flex items-center gap-2">
                   {nav.kind === 'trash' && snapshot.trashedItems.length > 0 ? (
                     <button
@@ -2071,7 +2072,7 @@ export const App: React.FC = () => {
               {batchMode && batchSelected.size > 0 && (
                 <div className="p-2 rounded-xl bg-blue-600/10 border border-blue-500/25 flex items-center justify-between gap-2 text-xs">
                   <span className="font-semibold text-blue-600 dark:text-blue-400">
-                    已选 {batchSelected.size} 项
+                    {L('已选', 'Selected')} {batchSelected.size}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <AsterSelect
@@ -2093,7 +2094,7 @@ export const App: React.FC = () => {
                       onClick={handleBatchDelete}
                       className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
                     >
-                      删除
+                      {L('删除', 'Delete')}
                     </button>
                   </div>
                 </div>
@@ -2214,7 +2215,7 @@ export const App: React.FC = () => {
           {/* List <-> Detail Drag Resizer */}
           <div
             onMouseDown={startResize('list')}
-            title="拖动调整项目列表宽度"
+            title={L('拖动调整项目列表宽度', 'Drag to resize item list')}
             className={`w-1 -ml-[2px] z-20 cursor-col-resize shrink-0 transition-colors ${
               draggingPane === 'list' ? 'bg-blue-500/70' : 'hover:bg-blue-500/40'
             }`}
@@ -2405,8 +2406,8 @@ export const App: React.FC = () => {
                 <AsterLogo size={48} className="opacity-35 grayscale" />
                 <div className="text-sm font-medium">
                   {nav.kind === 'trash'
-                    ? '回收站为空'
-                    : `选择左侧项目查看详情，或按 ${MOD_SHORT} + K 快速搜索`}
+                    ? L('回收站为空', 'Trash is empty')
+                    : `${L('选择左侧项目查看详情，或按快捷键快速搜索', 'Select an item on the left, or press shortcut to search')} (${MOD_SHORT} + K)`}
                 </div>
                 {!readOnly && nav.kind !== 'trash' && (
                   <button
@@ -2466,7 +2467,7 @@ export const App: React.FC = () => {
                       setShowInAppQuick(false);
                     }
                   }}
-                  placeholder="快速跳转到任意密码库条目... (回车打开 · Esc 关闭)"
+                  placeholder={L('快速跳转到任意密码库条目... (回车打开 · Esc 关闭)', 'Jump to any vault item... (Enter to open · Esc to close)')}
                   className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white focus:outline-none"
                 />
                 <button
@@ -2542,10 +2543,10 @@ export const App: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    需要主密码二次确认
+                    {L('需要主密码二次确认', 'Master Password Reprompt')}
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    此敏感项目已开启 Master Password Reprompt 保护
+                    {L('此敏感项目已开启主密码二次确认保护', 'This sensitive item requires master password verification')}
                   </p>
                 </div>
               </div>
@@ -2556,7 +2557,7 @@ export const App: React.FC = () => {
                 onChange={(e) =>
                   setRepromptModal((prev) => ({ ...prev, password: e.target.value, error: null }))
                 }
-                placeholder="重新输入主密码..."
+                placeholder={L('重新输入主密码...', 'Re-enter master password...')}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
               />
               {repromptModal.error && (
@@ -2570,13 +2571,13 @@ export const App: React.FC = () => {
                   }
                   className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
                 >
-                  取消
+                  {L('取消', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                 >
-                  验证继续
+                  {L('验证继续', 'Verify & Continue')}
                 </button>
               </div>
             </motion.form>
@@ -2605,10 +2606,10 @@ export const App: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    SSH Agent 签名授权请求
+                    {L('SSH Agent 签名授权请求', 'SSH Agent Signing Request')}
                   </h3>
                   <p className="text-xs text-slate-400">
-                    本机 SSH / Git 进程正在请求使用以下密钥完成身份签名
+                    {L('本机 SSH / Git 进程正在请求使用以下密钥完成身份签名', 'A local SSH / Git process is requesting a signature using this key')}
                   </p>
                 </div>
               </div>
@@ -2631,7 +2632,7 @@ export const App: React.FC = () => {
                   }}
                   className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  拒绝
+                  {L('拒绝', 'Deny')}
                 </button>
                 <button
                   onClick={async () => {
@@ -2640,11 +2641,11 @@ export const App: React.FC = () => {
                       approved: true,
                     });
                     setSshApproval(null);
-                    showToast('已批准 SSH 密钥签名');
+                    showToast(L('已批准 SSH 密钥签名', 'Approved SSH key signature'));
                   }}
                   className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
-                  批准本次签名
+                  {L('批准本次签名', 'Approve Signature')}
                 </button>
               </div>
             </motion.div>
@@ -2817,7 +2818,7 @@ export const App: React.FC = () => {
                 </h3>
                 {updateState.pubDate && (
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    {L('发布日期：', 'Released: ')}{updateState.pubDate.slice(0, 10)}
+                    {L('发布日期', 'Released')}: {updateState.pubDate.slice(0, 10)}
                   </p>
                 )}
               </div>
@@ -2953,18 +2954,13 @@ export const App: React.FC = () => {
         }
         description={
           confirmAppAction === 'empty_trash'
-            ? L(
-                `确定永久清空回收站中的 ${snapshot.trashedItems.length} 个项目吗？此操作不可撤销。`,
-                `Permanently delete all ${snapshot.trashedItems.length} items in Trash? This cannot be undone.`,
-              )
-            : L(
-                snapshot.syncStatus.pendingCount
-                  ? `还有 ${snapshot.syncStatus.pendingCount} 项未上传。退出会丢失这些修改并清除本机缓存和解锁设置。建议先同步。`
-                  : '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
-                snapshot.syncStatus.pendingCount
-                  ? `${snapshot.syncStatus.pendingCount} pending changes will be lost. Signing out clears the local cache and unlock settings. Sync first to keep your changes.`
-                  : 'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
-              )
+            ? `${L('确定永久清空回收站中的所有项目吗？此操作不可撤销。', 'Permanently delete all items in Trash? This cannot be undone.')} (${snapshot.trashedItems.length})`
+            : snapshot.syncStatus.pendingCount
+              ? `${snapshot.syncStatus.pendingCount} ${L('项修改尚未上传。退出会丢失这些修改并清除本机缓存和解锁设置，建议先同步。', 'pending changes will be lost. Signing out clears local cache and unlock settings. Sync first to keep your changes.')}`
+              : L(
+                  '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
+                  'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
+                )
         }
         confirmLabel={
           confirmAppAction === 'empty_trash' ? L('确认清空', 'Empty Trash') : L('确认退出', 'Sign Out')

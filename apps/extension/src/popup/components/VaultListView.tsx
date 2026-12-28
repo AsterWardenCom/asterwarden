@@ -107,7 +107,8 @@ export const VaultListView = React.memo(function VaultListView({
   onCopy: (text: string, label: string) => void;
 }) {
   const { L, locale } = useExtI18n();
-  const isEn = locale === 'en';
+  const userLabel = L('用户名', 'Username');
+  const pwdLabel = L('密码', 'Password');
   const [query, setQuery] = useState('');
   const [bucket, setBucket] = useState<VaultBucket | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(true);
@@ -425,7 +426,7 @@ export const VaultListView = React.memo(function VaultListView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={L(`搜索 ${items.length} 个项目... (${MOD_LABEL} + K)`, `Search ${items.length} items... (${MOD_LABEL} + K)`)}
+              placeholder={`${L('搜索', 'Search')} ${items.length} ${L('项', 'items')}... (${MOD_LABEL} + K)`}
               className="w-full pl-8 pr-7 py-2 text-xs rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-transparent focus:border-blue-500/60 focus:bg-white dark:focus:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition"
             />
             {query && (
@@ -534,7 +535,7 @@ export const VaultListView = React.memo(function VaultListView({
           <button
             type="button"
             onClick={onLock}
-            title={L(`立即锁定 (${MOD_LABEL} + Shift + L)`, `Lock vault (${MOD_LABEL} + Shift + L)`)}
+            title={`${L('立即锁定', 'Lock vault')} (${MOD_LABEL} + Shift + L)`}
             className="w-8 h-8 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-500/10 flex items-center justify-center transition cursor-pointer"
           >
             <Lock className="w-3.5 h-3.5" />
@@ -555,14 +556,14 @@ export const VaultListView = React.memo(function VaultListView({
                     {L('当前网站建议', 'Suggestions')} · {activeHost}
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    {L(`${siteMatches.length} 项匹配`, `${siteMatches.length} matched`)}
+                    {siteMatches.length} {L('项匹配', 'matched')}
                   </span>
                 </div>
 
                 <div className="rounded-2xl bg-gradient-to-b from-blue-50/80 to-white dark:from-blue-500/10 dark:to-slate-900/90 border border-blue-200/80 dark:border-blue-500/25 shadow-xs overflow-hidden divide-y divide-blue-100/80 dark:divide-slate-800">
                   {siteMatches.map((item) => {
-                    const userCopied = copiedId === `sug-${item.id}-用户名`;
-                    const pwdCopied = copiedId === `sug-${item.id}-密码`;
+                    const userCopied = copiedId === `sug-${item.id}-${userLabel}`;
+                    const pwdCopied = copiedId === `sug-${item.id}-${pwdLabel}`;
 
                     return (
                       <div
@@ -602,7 +603,7 @@ export const VaultListView = React.memo(function VaultListView({
                             title={userCopied ? L('已复制用户名', 'Copied') : L('复制用户名', 'Copy username')}
                             onClick={(e) =>
                               item.login?.username &&
-                              triggerQuickCopy(e, `sug-${item.id}`, item.login.username, '用户名')
+                              triggerQuickCopy(e, `sug-${item.id}`, item.login.username, userLabel)
                             }
                             className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
                           >
@@ -618,7 +619,7 @@ export const VaultListView = React.memo(function VaultListView({
                             title={pwdCopied ? L('已复制密码', 'Copied') : L('复制密码', 'Copy password')}
                             onClick={(e) =>
                               item.login?.password &&
-                              triggerQuickCopy(e, `sug-${item.id}`, item.login.password, '密码')
+                              triggerQuickCopy(e, `sug-${item.id}`, item.login.password, pwdLabel)
                             }
                             className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
                           >
@@ -658,7 +659,7 @@ export const VaultListView = React.memo(function VaultListView({
             {activeHost && /^https?:/.test(activeUrl) && (
               <button type="button" onClick={() => onCreateItem(CipherType.Login)}
                 className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-blue-300 dark:border-blue-700 px-3 py-2 text-xs font-medium text-blue-600 dark:text-blue-300 hover:bg-blue-500/10 cursor-pointer">
-                <Plus className="w-4 h-4 shrink-0" /><span className="truncate">{L(`为 ${activeHost} 新建登录账号`, `Add login for ${activeHost}`)}</span>
+                <Plus className="w-4 h-4 shrink-0" /><span className="truncate">{L('新建登录账号', 'Add login')}: {activeHost}</span>
               </button>
             )}
             {/* Collapsible Organizations & Nested Collections Section (Above Categories, Collapsed by Default) */}
@@ -989,8 +990,8 @@ export const VaultListView = React.memo(function VaultListView({
               <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 shadow-2xs overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
                 {filteredItems.slice(0, 200).map((item) => {
                   const subtitle = getSubtitle(item);
-                  const copyPwdKey = `${item.id}-密码`;
-                  const copyUserKey = `${item.id}-用户名`;
+                  const copyPwdKey = `${item.id}-${pwdLabel}`;
+                  const copyUserKey = `${item.id}-${userLabel}`;
                   const copyOtpKey = `${item.id}-OTP`;
 
                   return (
@@ -1038,7 +1039,7 @@ export const VaultListView = React.memo(function VaultListView({
                               type="button"
                               title={L('复制用户名', 'Copy username')}
                               onClick={(e) =>
-                                triggerQuickCopy(e, item.id, item.login!.username, '用户名')
+                                triggerQuickCopy(e, item.id, item.login!.username, userLabel)
                               }
                               className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
                             >
@@ -1054,7 +1055,7 @@ export const VaultListView = React.memo(function VaultListView({
                               type="button"
                               title={L('复制密码', 'Copy password')}
                               onClick={(e) =>
-                                triggerQuickCopy(e, item.id, item.login!.password, '密码')
+                                triggerQuickCopy(e, item.id, item.login!.password, pwdLabel)
                               }
                               className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
                             >
@@ -1086,10 +1087,7 @@ export const VaultListView = React.memo(function VaultListView({
                 })}
                 {filteredItems.length > 200 && (
                   <div className="px-3 py-2 text-center text-[11px] text-slate-400">
-                    {L(
-                      `仅显示前 200 项（共 ${filteredItems.length} 项），请使用上方搜索快速定位`,
-                      `Showing first 200 of ${filteredItems.length} items — use Search to narrow down`,
-                    )}
+                    {L('仅显示前 200 项，请使用上方搜索快速定位', 'Showing first 200 items — use Search to narrow down')} ({filteredItems.length})
                   </div>
                 )}
               </div>

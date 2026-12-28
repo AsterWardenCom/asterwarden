@@ -25,15 +25,15 @@ import { CliHelpTerminal } from '../components/CliHelpTerminal';
 import { DownloadDialog } from '../components/DownloadDialog';
 
 export const HomePage: React.FC = () => {
-  const { isZh, L } = useI18n();
+  const { L } = useI18n();
 
   const [activeClient, setActiveClient] = useState<string>('desktop');
   const [downloadTarget, setDownloadTarget] = useState<string | null>(null);
 
-  const desktopImg = isZh ? '/screenshots/desktop-vault-zh.png' : '/screenshots/desktop-vault-en.png';
-  const argonImg = isZh ? '/screenshots/desktop-argon2-zh.png' : '/screenshots/desktop-argon2-en.png';
-  const extVaultImg = isZh ? '/screenshots/extension-vault-zh.png' : '/screenshots/extension-vault-en.png';
-  const extGenImg = isZh ? '/screenshots/extension-gen-zh.png' : '/screenshots/extension-gen-en.png';
+  const desktopImg = '/screenshots/desktop-vault-en.png';
+  const argonImg = '/screenshots/desktop-argon2-en.png';
+  const extVaultImg = '/screenshots/extension-vault-en.png';
+  const extGenImg = '/screenshots/extension-gen-en.png';
 
   return (
     <>

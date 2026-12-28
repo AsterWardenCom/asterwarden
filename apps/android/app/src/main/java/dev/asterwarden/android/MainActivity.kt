@@ -320,7 +320,7 @@ class MainActivity : FragmentActivity() {
                 scope.launch {
                     runCatching {
                         val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                            ?: throw RuntimeException("Cannot read file")
+                            ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
                         NativeBridge.importVault(raw)
                     }.onSuccess { (count, snap) ->
                         snapshot = snap
@@ -350,7 +350,7 @@ class MainActivity : FragmentActivity() {
                         }
                         contentResolver.openInputStream(uri)?.use { input ->
                             tempFile.outputStream().use { output -> input.copyTo(output) }
-                        } ?: throw RuntimeException("Cannot read selected file")
+                        } ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
                         val snap = NativeBridge.uploadAttachment(cipherId, displayName, tempFile.absolutePath)
                         snapshot = snap
                         toast(i18n.l("附件已端到端加密上传", "Attachment encrypted & uploaded"))

@@ -88,7 +88,7 @@ object OtpClipboardNotifier {
         code: String,
         formatted: String,
         remainingSeconds: Int,
-        isEn: Boolean,
+        i18n: AppI18n,
         clearAfterSeconds: Int = 30,
         showNotification: Boolean = true,
     ) {
@@ -116,17 +116,10 @@ object OtpClipboardNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = if (isEn) {
-            "One-time code copied · $itemName"
-        } else {
-            "已自动复制验证码 · $itemName"
-        }
-        val body = if (isEn) {
-            "$formatted  (valid ${remainingSeconds}s)"
-        } else {
-            "$formatted（剩余 ${remainingSeconds} 秒有效）"
-        }
-        val actionLabel = if (isEn) "Copy Again" else "重新复制"
+        val title = "${i18n.l("已自动复制验证码", "One-time code copied")} · $itemName"
+        val validText = i18n.l("剩余 {s} 秒有效", "valid {s}s").replace("{s}", remainingSeconds.toString())
+        val body = "$formatted ($validText)"
+        val actionLabel = i18n.l("重新复制", "Copy Again")
 
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_aster_notification)

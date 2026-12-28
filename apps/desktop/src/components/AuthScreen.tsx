@@ -207,17 +207,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleUnlockPassword = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!password) {
-      setError('请输入主密码');
+      setError(L('请输入主密码', 'Please enter your master password'));
       return;
     }
     setError(null);
-    setBusy('正在本地派生密钥并解密 SQLite 密码库...');
+    setBusy(L('正在本地派生密钥并解密 SQLite 密码库...', 'Deriving keys and decrypting local vault...'));
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('unlock', { password });
       setPassword('');
       localStorage.setItem('aw_unlock_method', 'password');
       onSnapshotUpdate(snap);
-      onToast('密码库已解锁');
+      onToast(L('密码库已解锁', 'Vault unlocked'));
     } catch (err) {
       setError(localizeError(err));
     } finally {
@@ -228,17 +228,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleUnlockPin = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!pin.trim()) {
-      setError('请输入本地 PIN 码');
+      setError(L('请输入本地 PIN 码', 'Please enter your local PIN'));
       return;
     }
     setError(null);
-    setBusy('正在验证 Argon2id PIN 码...');
+    setBusy(L('正在验证 Argon2id PIN 码...', 'Verifying Argon2id PIN...'));
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('unlock_pin', { pin });
       setPin('');
       localStorage.setItem('aw_unlock_method', 'pin');
       onSnapshotUpdate(snap);
-      onToast('已通过 PIN 码解锁');
+      onToast(L('已通过 PIN 码解锁', 'Unlocked with PIN'));
     } catch (err) {
       setError(localizeError(err));
     } finally {
@@ -248,12 +248,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleUnlockBiometric = async () => {
     setError(null);
-    setBusy(`正在唤起 ${bioAvail?.label || 'Windows Hello'} 生物识别验证...`);
+    const bioName = bioAvail?.label || 'Windows Hello';
+    setBusy(`${L('正在唤起生物识别验证', 'Prompting biometric verification')} (${bioName})...`);
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('unlock_biometric');
       setPassword('');
       onSnapshotUpdate(snap);
-      onToast(`已通过 ${bioAvail?.label || 'Windows Hello'} 快速解锁`);
+      onToast(`${L('已通过生物识别快速解锁', 'Unlocked with biometrics')} (${bioName})`);
     } catch (err) {
       setError(localizeError(err));
     } finally {
@@ -329,7 +330,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setChallenge(null);
         setSelectedProvider(null);
         onSnapshotUpdate(res.snapshot);
-        onToast('已安全登录并启用实时同步');
+        onToast(L('已安全登录并启用实时同步', 'Signed in securely with real-time sync'));
       } else if (res.outcome === 'challenge' && res.challenge) {
         const ch = res.challenge;
         setChallenge(ch);
@@ -356,15 +357,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handlePasskey2fa = async (useNativeDll: boolean) => {
     if (!challenge?.providers2?.['7']) {
-      setError('服务器未返回 Passkey 挑战参数');
+      setError(L('服务器未返回 Passkey 挑战参数', 'Server did not return Passkey challenge parameters'));
       return;
     }
     setError(null);
     setPasskeyActive(true);
     setBusy(
       useNativeDll
-        ? '请在 Windows 安全中心完成本地密钥验证...'
-        : '已打开浏览器原生 HTTPS Passkey 页面，请完成扫码或指纹授权...',
+        ? L('请在 Windows 安全中心完成本地密钥验证...', 'Complete security key verification in Windows Security...')
+        : L(
+            '已打开浏览器原生 HTTPS Passkey 页面，请完成扫码或指纹授权...',
+            'Opened browser Passkey page. Complete verification or scan QR code...',
+          ),
     );
     try {
       const res = await window.asterwarden.invoke<{ token: string }>('webauthn_2fa', {
@@ -385,19 +389,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     await window.asterwarden.invoke('cancel_webauthn_2fa').catch(() => {});
     setPasskeyActive(false);
     setBusy(null);
-    setError('已取消 Passkey 验证');
+    setError(L('已取消 Passkey 验证', 'Passkey verification cancelled'));
   };
 
   const handleSendEmail2fa = async () => {
     setError(null);
-    setBusy('正在发送邮箱两步验证码...');
+    setBusy(L('正在发送邮箱两步验证码...', 'Sending email verification code...'));
     try {
       await window.asterwarden.invoke('send_email_2fa', {
         server: currentServer(),
         email: email.trim(),
         password,
       });
-      onToast('邮箱验证码已发送，请查收邮件');
+      onToast(L('邮箱验证码已发送，请查收邮件', 'Verification code sent to your email'));
     } catch (err) {
       setError(localizeError(err));
     } finally {
@@ -408,11 +412,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleApiKeyLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clientId.trim() || !clientSecret.trim() || !password) {
-      setError('请填写 Client ID、Client Secret 以及用于解密本地密文的主密码');
+      setError(
+        L(
+          '请填写 Client ID、Client Secret 以及用于解密本地密文的主密码',
+          'Please enter Client ID, Client Secret, and Master Password',
+        ),
+      );
       return;
     }
     setError(null);
-    setBusy('正在通过 Bitwarden API Key 登录...');
+    setBusy(L('正在通过 Bitwarden API Key 登录...', 'Signing in with Bitwarden API Key...'));
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('login_api_key', {
         server: currentServer(),
@@ -423,7 +432,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setPassword('');
       setClientSecret('');
       onSnapshotUpdate(snap);
-      onToast('已通过 API Key 登录');
+      onToast(L('已通过 API Key 登录', 'Signed in with API Key'));
     } catch (err) {
       setError(localizeError(err));
     } finally {
@@ -434,18 +443,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleStartDeviceLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) {
-      setError('请输入要登录的账号邮箱');
+      setError(L('请输入要登录的账号邮箱', 'Please enter your account email'));
       return;
     }
     setError(null);
-    setBusy('正在向已登录设备推送无密码审批请求...');
+    setBusy(L('正在向已登录设备推送无密码审批请求...', 'Sending login approval request to your devices...'));
     try {
       const req = await window.asterwarden.invoke<AuthRequestState>('start_device_login', {
         server: currentServer(),
         email: email.trim(),
       });
       setDeviceReq(req);
-      setBusy('等待另一台设备（手机/网页端）确认批准...');
+      setBusy(L('等待另一台设备（手机/网页端）确认批准...', 'Waiting for approval on another device...'));
     } catch (err) {
       setBusy(null);
       setError(err instanceof Error ? err.message : String(err));
@@ -455,11 +464,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || password.length < 12) {
-      setError('请输入有效邮箱，且主密码至少 12 位');
+      setError(
+        L(
+          '请输入有效邮箱，且主密码至少 12 位',
+          'Please enter a valid email and a master password of at least 12 characters',
+        ),
+      );
       return;
     }
     setError(null);
-    setBusy('正在本地生成 2048 位 RSA 密钥对与加密主密钥并注册...');
+    setBusy(
+      L(
+        '正在本地生成 2048 位 RSA 密钥对与加密主密钥并注册...',
+        'Generating 2048-bit RSA keys and registering account...',
+      ),
+    );
     try {
       await window.asterwarden.invoke('register_account', {
         server: currentServer(),
@@ -468,7 +487,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         password,
         hint: regHint.trim() || null,
       });
-      onToast('账号注册成功！正在自动登录...');
+      onToast(L('账号注册成功！正在自动登录...', 'Account created! Signing in...'));
       setAuthTab('password');
       await submitLogin();
     } catch (err) {
@@ -490,24 +509,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const snap = await window.asterwarden.invoke<VaultSnapshot>('logout');
     setPassword('');
     onSnapshotUpdate(snap);
-    onToast('已安全移除当前账号缓存');
+    onToast(L('已安全移除当前账号缓存', 'Removed local account cache securely'));
   };
 
   const providerLabel = (p: number) => {
     switch (p) {
       case 7:
-        return 'Passkey / 安全密钥';
+        return L('Passkey / 安全密钥', 'Passkey / Security Key');
       case 0:
-        return '验证器 TOTP';
+        return L('验证器 TOTP', 'Authenticator TOTP');
       case 1:
-        return '邮箱验证码';
+        return L('邮箱验证码', 'Email Verification Code');
       case 3:
         return 'YubiKey OTP';
       case 2:
       case 6:
-        return 'Duo 验证';
+        return L('Duo 验证', 'Duo Verification');
       default:
-        return `两步验证 (${p})`;
+        return `${L('两步验证', 'Two-Step Verification')} (${p})`;
     }
   };
 
@@ -536,7 +555,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <button
               onClick={onCancelAddAccount}
               className="absolute top-5 right-5 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-              title="返回"
+              title={L('返回', 'Back')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -721,14 +740,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <ConfirmDialog
                 open={confirmLogout}
                 title={L('退出当前账号', 'Sign Out')}
-                description={L(
+                description={
                   snapshot.syncStatus.pendingCount
-                  ? `还有 ${snapshot.syncStatus.pendingCount} 项未上传。退出会丢失这些修改并清除本机缓存和解锁设置。建议先同步。`
-                  : '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
-                  snapshot.syncStatus.pendingCount
-                  ? `${snapshot.syncStatus.pendingCount} pending changes will be lost. Signing out clears the local cache and unlock settings. Sync first to keep your changes.`
-                  : 'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
-                )}
+                    ? `${L('未上传的修改', 'Pending changes')}: ${snapshot.syncStatus.pendingCount}. ${L('退出会丢失这些修改并清除本机缓存和解锁设置，建议先同步。', 'Signing out will lose these changes and clear the local cache and unlock settings. Sync first to keep your changes.')}`
+                    : L(
+                        '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
+                        'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
+                      )
+                }
                 confirmLabel={L('确认退出', 'Sign Out')}
                 onCancel={() => setConfirmLogout(false)}
                 onConfirm={() => {
@@ -755,7 +774,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
-                        {p === 'us' ? '官方 US' : p === 'eu' ? '官方 EU' : '自托管'}
+                        {p === 'us'
+                          ? L('官方 US', 'Official US')
+                          : p === 'eu'
+                            ? L('官方 EU', 'Official EU')
+                            : L('自托管', 'Self-Hosted')}
                       </button>
                     ))}
                   </div>
@@ -776,10 +799,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {/* Auth Method Tabs */}
                   <div className="flex items-center gap-1 text-[11px] font-medium border-b border-slate-200/80 dark:border-slate-800 pb-2">
                     {[
-                      { id: 'password', label: '主密码' },
-                      { id: 'device', label: '设备推送登录' },
+                      { id: 'password', label: L('主密码', 'Master Password') },
+                      { id: 'device', label: L('设备推送登录', 'Login with Device') },
                       { id: 'apikey', label: 'API Key' },
-                      { id: 'register', label: '注册新账号' },
+                      { id: 'register', label: L('注册新账号', 'Create Account') },
                     ].map((t) => (
                       <button
                         key={t.id}
@@ -827,7 +850,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {challenge.kind === 'two_factor' && selectedProvider === 7 ? (
                     <div className="space-y-3">
                       <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
-                        已检测到 Passkey / 安全密钥两步验证。将通过原生 HTTPS 页面唤起浏览器 Passkey 或手机扫码授权，主密码永不离开本地引擎。
+                        {L(
+                          '已检测到 Passkey / 安全密钥两步验证。将通过原生 HTTPS 页面唤起浏览器 Passkey 或手机扫码授权，主密码永不离开本地引擎。',
+                          'Passkey / security key 2FA detected. Verification opens a native HTTPS browser page or QR code prompt; your master password never leaves the local engine.',
+                        )}
                       </div>
                       <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
                         <input
@@ -836,7 +862,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           onChange={(e) => setRemember2fa(e.target.checked)}
                           className="rounded border-slate-300 accent-blue-600"
                         />
-                        在此设备上记住两步验证状态
+                        {L('在此设备上记住两步验证状态', 'Remember two-step verification on this device')}
                       </label>
                       <div className="flex gap-2">
                         <button
@@ -855,7 +881,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             onClick={cancelPasskey}
                             className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold cursor-pointer"
                           >
-                            取消验证
+                            {L('取消验证', 'Cancel Verification')}
                           </button>
                         ) : (
                           <button
@@ -864,7 +890,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                             className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 cursor-pointer"
                           >
                             <Fingerprint className="w-4 h-4" />
-                            使用 Passkey / 手机扫码验证
+                            {L('使用 Passkey / 手机扫码验证', 'Verify with Passkey / QR Code')}
                           </button>
                         )}
                       </div>
@@ -874,7 +900,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           onClick={() => handlePasskey2fa(true)}
                           className="w-full py-2 rounded-xl text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition cursor-pointer"
                         >
-                          改用 Windows 原生安全中心（Windows Hello / USB 密钥）
+                          {L(
+                            '改用 Windows 原生安全中心（Windows Hello / USB 密钥）',
+                            'Use Windows Native Security (Windows Hello / USB Key)',
+                          )}
                         </button>
                       )}
                     </div>
@@ -888,7 +917,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     >
                       {challenge.kind === 'new_device' && (
                         <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
-                          服务器已向你的邮箱发送了新设备一次性验证码，请输入后继续登录。
+                          {L(
+                            '服务器已向你的邮箱发送了新设备一次性验证码，请输入后继续登录。',
+                            'A one-time new device verification code has been sent to your email. Enter it to continue.',
+                          )}
                         </div>
                       )}
                       {selectedProvider === 1 && (
@@ -897,7 +929,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           onClick={handleSendEmail2fa}
                           className="w-full py-2 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 text-xs font-medium hover:bg-blue-600/15 transition cursor-pointer"
                         >
-                          发送邮箱两步验证码
+                          {L('发送邮箱两步验证码', 'Send Email Verification Code')}
                         </button>
                       )}
                       <input
@@ -907,8 +939,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         onChange={(e) => setOtp(e.target.value)}
                         placeholder={
                           selectedProvider === 3
-                            ? '轻触 YubiKey 输入 OTP...'
-                            : '输入 6 位两步验证码 / 邮箱验证码'
+                            ? L('轻触 YubiKey 输入 OTP...', 'Touch your YubiKey to enter OTP...')
+                            : L('输入 6 位两步验证码 / 邮箱验证码', 'Enter 6-digit 2FA or email code')
                         }
                         className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                       />
@@ -918,7 +950,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           onClick={() => setChallenge(null)}
                           className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
                         >
-                          返回
+                          {L('返回', 'Back')}
                         </button>
                         <button
                           type="submit"
@@ -926,7 +958,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                         >
                           {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-                          验证并登录
+                          {L('验证并登录', 'Verify & Sign In')}
                         </button>
                       </div>
                     </form>
@@ -958,7 +990,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       autoComplete="off"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="主密码（回车登录）"
+                      placeholder={L('主密码（回车登录）', 'Master Password (Press Enter)')}
                       className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                     />
                     <button
@@ -986,7 +1018,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="输入已登录其他设备的 Bitwarden 邮箱"
+                      placeholder={L('输入已登录其他设备的 Bitwarden 邮箱', 'Enter Bitwarden email signed in on another device')}
                       className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                     />
                   </div>
@@ -1007,7 +1039,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   {deviceReq ? (
                     <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/30 space-y-2 text-center">
                       <div className="text-xs text-slate-600 dark:text-slate-300">
-                        请在手机 Bitwarden App / 网页端核对指纹短语并点击「批准」：
+                        {L(
+                          '请在手机 Bitwarden App / 网页端核对指纹短语并点击「批准」：',
+                          'Verify the fingerprint phrase in your Bitwarden mobile app or web vault and tap Approve:',
+                        )}
                       </div>
                       <div className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400 py-1.5 px-3 rounded-lg bg-white/80 dark:bg-slate-900/70">
                         {deviceReq.fingerprintPhrase}
@@ -1020,7 +1055,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         }}
                         className="text-xs text-rose-500 hover:underline cursor-pointer"
                       >
-                        取消等待
+                        {L('取消等待', 'Cancel')}
                       </button>
                     </div>
                   ) : (
@@ -1030,7 +1065,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Smartphone className="w-4 h-4" />
-                      发起无密码设备推送登录
+                      {L('发起无密码设备推送登录', 'Send Login with Device Request')}
                     </button>
                   )}
                 </form>
@@ -1040,7 +1075,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="text"
                     value={clientId}
                     onChange={(e) => setClientId(e.target.value)}
-                    placeholder="client_id (例如 user.xxxxxxxx-xxxx-...)"
+                    placeholder={L('client_id (例如 user.xxxxxxxx-xxxx-...)', 'client_id (e.g. user.xxxxxxxx-xxxx-...)')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <input
@@ -1054,7 +1089,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="主密码（仅用于本地解密密文）"
+                    placeholder={L('主密码（仅用于本地解密密文）', 'Master password (local decryption only)')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <button
@@ -1063,7 +1098,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <KeyRound className="w-4 h-4" />
-                    使用 API Key 登录
+                    {L('使用 API Key 登录', 'Sign in with API Key')}
                   </button>
                 </form>
               ) : (
@@ -1072,28 +1107,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="邮箱地址"
+                    placeholder={L('邮箱地址', 'Email address')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <input
                     type="text"
                     value={regName}
                     onChange={(e) => setRegName(e.target.value)}
-                    placeholder="显示昵称（选填）"
+                    placeholder={L('显示昵称（选填）', 'Display name (optional)')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <input
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="设置主密码（至少 12 位）"
+                    placeholder={L('设置主密码（至少 12 位）', 'Master password (at least 12 characters)')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <input
                     type="text"
                     value={regHint}
                     onChange={(e) => setRegHint(e.target.value)}
-                    placeholder="主密码提示（选填）"
+                    placeholder={L('主密码提示（选填）', 'Master password hint (optional)')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                   />
                   <button
@@ -1102,7 +1137,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    注册零知识账号
+                    {L('注册零知识账号', 'Create Zero-Knowledge Account')}
                   </button>
                 </form>
               )}
