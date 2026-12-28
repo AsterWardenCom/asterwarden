@@ -1,20 +1,20 @@
 {
-  "version": "1.2.0",
-  "coreVersion": "1.2.0",
-  "pubDate": "2026-12-28T03:25:24.402Z",
+  "version": "1.2.1",
+  "coreVersion": "1.2.1",
+  "pubDate": "2026-12-28T04:09:18.245Z",
   "protocolSupport": [
     "Bitwarden V1",
     "Bitwarden V2"
   ],
-  "releaseUrl": "https://github.com/AsterWardenCom/asterwarden/releases/tag/v1.2.0",
+  "releaseUrl": "https://github.com/AsterWardenCom/asterwarden/releases/tag/v1.2.1",
   "notes": {
-    "zh-CN": "Aster Warden v1.2.0 更新发布。",
-    "en": "Aster Warden v1.2.0 release."
+    "zh-CN": "Aster Warden v1.2.1 更新发布。",
+    "en": "Aster Warden v1.2.1 release."
   },
   "assets": {
     "win-x64": {
-      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.2.0/asterwarden-desktop-1.2.0-win-x64-setup.exe",
-      "sha256": "330d4aa0021e98c8260a3070414a5f08f285f54f8acead2b59d89c2ed047105a"
+      "url": "https://github.com/AsterWardenCom/asterwarden/releases/download/v1.2.1/asterwarden-desktop-1.2.1-win-x64-setup.exe",
+      "sha256": "e2dcaf238314b7ccd1cf07584fe635c912ee6b5a9c9be6927a5603b2c7abec4b"
     },
     "mac-arm64": {
       "url": "",
