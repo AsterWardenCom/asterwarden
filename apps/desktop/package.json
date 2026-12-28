@@ -1,7 +1,7 @@
 {
   "name": "@asterwarden/desktop",
   "productName": "Aster Warden",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Aster Warden Contributors <support@asterwarden.com>",
