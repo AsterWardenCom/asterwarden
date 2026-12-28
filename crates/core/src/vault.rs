@@ -141,7 +141,7 @@ pub struct VaultService {
     active_record: Option<StoredAccountRecord>,
     key_ring: Option<KeyRing>,
     #[cfg(feature = "v2-preview")]
-    v2_session: Option<crate::v2::Session>,
+    v2_session: Option<std::sync::Arc<crate::v2::Session>>,
     pub items: Vec<VaultItem>,
     pub trashed_items: Vec<VaultItem>,
     pub folders: Vec<VaultFolder>,
@@ -1168,7 +1168,7 @@ impl VaultService {
             let web_base = self.web_vault_base();
             let session = crate::v2::Session::from_cache(rec, &mk)?;
             let view = session.read(&rec.encrypted_sync, &web_base)?;
-            self.publish_v2(session, view, false);
+            self.publish_v2(std::sync::Arc::new(session), view, false);
             return Ok(());
         }
         self.require_v1()?;
@@ -2225,16 +2225,19 @@ impl VaultService {
             return Ok(());
         }
         let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-        let mut sync = rec.encrypted_sync.clone();
         let date = archived.then(|| Utc::now().to_rfc3339());
-        sync.ciphers
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(ApiError::NotFound)?
-            .archived_date = date.clone();
-        crate::outbox::commit(
-            rec,
-            sync,
+        let pos = rec
+            .encrypted_sync
+            .ciphers
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(ApiError::NotFound)?;
+        let mut updated = rec.encrypted_sync.ciphers[pos].clone();
+        updated.archived_date = date.clone();
+        crate::outbox::commit_cipher_delta(
+            &rec.id,
+            id,
+            Some(&updated),
             if archived {
                 "archive_cipher"
             } else {
@@ -2243,6 +2246,7 @@ impl VaultService {
             Some(id),
             "{}",
         )?;
+        rec.encrypted_sync.ciphers[pos] = updated;
         item.archived_date = date;
         Ok(())
     }
@@ -2255,11 +2259,22 @@ impl VaultService {
         let now_str = Utc::now().to_rfc3339();
         {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-            let mut sync = rec.encrypted_sync.clone();
-            if let Some(raw) = sync.ciphers.iter_mut().find(|c| c.id == id) {
-                raw.deleted_date = Some(now_str.clone());
+            if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == id) {
+                let mut updated = rec.encrypted_sync.ciphers[pos].clone();
+                updated.deleted_date = Some(now_str.clone());
+                crate::outbox::commit_cipher_delta(
+                    &rec.id,
+                    id,
+                    Some(&updated),
+                    "soft_delete_cipher",
+                    Some(id),
+                    "{}",
+                )?;
+                rec.encrypted_sync.ciphers[pos] = updated;
+            } else {
+                let sync = rec.encrypted_sync.clone();
+                crate::outbox::commit(rec, sync, "soft_delete_cipher", Some(id), "{}")?;
             }
-            crate::outbox::commit(rec, sync, "soft_delete_cipher", Some(id), "{}")?;
         }
         if let Some(pos) = self.items.iter().position(|i| i.id == id) {
             let mut moved = self.items.remove(pos);
@@ -2276,11 +2291,22 @@ impl VaultService {
         }
         {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-            let mut sync = rec.encrypted_sync.clone();
-            if let Some(raw) = sync.ciphers.iter_mut().find(|c| c.id == id) {
-                raw.deleted_date = None;
+            if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == id) {
+                let mut updated = rec.encrypted_sync.ciphers[pos].clone();
+                updated.deleted_date = None;
+                crate::outbox::commit_cipher_delta(
+                    &rec.id,
+                    id,
+                    Some(&updated),
+                    "restore_cipher",
+                    Some(id),
+                    "{}",
+                )?;
+                rec.encrypted_sync.ciphers[pos] = updated;
+            } else {
+                let sync = rec.encrypted_sync.clone();
+                crate::outbox::commit(rec, sync, "restore_cipher", Some(id), "{}")?;
             }
-            crate::outbox::commit(rec, sync, "restore_cipher", Some(id), "{}")?;
         }
         if let Some(pos) = self.trashed_items.iter().position(|i| i.id == id) {
             let mut restored = self.trashed_items.remove(pos);
@@ -2298,9 +2324,15 @@ impl VaultService {
         }
         {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-            let mut sync = rec.encrypted_sync.clone();
-            sync.ciphers.retain(|c| c.id != id);
-            crate::outbox::commit(rec, sync, "permanent_delete_cipher", Some(id), "{}")?;
+            crate::outbox::commit_cipher_delta(
+                &rec.id,
+                id,
+                None,
+                "permanent_delete_cipher",
+                Some(id),
+                "{}",
+            )?;
+            rec.encrypted_sync.ciphers.retain(|c| c.id != id);
         }
         self.trashed_items.retain(|i| i.id != id);
         self.items.retain(|i| i.id != id);
@@ -2645,32 +2677,42 @@ impl VaultService {
         let cipher_payload = encrypt_cipher_request(&item, ring, None)?;
         {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-            let mut sync = rec.encrypted_sync.clone();
-            if let Some(c) = sync.ciphers.iter_mut().find(|c| c.id == item_id) {
+            let payload = serde_json::json!({
+                "cipher": cipher_payload,
+                "collectionIds": collection_ids,
+            });
+            if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == item_id) {
+                let existing = &rec.encrypted_sync.ciphers[pos];
                 let mut encrypted: RawCipher = serde_json::from_value({
                     let mut raw = cipher_payload.clone();
                     raw["id"] = serde_json::json!(item_id);
                     raw
                 })
                 .map_err(ApiError::from)?;
-                encrypted.attachments = c.attachments.clone();
-                encrypted.creation_date = c.creation_date.clone();
-                encrypted.revision_date = c.revision_date.clone();
-                encrypted.archived_date = c.archived_date.clone();
-                *c = encrypted;
-                c.collection_ids = Some(collection_ids.clone());
+                encrypted.attachments = existing.attachments.clone();
+                encrypted.creation_date = existing.creation_date.clone();
+                encrypted.revision_date = existing.revision_date.clone();
+                encrypted.archived_date = existing.archived_date.clone();
+                encrypted.collection_ids = Some(collection_ids.clone());
+                crate::outbox::commit_cipher_delta(
+                    &rec.id,
+                    item_id,
+                    Some(&encrypted),
+                    "share_cipher",
+                    Some(item_id),
+                    &payload.to_string(),
+                )?;
+                rec.encrypted_sync.ciphers[pos] = encrypted;
+            } else {
+                let sync = rec.encrypted_sync.clone();
+                crate::outbox::commit(
+                    rec,
+                    sync,
+                    "share_cipher",
+                    Some(item_id),
+                    &payload.to_string(),
+                )?;
             }
-            let payload = serde_json::json!({
-                "cipher": cipher_payload,
-                "collectionIds": collection_ids,
-            });
-            crate::outbox::commit(
-                rec,
-                sync,
-                "share_cipher",
-                Some(item_id),
-                &payload.to_string(),
-            )?;
         }
         if let Some(pos) = self.items.iter().position(|i| i.id == item_id) {
             self.items[pos] = item.clone();
@@ -2689,18 +2731,29 @@ impl VaultService {
         }
         {
             let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-            let mut sync = rec.encrypted_sync.clone();
-            if let Some(c) = sync.ciphers.iter_mut().find(|c| c.id == item_id) {
-                c.collection_ids = Some(collection_ids.clone());
-            }
             let payload = serde_json::json!({ "collectionIds": collection_ids });
-            crate::outbox::commit(
-                rec,
-                sync,
-                "update_collections",
-                Some(item_id),
-                &payload.to_string(),
-            )?;
+            if let Some(pos) = rec.encrypted_sync.ciphers.iter().position(|c| c.id == item_id) {
+                let mut updated = rec.encrypted_sync.ciphers[pos].clone();
+                updated.collection_ids = Some(collection_ids.clone());
+                crate::outbox::commit_cipher_delta(
+                    &rec.id,
+                    item_id,
+                    Some(&updated),
+                    "update_collections",
+                    Some(item_id),
+                    &payload.to_string(),
+                )?;
+                rec.encrypted_sync.ciphers[pos] = updated;
+            } else {
+                let sync = rec.encrypted_sync.clone();
+                crate::outbox::commit(
+                    rec,
+                    sync,
+                    "update_collections",
+                    Some(item_id),
+                    &payload.to_string(),
+                )?;
+            }
         }
         if let Some(item) = self.items.iter_mut().find(|i| i.id == item_id) {
             item.collection_ids = collection_ids.clone();
@@ -3717,7 +3770,7 @@ mod origin_match_tests {
         };
         let mut svc = make_service_with_items(vec![]);
         svc.active_record = Some(rec);
-        svc.publish_v2(session, view, false);
+        svc.publish_v2(std::sync::Arc::new(session), view, false);
 
         assert!(svc.is_v2_session());
         assert_eq!(svc.encryption_version(), 2);

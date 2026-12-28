@@ -50,8 +50,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.asterwarden.android.core.*
 import dev.asterwarden.android.ui.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class WebAuthnCallbackResult(
     val id: Long = System.nanoTime(),
@@ -84,6 +89,49 @@ private sealed class ScreenRoute(val depth: Int, val routeKey: String) {
         val defaultOrganizationId: String? = null,
         val defaultCollectionIds: List<String> = emptyList(),
     ) : ScreenRoute(3, "item_editor")
+}
+
+private const val MAX_IMPORT_FILE_BYTES = 50L * 1024L * 1024L // 50 MiB
+
+private suspend fun readBoundedTextFromUri(
+    contentResolver: android.content.ContentResolver,
+    uri: Uri,
+    maxBytes: Long,
+    cannotReadMsg: String,
+    tooLargeMsg: String,
+): String = withContext(Dispatchers.IO) {
+    val reportedSize = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+    if (reportedSize != null && reportedSize > maxBytes) {
+        throw java.io.IOException(tooLargeMsg)
+    }
+
+    val input = contentResolver.openInputStream(uri)
+        ?: throw java.io.IOException(cannotReadMsg)
+    input.use { stream ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            ensureActive()
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw java.io.IOException(tooLargeMsg)
+            }
+            out.write(buf, 0, n)
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
 }
 
 private fun isPasswordProtectedBitwardenJson(raw: String): Boolean {
@@ -328,21 +376,21 @@ class MainActivity : FragmentActivity() {
                 val pwd = pendingExportPassword
                 pendingExportPassword = ""
                 scope.launch {
-                    runCatching {
+                    try {
                         val res = NativeBridge.exportVault(fmt, pwd)
-                        val bytes = if (res.isBase64) {
-                            android.util.Base64.decode(res.content, android.util.Base64.DEFAULT)
-                        } else {
-                            res.content.toByteArray(Charsets.UTF_8)
+                        withContext(Dispatchers.IO) {
+                            val bytes = if (res.isBase64) {
+                                android.util.Base64.decode(res.content, android.util.Base64.DEFAULT)
+                            } else {
+                                res.content.toByteArray(Charsets.UTF_8)
+                            }
+                            val out = contentResolver.openOutputStream(uri)
+                                ?: throw java.io.IOException("Failed to open output stream")
+                            out.use { stream ->
+                                stream.write(bytes)
+                                stream.flush()
+                            }
                         }
-                        val out = contentResolver.openOutputStream(uri)
-                            ?: throw java.io.IOException("Failed to open output stream")
-                        out.use { stream ->
-                            stream.write(bytes)
-                            stream.flush()
-                        }
-                        res
-                    }.onSuccess { res ->
                         val msg = if (res.skippedCount > 0) {
                             i18n.l(
                                 "已导出 {n} 项凭证（跳过 {s} 项非登录条目）",
@@ -355,7 +403,11 @@ class MainActivity : FragmentActivity() {
                                 .replace("{n}", res.count.toString())
                         }
                         toast(msg)
-                    }.onFailure { toast(i18n.localizeError(it.message)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        toast(i18n.localizeError(e.message))
+                    }
                 }
             }
 
@@ -364,30 +416,40 @@ class MainActivity : FragmentActivity() {
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
                 scope.launch {
-                    runCatching {
-                        contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                            ?: throw java.io.IOException(i18n.l("无法读取所选文件", "Cannot read selected file"))
-                    }.onSuccess { raw ->
-                        if (isPasswordProtectedBitwardenJson(raw)) {
+                    try {
+                        val cannotReadMsg = i18n.l("无法读取所选文件", "Cannot read selected file")
+                        val tooLargeMsg = i18n.l("导入文件超过 50 MB 大小限制", "Import file exceeds 50 MB size limit")
+                        val (raw, isPwdProtected) = withContext(Dispatchers.IO) {
+                            val text = readBoundedTextFromUri(
+                                contentResolver = contentResolver,
+                                uri = uri,
+                                maxBytes = MAX_IMPORT_FILE_BYTES,
+                                cannotReadMsg = cannotReadMsg,
+                                tooLargeMsg = tooLargeMsg,
+                            )
+                            text to isPasswordProtectedBitwardenJson(text)
+                        }
+                        if (isPwdProtected) {
                             pendingEncryptedImportRaw = raw
                             importPasswordInput = ""
                             importPasswordVisible = false
                             importPasswordError = null
                         } else {
-                            runCatching { NativeBridge.importVault(raw) }
-                                .onSuccess { res ->
-                                    snapshot = res.snapshot
-                                    toast(
-                                        if (res.failed > 0 || res.unconfirmed > 0) {
-                                            "${i18n.l("导入完成", "Import finished")}: ${res.imported} · ${i18n.l("失败", "Failed")}: ${res.failed} · ${i18n.l("待确认", "Unconfirmed")}: ${res.unconfirmed}"
-                                        } else {
-                                            i18n.l("已导入 ${res.imported} 项凭证并后台同步", "Imported ${res.imported} items")
-                                        },
-                                    )
-                                }
-                                .onFailure { toast(i18n.localizeError(it.message)) }
+                            val res = NativeBridge.importVault(raw)
+                            snapshot = res.snapshot
+                            toast(
+                                if (res.failed > 0 || res.unconfirmed > 0) {
+                                    "${i18n.l("导入完成", "Import finished")}: ${res.imported} · ${i18n.l("失败", "Failed")}: ${res.failed} · ${i18n.l("待确认", "Unconfirmed")}: ${res.unconfirmed}"
+                                } else {
+                                    i18n.l("已导入 ${res.imported} 项凭证并后台同步", "Imported ${res.imported} items")
+                                },
+                            )
                         }
-                    }.onFailure { toast(i18n.localizeError(it.message)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        toast(i18n.localizeError(e.message))
+                    }
                 }
             }
 
@@ -403,23 +465,40 @@ class MainActivity : FragmentActivity() {
                 scope.launch {
                     val tempFile = java.io.File(cacheDir, "aw_att_up_${System.currentTimeMillis()}")
                     try {
-                        var displayName = "attachment.bin"
-                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                                if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                        val cannotReadMsg = i18n.l("无法读取所选文件", "Cannot read selected file")
+                        val displayName = withContext(Dispatchers.IO) {
+                            var resolvedName = "attachment.bin"
+                            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) {
+                                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                    if (idx >= 0) resolvedName = c.getString(idx) ?: resolvedName
+                                }
                             }
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                tempFile.outputStream().use { output ->
+                                    val buf = ByteArray(16 * 1024)
+                                    while (true) {
+                                        ensureActive()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        output.write(buf, 0, n)
+                                    }
+                                    output.flush()
+                                }
+                            } ?: throw RuntimeException(cannotReadMsg)
+                            resolvedName
                         }
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            tempFile.outputStream().use { output -> input.copyTo(output) }
-                        } ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
                         val snap = NativeBridge.uploadAttachment(cipherId, displayName, tempFile.absolutePath)
                         snapshot = snap
                         toast(i18n.l("附件已端到端加密上传", "Attachment encrypted & uploaded"))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Throwable) {
                         toast(i18n.localizeError(e.message))
                     } finally {
-                        tempFile.delete()
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            tempFile.delete()
+                        }
                     }
                 }
             }
@@ -435,17 +514,31 @@ class MainActivity : FragmentActivity() {
                     val tempFile = java.io.File(cacheDir, "aw_att_dl_${System.currentTimeMillis()}")
                     try {
                         val (fileName, _) = NativeBridge.downloadAttachmentToPath(cipherId, attachmentId, tempFile.absolutePath)
-                        val out = contentResolver.openOutputStream(uri)
-                            ?: throw java.io.IOException("Failed to open output stream")
-                        out.use { output ->
-                            tempFile.inputStream().use { input -> input.copyTo(output) }
-                            output.flush()
+                        withContext(Dispatchers.IO) {
+                            val out = contentResolver.openOutputStream(uri)
+                                ?: throw java.io.IOException("Failed to open output stream")
+                            out.use { output ->
+                                tempFile.inputStream().use { input ->
+                                    val buf = ByteArray(16 * 1024)
+                                    while (true) {
+                                        ensureActive()
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        output.write(buf, 0, n)
+                                    }
+                                }
+                                output.flush()
+                            }
                         }
                         toast(i18n.l("已解密保存附件「$fileName」", "Decrypted & saved \"$fileName\""))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Throwable) {
                         toast(i18n.localizeError(e.message))
                     } finally {
-                        tempFile.delete()
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            tempFile.delete()
+                        }
                     }
                 }
             }

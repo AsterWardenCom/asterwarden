@@ -16,7 +16,7 @@ import {
   VaultStateSnapshot,
 } from '../core/types';
 import { RuntimeRequest, RuntimeResponse } from '../shared/messages';
-import { StorageAdapter, VaultEngine } from './vault-engine';
+import { MatchSummaryResult, StorageAdapter, VaultEngine } from './vault-engine';
 
 const AUTO_LOCK_ALARM = 'asterwarden_auto_lock';
 const CLIPBOARD_CLEAR_ALARM = 'asterwarden_clipboard_clear';
@@ -595,9 +595,9 @@ const LOCKED_ACTION_ICONS = {
   128: 'icons/icon-128-locked.png',
 };
 
-async function updateBadgeForTab(tabId: number, url?: string): Promise<void> {
+async function applyBadgeForTab(tabId: number, summary: MatchSummaryResult): Promise<void> {
   try {
-    const { status, matches, settings } = await engine.getMatchSummariesForUrl(url ?? '');
+    const { status, matches, settings } = summary;
     const isLocked = status === 'locked';
     await chrome.action.setIcon({ tabId, path: isLocked ? LOCKED_ACTION_ICONS : UNLOCKED_ACTION_ICONS });
     if (status !== 'unlocked' || !settings.showBadgeCount) {
@@ -616,16 +616,38 @@ async function updateBadgeForTab(tabId: number, url?: string): Promise<void> {
   }
 }
 
+async function updateBadgeForTab(tabId: number, url?: string): Promise<void> {
+  try {
+    const summary = await engine.getMatchSummariesForUrl(url ?? '');
+    await applyBadgeForTab(tabId, summary);
+  } catch {
+    // Tab may have closed
+  }
+}
+
 async function refreshActiveTabBadge(): Promise<void> {
   try {
     const st = await engine.getState(false);
     await chrome.action.setIcon({ path: st.status === 'locked' ? LOCKED_ACTION_ICONS : UNLOCKED_ACTION_ICONS });
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (tab.id) {
-        updateBadgeForTab(tab.id, tab.url);
-      }
+    if (st.status !== 'unlocked' || !st.settings.showBadgeCount) {
+      await chrome.action.setBadgeText({ text: '' }).catch(() => {});
     }
+    // Active-tab-first: only update visible active tabs; inactive tabs refresh on chrome.tabs.onActivated / onUpdated
+    const tabs = await chrome.tabs.query({ active: true });
+    const lookupsByUrl = new Map<string, Promise<MatchSummaryResult>>();
+    await Promise.all(
+      tabs.map(async (tab) => {
+        if (!tab.id) return;
+        const exactUrl = tab.url ?? '';
+        let pending = lookupsByUrl.get(exactUrl);
+        if (!pending) {
+          pending = engine.getMatchSummariesForUrl(exactUrl);
+          lookupsByUrl.set(exactUrl, pending);
+        }
+        const summary = await pending;
+        await applyBadgeForTab(tab.id, summary);
+      })
+    );
   } catch {
     // Ignore when no active window
   }

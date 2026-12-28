@@ -104,6 +104,14 @@ pub fn open_db() -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS idx_pending_ops_account
              ON pending_ops(account_id, seq);
 
+         CREATE TABLE IF NOT EXISTS account_cipher_deltas (
+             account_id TEXT NOT NULL,
+             cipher_id TEXT NOT NULL,
+             cipher_json TEXT,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (account_id, cipher_id)
+         );
+
          CREATE TABLE IF NOT EXISTS app_settings (
              key TEXT PRIMARY KEY,
              value_json TEXT NOT NULL
@@ -237,6 +245,10 @@ fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite
             now,
         ],
     )?;
+    conn.execute(
+        "DELETE FROM account_cipher_deltas WHERE account_id = ?1",
+        params![rec.id],
+    )?;
     Ok(())
 }
 
@@ -280,6 +292,45 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAccountReco
     })
 }
 
+fn apply_cipher_deltas(conn: &Connection, rec: &mut StoredAccountRecord) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT cipher_id, cipher_json FROM account_cipher_deltas
+         WHERE account_id = ?1
+         ORDER BY updated_at ASC, cipher_id ASC",
+    )?;
+    let rows = stmt.query_map(params![rec.id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (cipher_id, cipher_json) = row?;
+        match cipher_json {
+            Some(json) => {
+                let cipher: crate::types::RawCipher = serde_json::from_str(&json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+                if let Some(pos) = rec
+                    .encrypted_sync
+                    .ciphers
+                    .iter()
+                    .position(|c| c.id == cipher_id || c.id == cipher.id)
+                {
+                    rec.encrypted_sync.ciphers[pos] = cipher;
+                } else {
+                    rec.encrypted_sync.ciphers.push(cipher);
+                }
+            }
+            None => {
+                rec.encrypted_sync.ciphers.retain(|c| c.id != cipher_id);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn load_all_accounts() -> Vec<StoredAccountRecord> {
     let Ok(conn) = open_db() else {
         return Vec::new();
@@ -292,11 +343,15 @@ pub fn load_all_accounts() -> Vec<StoredAccountRecord> {
     ) else {
         return Vec::new();
     };
-    let rows = stmt
+    let mut rows: Vec<StoredAccountRecord> = stmt
         .query_map([], row_to_account)
         .ok()
         .map(|it| it.filter_map(Result::ok).collect())
         .unwrap_or_default();
+    drop(stmt);
+    for rec in &mut rows {
+        let _ = apply_cipher_deltas(&conn, rec);
+    }
     rows
 }
 
@@ -309,8 +364,20 @@ pub(crate) fn account_headers(
     let conn = open_db()?;
     let mut stmt = conn.prepare(
         "SELECT id, account_json, biometric_wrapped_key IS NOT NULL, pin_wrapped_key IS NOT NULL,
-          CASE WHEN id=?1 THEN ?2 ELSE (SELECT count(*) FROM json_each(sync_json, '$.ciphers')
-              WHERE json_extract(value, '$.deletedDate') IS NULL) END
+          CASE WHEN id=?1 THEN ?2 ELSE (
+              (SELECT count(*) FROM json_each(sync_json, '$.ciphers')
+               WHERE json_extract(value, '$.deletedDate') IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM account_cipher_deltas d
+                     WHERE d.account_id = accounts.id
+                       AND d.cipher_id = json_extract(value, '$.id')
+                 ))
+              +
+              (SELECT count(*) FROM account_cipher_deltas d
+               WHERE d.account_id = accounts.id
+                 AND d.cipher_json IS NOT NULL
+                 AND json_extract(d.cipher_json, '$.deletedDate') IS NULL)
+          ) END
          FROM accounts ORDER BY is_active DESC, updated_at DESC",
     )?;
     stmt.query_map(params![active, count as i64], |r| {
@@ -323,8 +390,8 @@ pub(crate) fn account_headers(
 }
 
 pub fn load_active_account() -> Option<StoredAccountRecord> {
-    open_db()
-        .ok()?
+    let conn = open_db().ok()?;
+    let mut rec = conn
         .query_row(
             "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
                 biometric_wrapped_key, pin_wrapped_key, pin_salt, is_active
@@ -332,21 +399,26 @@ pub fn load_active_account() -> Option<StoredAccountRecord> {
             [],
             row_to_account,
         )
-        .ok()
+        .ok()?;
+    apply_cipher_deltas(&conn, &mut rec).ok()?;
+    Some(rec)
 }
 
 pub fn load_account_by_id(id: &str) -> Option<StoredAccountRecord> {
     let conn = open_db().ok()?;
-    conn.query_row(
-        "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
+    let mut rec = conn
+        .query_row(
+            "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
                 biometric_wrapped_key, pin_wrapped_key, pin_salt, is_active
          FROM accounts WHERE id = ?1",
-        params![id],
-        row_to_account,
-    )
-    .optional()
-    .ok()
-    .flatten()
+            params![id],
+            row_to_account,
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    apply_cipher_deltas(&conn, &mut rec).ok()?;
+    Some(rec)
 }
 
 pub fn set_active_account(id: &str) -> std::io::Result<()> {
@@ -362,11 +434,18 @@ pub fn set_active_account(id: &str) -> std::io::Result<()> {
 }
 
 pub fn delete_account(id: &str) -> std::io::Result<()> {
-    let conn = open_db().map_err(std::io::Error::other)?;
-    conn.execute("DELETE FROM pending_ops WHERE account_id = ?1", params![id])
+    let mut conn = open_db().map_err(std::io::Error::other)?;
+    let tx = conn.transaction().map_err(std::io::Error::other)?;
+    tx.execute("DELETE FROM pending_ops WHERE account_id = ?1", params![id])
         .map_err(std::io::Error::other)?;
-    conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])
+    tx.execute(
+        "DELETE FROM account_cipher_deltas WHERE account_id = ?1",
+        params![id],
+    )
+    .map_err(std::io::Error::other)?;
+    tx.execute("DELETE FROM accounts WHERE id = ?1", params![id])
         .map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)?;
     drop(conn);
     let _ = clear_unconfirmed_writes(id);
     let conn = open_db().map_err(std::io::Error::other)?;

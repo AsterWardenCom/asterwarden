@@ -67,12 +67,17 @@ impl VaultService {
             save_remembered_2fa(&rec.account.server, email, &two_factor);
         }
         self.active_record = Some(rec);
-        self.publish_v2(session, view, false);
+        self.publish_v2(std::sync::Arc::new(session), view, false);
         self.last_sync_error = None;
         Ok(VaultLoginOutcome::Unlocked)
     }
 
-    pub(super) fn publish_v2(&mut self, session: Session, view: View, is_refresh: bool) {
+    pub(super) fn publish_v2(
+        &mut self,
+        session: std::sync::Arc<Session>,
+        view: View,
+        is_refresh: bool,
+    ) {
         self.clear_unlocked_memory();
         self.session_epoch += 1;
         if !is_refresh {
@@ -104,9 +109,46 @@ impl VaultService {
             .unwrap_or_default()
     }
 
+    pub(super) fn commit_remote_v2(
+        &mut self,
+        sync: SyncResponse,
+        mut view: View,
+    ) -> Result<(), VaultError> {
+        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+        if sync.v2.is_none()
+            || sync.profile.id != rec.account.user_id
+            || sync.profile.email.trim().to_lowercase() != rec.account.email
+            || sync.profile.key != rec.protected_user_key
+        {
+            for item in &mut view.items {
+                item.zeroize_secrets();
+            }
+            for item in &mut view.trash {
+                item.zeroize_secrets();
+            }
+            return Err(ApiError::Unauthorized.into());
+        }
+        let previous = std::mem::replace(&mut rec.encrypted_sync, sync);
+        let last = rec.account.last_sync.replace(Utc::now().timestamp());
+        if let Err(err) = upsert_account(rec) {
+            rec.encrypted_sync = previous;
+            rec.account.last_sync = last;
+            for item in &mut view.items {
+                item.zeroize_secrets();
+            }
+            for item in &mut view.trash {
+                item.zeroize_secrets();
+            }
+            return Err(err.into());
+        }
+        let session = self.v2_session.take().ok_or(VaultError::Locked)?;
+        self.publish_v2(session, view, true);
+        Ok(())
+    }
+
     pub(super) fn apply_remote_v2(&mut self, mut sync: SyncResponse) -> Result<(), VaultError> {
         let web_base = self.web_vault_base();
-        let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
         let old = rec.encrypted_sync.v2.as_ref().ok_or(VaultError::Locked)?;
         let incoming = sync.v2.as_mut().ok_or(ApiError::Unauthorized)?;
         if sync.profile.id != rec.account.user_id
@@ -119,16 +161,7 @@ impl VaultService {
         let session = self.v2_session.as_ref().ok_or(VaultError::Locked)?;
         session.verify(&sync)?;
         let view = session.read(&sync, &web_base)?;
-        let previous = std::mem::replace(&mut rec.encrypted_sync, sync);
-        let last = rec.account.last_sync.replace(Utc::now().timestamp());
-        if let Err(err) = upsert_account(rec) {
-            rec.encrypted_sync = previous;
-            rec.account.last_sync = last;
-            return Err(err.into());
-        }
-        let session = self.v2_session.take().ok_or(VaultError::Locked)?;
-        self.publish_v2(session, view, true);
-        Ok(())
+        self.commit_remote_v2(sync, view)
     }
 }
 
@@ -181,31 +214,84 @@ impl VaultService {
         let result = async {
             // A password change or rotation between login and creation must stop the POST.
             let fresh = api.read_snapshot(&server, &token, true).await?;
-            {
+            let (
+                session,
+                web_base,
+                expected_user_id,
+                expected_email,
+                expected_key,
+                old_user_key_id,
+                old_sync,
+            ) = {
                 let svc = vault.lock().await;
                 if !current(&svc) {
                     return Err(VaultError::Locked);
                 }
                 let rec = svc.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
-                if fresh.profile.id != rec.account.user_id
-                    || fresh.profile.key != rec.protected_user_key
-                    || fresh.profile.email.trim().to_lowercase() != rec.account.email
-                    || fresh.v2.is_none()
+                let old_user_key_id = rec
+                    .encrypted_sync
+                    .v2
+                    .as_ref()
+                    .ok_or(VaultError::Locked)?
+                    .user_key_id
+                    .clone();
+                let session =
+                    std::sync::Arc::clone(svc.v2_session.as_ref().ok_or(VaultError::Locked)?);
+                let web_base = svc.web_vault_base();
+                (
+                    session,
+                    web_base,
+                    rec.account.user_id.clone(),
+                    rec.account.email.clone(),
+                    rec.protected_user_key.clone(),
+                    old_user_key_id,
+                    rec.encrypted_sync.clone(),
+                )
+            };
+            // Run identity check, preflight conflict check, signature verify, and decrypt
+            // OUTSIDE the vault mutex so lock/unlock and UI reads are never blocked.
+            if fresh.profile.id != expected_user_id
+                || fresh.profile.key != expected_key
+                || fresh.profile.email.trim().to_lowercase() != expected_email
+                || fresh.v2.is_none()
+            {
+                return Err(ApiError::Unauthorized.into());
+            }
+            plan.preflight(&old_sync, &fresh)?;
+            session.verify(&fresh)?;
+            let mut fresh_view = session.read(&fresh, &web_base)?;
+            for item in &mut fresh_view.items {
+                item.zeroize_secrets();
+            }
+            for item in &mut fresh_view.trash {
+                item.zeroize_secrets();
+            }
+            // Re-check lock/account state right before issuing the mutating HTTP request.
+            {
+                let svc = vault.lock().await;
+                if !current(&svc) {
+                    return Err(VaultError::Locked);
+                }
+            }
+            posted = true;
+            let response = api.send_project_change(&server, &token, &plan).await?;
+            let id = plan.response_id(response.as_deref(), &fresh)?;
+            let mut sync = api.read_snapshot(&server, &token, true).await?;
+            plan.confirm(&id, &fresh, &sync)?;
+            // Verify identity, key rotation, signature, and decrypt post-write snapshot OUTSIDE the lock.
+            {
+                let incoming = sync.v2.as_mut().ok_or(ApiError::Unauthorized)?;
+                if sync.profile.id != expected_user_id
+                    || sync.profile.email.trim().to_lowercase() != expected_email
+                    || sync.profile.key != expected_key
                 {
                     return Err(ApiError::Unauthorized.into());
                 }
-                let session = svc.v2_session.as_ref().ok_or(VaultError::Locked)?;
-                let web_base = svc.web_vault_base();
-                plan.preflight(&rec.encrypted_sync,&fresh)?;
-                session.verify(&fresh)?;
-                session.read(&fresh, &web_base)?;
+                incoming.user_key_id = old_user_key_id;
             }
-            posted = true;
-            let response=api.send_project_change(&server,&token,&plan).await?;
-            let id=plan.response_id(response.as_deref(),&fresh)?;
-            let sync=api.read_snapshot(&server,&token,true).await?;
-            plan.confirm(&id,&fresh,&sync)?;
-            Ok((id,sync))
+            session.verify(&sync)?;
+            let view = session.read(&sync, &web_base)?;
+            Ok((id, sync, view))
         }
         .await;
         let mut svc = vault.lock().await;
@@ -220,13 +306,21 @@ impl VaultService {
             });
         };
         if !current(&svc) {
+            if let Ok((_, _, mut view)) = result {
+                for item in &mut view.items {
+                    item.zeroize_secrets();
+                }
+                for item in &mut view.trash {
+                    item.zeroize_secrets();
+                }
+            }
             if posted {
                 record_marker();
             }
             return Err(VaultError::Locked);
         }
-        let result = result.and_then(|(id, sync)| {
-            svc.apply_remote_v2(sync)?;
+        let result = result.and_then(|(id, sync, view)| {
+            svc.commit_remote_v2(sync, view)?;
             Ok(id)
         });
         match result {
@@ -430,13 +524,13 @@ mod lock_epoch_tests {
         };
 
         // Initial unlock increments lock_epoch
-        svc.publish_v2(session1, view1, false);
+        svc.publish_v2(std::sync::Arc::new(session1), view1, false);
         let after_unlock = svc.lock_generation();
         let gen_after_unlock = svc.generation();
         assert_eq!(after_unlock, 1);
 
         // In-place V2 refresh preserves lock_epoch while incrementing session_epoch
-        svc.publish_v2(session2, view2, true);
+        svc.publish_v2(std::sync::Arc::new(session2), view2, true);
         assert_eq!(svc.lock_generation(), after_unlock);
         assert_eq!(svc.generation(), gen_after_unlock + 1);
         assert_eq!(svc.items.len(), 1);

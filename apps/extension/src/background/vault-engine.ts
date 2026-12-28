@@ -192,7 +192,14 @@ export interface StorageAdapter {
   onActivity?: (autoLockMinutes: number) => void;
 }
 
+export interface MatchSummaryResult {
+  status: 'logged_out' | 'locked' | 'unlocked';
+  matches: InlineMatchSummary[];
+  settings: UserSettings;
+}
+
 export class VaultEngine {
+  private static readonly MAX_MATCH_SUMMARY_CACHE_ENTRIES = 128;
   private storage: StorageAdapter;
   private userKey: SymmetricCryptoKey | null = null;
   private v2Session: V2Session | null = null;
@@ -212,6 +219,31 @@ export class VaultEngine {
   private v2VaultDecryptWarnings: string[] = [];
   private v2SendSkippedCount = 0;
   private v2SendDecryptWarnings: string[] = [];
+  private matchSummaryCache = new Map<string, MatchSummaryResult>();
+  private matchSummaryInflight = new Map<string, Promise<MatchSummaryResult>>();
+  private matchSummaryCacheGeneration = 0;
+
+  private invalidateMatchSummaryCache(): void {
+    this.matchSummaryCache.clear();
+    this.matchSummaryInflight.clear();
+    this.matchSummaryCacheGeneration++;
+  }
+
+  private notifyVaultStateChanged(): void {
+    this.invalidateMatchSummaryCache();
+    this.storage.onLockStateChange?.();
+  }
+
+  private cloneMatchSummaryResult(res: MatchSummaryResult): MatchSummaryResult {
+    return {
+      status: res.status,
+      settings: {
+        ...res.settings,
+        blockedDomains: [...(res.settings.blockedDomains || [])],
+      },
+      matches: res.matches.map((m) => ({ ...m })),
+    };
+  }
 
   private resetPartialDecryptState(): void {
     this.v2VaultSkippedCount = 0;
@@ -308,6 +340,7 @@ export class VaultEngine {
           this.v2SendSkippedCount = sendsRes.skippedCount;
           this.v2SendDecryptWarnings = sendsRes.warnings;
           this.syncPartialDecryptState();
+          this.invalidateMatchSummaryCache();
         } catch {
           await this.lock();
         }
@@ -326,6 +359,7 @@ export class VaultEngine {
         this.sends = decrypted.sends;
         this.keyRing = decrypted.keyRing;
         this.resetPartialDecryptState();
+        this.invalidateMatchSummaryCache();
       } catch {
         await this.lock();
       }
@@ -354,7 +388,7 @@ export class VaultEngine {
     if (this.isUnlocked()) {
       this.storage.onActivity?.(next.autoLockMinutes);
     }
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -445,7 +479,7 @@ export class VaultEngine {
     }
     this.encryptedSync = target.encryptedSync;
     this.hydrated = true;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return { switched: true, found: true, state: await this.getState(false) };
   }
 
@@ -560,7 +594,7 @@ export class VaultEngine {
 
     const settings = await this.getSettings();
     this.storage.onActivity?.(settings.autoLockMinutes);
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -725,7 +759,7 @@ export class VaultEngine {
 
         const settings = await this.getSettings();
         this.storage.onActivity?.(settings.autoLockMinutes);
-        this.storage.onLockStateChange?.();
+        this.notifyVaultStateChanged();
         return { ok: true, state: await this.getState() };
       }
 
@@ -774,7 +808,7 @@ export class VaultEngine {
 
       const settings = await this.getSettings();
       this.storage.onActivity?.(settings.autoLockMinutes);
-      this.storage.onLockStateChange?.();
+      this.notifyVaultStateChanged();
       return { ok: true, state: await this.getState() };
     } finally {
       zeroize(masterKey);
@@ -853,7 +887,7 @@ export class VaultEngine {
 
         const settings = await this.getSettings();
         this.storage.onActivity?.(settings.autoLockMinutes);
-        this.storage.onLockStateChange?.();
+        this.notifyVaultStateChanged();
         return this.getState();
       }
 
@@ -876,7 +910,7 @@ export class VaultEngine {
 
       const settings = await this.getSettings();
       this.storage.onActivity?.(settings.autoLockMinutes);
-      this.storage.onLockStateChange?.();
+      this.notifyVaultStateChanged();
       return this.getState();
     } catch {
       throw new Error('主密码不正确，无法解密本地密钥');
@@ -950,7 +984,7 @@ export class VaultEngine {
 
     const settings = await this.getSettings();
     this.storage.onActivity?.(settings.autoLockMinutes);
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -982,7 +1016,7 @@ export class VaultEngine {
     this.lastRevisionDate = null;
     this.resetPartialDecryptState();
     await this.storage.sessionRemove([KEYS.SESSION_USER_KEY, KEYS.SESSION_V2_KEY]);
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1168,7 +1202,7 @@ export class VaultEngine {
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
-      this.storage.onLockStateChange?.();
+      this.notifyVaultStateChanged();
       return this.getState(!background);
     }
 
@@ -1198,7 +1232,7 @@ export class VaultEngine {
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
     this.resetPartialDecryptState();
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState(!background);
   }
 
@@ -1293,7 +1327,7 @@ export class VaultEngine {
     this.v2SendSkippedCount = sendsRes.skippedCount;
     this.v2SendDecryptWarnings = sendsRes.warnings;
     this.syncPartialDecryptState();
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1456,7 +1490,7 @@ export class VaultEngine {
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
       this.folders = decrypted.folders;
-      this.storage.onLockStateChange?.();
+      this.notifyVaultStateChanged();
       return this.getState();
     }
 
@@ -1480,7 +1514,7 @@ export class VaultEngine {
     this.folders = decrypted.folders;
     this.organizations = decrypted.organizations;
     this.collections = decrypted.collections;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1545,7 +1579,7 @@ export class VaultEngine {
     if (this.userKey !== key) throw new Error('密码库已锁定');
     this.encryptedSync = next;
     this.items = this.items.map(i => i.id === id ? {...i, archivedDate} : i);
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1592,7 +1626,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1634,7 +1668,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1692,7 +1726,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1758,7 +1792,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
-    this.storage.onLockStateChange?.();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -1889,6 +1923,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.invalidateMatchSummaryCache();
     return this.getState();
   }
 
@@ -2685,7 +2720,7 @@ export class VaultEngine {
           this.collections = decrypted.collections;
           this.keyRing = decrypted.keyRing;
         }
-        this.storage.onLockStateChange?.();
+        this.notifyVaultStateChanged();
       } else {
         throw new Error('缺少加密密钥，无法保存通行密钥');
       }
@@ -2793,7 +2828,7 @@ export class VaultEngine {
       this.organizations = decrypted.organizations;
       this.collections = decrypted.collections;
       this.keyRing = decrypted.keyRing;
-      this.storage.onLockStateChange?.();
+      this.notifyVaultStateChanged();
     } else {
       throw new Error('缺少加密密钥，无法保存通行密钥');
     }
@@ -2853,30 +2888,71 @@ export class VaultEngine {
 
   // --- Restricted Autofill Helpers (Always URL-scoped!) ---
 
-  async getMatchSummariesForUrl(pageUrl: string): Promise<{
-    status: 'logged_out' | 'locked' | 'unlocked';
-    matches: InlineMatchSummary[];
-    settings: UserSettings;
-  }> {
+  async getMatchSummariesForUrl(pageUrl: string): Promise<MatchSummaryResult> {
     await this.ensureHydrated();
-    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    const settings = await this.getSettings();
-    if (!account) return { status: 'logged_out', matches: [], settings };
-    if (!this.isUnlocked()) return { status: 'locked', matches: [], settings };
 
-    const matched = matchItemsForUrl(this.items, pageUrl);
-    return {
-      status: 'unlocked',
-      settings,
-      matches: matched.map((m) => ({
-        id: m.id,
-        name: m.name,
-        username: m.login?.username || '',
-        domain: getDisplayHost(m.login?.uris[0]?.uri || ''),
-        hasTotp: Boolean(m.login?.totp),
-        favorite: m.favorite,
-      })),
+    if (this.isUnlocked()) {
+      const cached = this.matchSummaryCache.get(pageUrl);
+      if (cached) {
+        // Refresh LRU order on cache hit
+        this.matchSummaryCache.delete(pageUrl);
+        this.matchSummaryCache.set(pageUrl, cached);
+        return this.cloneMatchSummaryResult(cached);
+      }
+
+      const inflight = this.matchSummaryInflight.get(pageUrl);
+      if (inflight) {
+        return this.cloneMatchSummaryResult(await inflight);
+      }
+    }
+
+    const gen = this.matchSummaryCacheGeneration;
+    const compute = async (): Promise<MatchSummaryResult> => {
+      const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+      const settings = await this.getSettings();
+      if (!account) return { status: 'logged_out', matches: [], settings };
+      if (!this.isUnlocked()) return { status: 'locked', matches: [], settings };
+
+      const matched = matchItemsForUrl(this.items, pageUrl);
+      const result: MatchSummaryResult = {
+        status: 'unlocked',
+        settings,
+        matches: matched.map((m) => ({
+          id: m.id,
+          name: m.name,
+          username: m.login?.username || '',
+          domain: getDisplayHost(m.login?.uris[0]?.uri || ''),
+          hasTotp: Boolean(m.login?.totp),
+          favorite: m.favorite,
+        })),
+      };
+
+      if (gen === this.matchSummaryCacheGeneration && this.isUnlocked()) {
+        if (this.matchSummaryCache.size >= VaultEngine.MAX_MATCH_SUMMARY_CACHE_ENTRIES) {
+          const oldestKey = this.matchSummaryCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.matchSummaryCache.delete(oldestKey);
+          }
+        }
+        this.matchSummaryCache.set(pageUrl, this.cloneMatchSummaryResult(result));
+      }
+
+      return result;
     };
+
+    const promise = compute();
+    if (this.isUnlocked() && gen === this.matchSummaryCacheGeneration) {
+      this.matchSummaryInflight.set(pageUrl, promise);
+    }
+
+    try {
+      const result = await promise;
+      return this.cloneMatchSummaryResult(result);
+    } finally {
+      if (this.matchSummaryInflight.get(pageUrl) === promise) {
+        this.matchSummaryInflight.delete(pageUrl);
+      }
+    }
   }
 
   async getFillPayloadForUrl(itemId: string, pageUrl: string, bypassUriCheck = false): Promise<FillPayload> {

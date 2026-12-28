@@ -10,7 +10,9 @@ use bitwarden_crypto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 fn invalid() -> VaultError {
     VaultError::Custom("V2 密钥、签名或项目格式验证失败，已停止同步并保留原缓存。".into())
@@ -118,7 +120,57 @@ fn cose(s: &str) -> Result<EncString, VaultError> {
     EncString::parse_strict(s).checked()
 }
 
-pub(crate) struct Session(KeyStore<KeySlotIds>);
+struct CachedCipherEntry {
+    revision_date: Option<String>,
+    digest: [u8; 32],
+    item: Option<VaultItem>,
+}
+
+impl Drop for CachedCipherEntry {
+    fn drop(&mut self) {
+        if let Some(item) = &mut self.item {
+            item.zeroize_secrets();
+        }
+    }
+}
+
+#[derive(Default)]
+struct CipherCache {
+    entries: HashMap<String, CachedCipherEntry>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+fn cipher_cache_digest(raw: &V2Cipher) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    let feed_str = |h: &mut Sha256, s: &str| {
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let feed_opt = |h: &mut Sha256, opt: Option<&str>| match opt {
+        Some(s) => {
+            h.update([1u8]);
+            feed_str(h, s);
+        }
+        None => h.update([0u8]),
+    };
+    feed_str(&mut hasher, &raw.key);
+    feed_str(&mut hasher, &raw.data);
+    hasher.update([raw.cipher_type, u8::from(raw.favorite), raw.reprompt]);
+    feed_opt(&mut hasher, raw.folder_id.as_deref());
+    feed_opt(&mut hasher, raw.creation_date.as_deref());
+    feed_opt(&mut hasher, raw.revision_date.as_deref());
+    feed_opt(&mut hasher, raw.deleted_date.as_deref());
+    feed_opt(&mut hasher, raw.archived_date.as_deref());
+    hasher.finalize().into()
+}
+
+pub(crate) struct Session {
+    store: KeyStore<KeySlotIds>,
+    cipher_cache: Mutex<CipherCache>,
+}
 
 impl Session {
     pub(crate) fn from_cache(
@@ -152,9 +204,21 @@ impl Session {
             let local = ctx.add_local_symmetric_key(user);
             ctx.persist_symmetric_key(local, Slot::User).checked()?;
         }
-        let session = Self(store);
+        let session = Self {
+            store,
+            cipher_cache: Mutex::new(CipherCache::default()),
+        };
         session.verify(sync)?;
         Ok(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> (usize, usize, usize) {
+        let cache = self
+            .cipher_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (cache.hits, cache.misses, cache.entries.len())
     }
 
     pub(crate) fn verify(&self, sync: &SyncResponse) -> Result<(), VaultError> {
@@ -162,7 +226,7 @@ impl Session {
         let keys = &data.account_keys;
         let pair = &keys.public_key_encryption_key_pair;
         let signature = &keys.signature_key_pair;
-        let mut ctx = self.0.context();
+        let mut ctx = self.store.context();
         let id = ctx.get_symmetric_key_id(Slot::User).ok_or_else(invalid)?;
         if ctx.get_symmetric_key_algorithm(Slot::User).checked()?
             != SymmetricKeyAlgorithm::XAes256Gcm
@@ -201,14 +265,14 @@ impl Session {
 
     pub(crate) fn wrap_send_seed(&self, seed: &[u8]) -> Result<String, VaultError> {
         let enc: EncString = OctetStreamBytes::from(seed.to_vec())
-            .encrypt(&mut self.0.context(), Slot::User)
+            .encrypt(&mut self.store.context(), Slot::User)
             .checked()?;
         Ok(enc.to_string())
     }
 
     pub(crate) fn unwrap_send_seed(&self, enc: &str) -> Result<Vec<u8>, VaultError> {
         cose(enc)?
-            .decrypt(&mut self.0.context(), Slot::User)
+            .decrypt(&mut self.store.context(), Slot::User)
             .checked()
     }
 
@@ -235,7 +299,7 @@ impl Session {
             return org_keys;
         };
         let Ok(mut pkcs8): Result<Vec<u8>, _> =
-            enc_priv.decrypt(&mut self.0.context(), Slot::User)
+            enc_priv.decrypt(&mut self.store.context(), Slot::User)
         else {
             return org_keys;
         };
@@ -270,20 +334,59 @@ impl Session {
         let mut view = View::default();
         for folder in &sync.folders {
             let name: String = cose(&folder.name)?
-                .decrypt(&mut self.0.context(), Slot::User)
+                .decrypt(&mut self.store.context(), Slot::User)
                 .checked()?;
             view.folders.push(VaultFolder {
                 id: folder.id.clone(),
                 name,
             });
         }
+        let mut seen_ids = HashSet::with_capacity(data.ciphers.len());
+        let mut newly_decrypted: Vec<(String, CachedCipherEntry)> = Vec::new();
         for raw in &data.ciphers {
-            let mut ctx = self.0.context();
-            let slot = ctx
-                .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
-                .checked()?;
-            let content = open_content(raw, slot, &mut ctx)?;
-            let Some(item) = content.to_item(raw)? else {
+            let digest = cipher_cache_digest(raw);
+            let cached = {
+                #[allow(unused_mut)]
+                let mut cache = self
+                    .cipher_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = cache.entries.get(&raw.id) {
+                    if entry.revision_date == raw.revision_date && entry.digest == digest {
+                        let cloned = entry.item.clone();
+                        #[cfg(test)]
+                        {
+                            cache.hits += 1;
+                        }
+                        Some(cloned)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            let item = if let Some(hit) = cached {
+                hit
+            } else {
+                let mut ctx = self.store.context();
+                let slot = ctx
+                    .unwrap_symmetric_key(Slot::User, &cose(&raw.key)?)
+                    .checked()?;
+                let content = open_content(raw, slot, &mut ctx)?;
+                let item = content.to_item(raw)?;
+                newly_decrypted.push((
+                    raw.id.clone(),
+                    CachedCipherEntry {
+                        revision_date: raw.revision_date.clone(),
+                        digest,
+                        item: item.clone(),
+                    },
+                ));
+                item
+            };
+            seen_ids.insert(raw.id.clone());
+            let Some(item) = item else {
                 continue;
             };
             if item.deleted_date.is_some() {
@@ -291,6 +394,20 @@ impl Session {
             } else {
                 view.items.push(item);
             }
+        }
+        {
+            let mut cache = self
+                .cipher_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            #[cfg(test)]
+            {
+                cache.misses += newly_decrypted.len();
+            }
+            for (id, entry) in newly_decrypted {
+                cache.entries.insert(id, entry);
+            }
+            cache.entries.retain(|id, _| seen_ids.contains(id));
         }
         for raw_send in &sync.sends {
             match self.decrypt_send(raw_send, web_base) {
@@ -684,5 +801,81 @@ pub(crate) mod tests {
         assert_eq!(view.decrypt_warnings.len(), 1);
         assert!(view.decrypt_warnings[0].contains("org-corrupt-001"));
         assert!(!view.decrypt_warnings[0].contains("corrupt-ct"));
+    }
+
+    #[test]
+    fn cipher_decrypt_cache_hits_invalidates_and_isolates_sessions() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+
+        let session = Session::open(&sync, &master).unwrap();
+        assert_eq!(session.cache_stats(), (0, 0, 0));
+
+        // 1. First read populates the cache (1 miss, 0 hits).
+        let view1 = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view1.items.len(), 1);
+        assert_eq!(view1.items[0].name, "synthetic-item");
+        assert_eq!(session.cache_stats(), (0, 1, 1));
+
+        // 2. Second read of the exact same sync hits the cache without re-decrypting.
+        let view2 = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view2.items.len(), 1);
+        assert_eq!(view2.items[0].name, "synthetic-item");
+        assert_eq!(
+            view2.items[0].login.as_ref().unwrap().password,
+            "synthetic-secret"
+        );
+        assert_eq!(session.cache_stats(), (1, 1, 1));
+
+        // 3. Modifying revision_date invalidates the cached entry and triggers re-decryption.
+        let mut rev_changed = sync.clone();
+        rev_changed.v2.as_mut().unwrap().ciphers[0].revision_date =
+            Some("2026-12-28T00:00:00Z".into());
+        let view3 = session
+            .read(&rev_changed, "https://vault.bitwarden.com")
+            .unwrap();
+        assert_eq!(
+            view3.items[0].revision_date.as_deref(),
+            Some("2026-12-28T00:00:00Z")
+        );
+        assert_eq!(session.cache_stats(), (1, 2, 1));
+
+        // 4. Modifying cipher data invalidates the cache (corrupted ciphertext must fail, not return stale cache).
+        let mut data_changed = rev_changed.clone();
+        data_changed.v2.as_mut().unwrap().ciphers[0]
+            .data
+            .truncate(40);
+        assert!(
+            session
+                .read(&data_changed, "https://vault.bitwarden.com")
+                .is_err()
+        );
+        // Failed read must not mutate the previously committed cache entry.
+        assert_eq!(session.cache_stats(), (1, 2, 1));
+
+        // 5. Removing a cipher prunes stale IDs from the cache.
+        let mut empty_sync = rev_changed.clone();
+        empty_sync.v2.as_mut().unwrap().ciphers.clear();
+        let view_empty = session
+            .read(&empty_sync, "https://vault.bitwarden.com")
+            .unwrap();
+        assert!(view_empty.items.is_empty());
+        assert_eq!(session.cache_stats(), (1, 2, 0));
+
+        // 6. Opening a fresh Session starts with a completely empty cache (no cross-session leakage).
+        let fresh_session = Session::open(&sync, &master).unwrap();
+        assert_eq!(fresh_session.cache_stats(), (0, 0, 0));
+        let view_fresh = fresh_session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap();
+        assert_eq!(view_fresh.items.len(), 1);
+        assert_eq!(fresh_session.cache_stats(), (0, 1, 1));
     }
 }

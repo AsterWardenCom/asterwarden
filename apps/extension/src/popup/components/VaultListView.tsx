@@ -1,7 +1,13 @@
 import { currentSort, itemComparator, sortChoices } from '@asterwarden/shared';
 import { matchesType, navigatePicker } from '@asterwarden/shared';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AsterSelect } from './AsterSelect';
+import {
+  DEFAULT_VIRTUAL_VIEWPORT_HEIGHT,
+  VIRTUAL_ROW_HEIGHT,
+  computeScrollTopForIndex,
+  computeVirtualWindow,
+} from './virtual-list';
 import {
   AlertTriangle,
   Archive,
@@ -126,6 +132,12 @@ export const VaultListView = React.memo(function VaultListView({
   useEffect(() => { if (!showCreateMenu) setTypeQuery(''); }, [showCreateMenu]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const [listScrollTop, setListScrollTop] = useState(0);
+  const [listViewportHeight, setListViewportHeight] = useState(DEFAULT_VIRTUAL_VIEWPORT_HEIGHT);
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const pendingFocusItemIdRef = useRef<string | null>(null);
+  const prevSortOrderRef = useRef(sortOrder);
 
   useEffect(() => {
     if (!bucket || showCreateMenu) return;
@@ -315,6 +327,201 @@ export const VaultListView = React.memo(function VaultListView({
     }).sort(itemComparator(sortOrder));
   }, [items, trashedItems, bucket, trimmedQuery, showDirectory, sortOrder]);
 
+  const activeIndex = useMemo(
+    () => (activeItemId ? filteredItems.findIndex((item) => item.id === activeItemId) : -1),
+    [activeItemId, filteredItems]
+  );
+
+  const virtualWindow = useMemo(
+    () => computeVirtualWindow(filteredItems.length, listScrollTop, listViewportHeight),
+    [filteredItems.length, listScrollTop, listViewportHeight]
+  );
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    [filteredItems, virtualWindow.startIndex, virtualWindow.endIndex]
+  );
+
+  const scrollToIndex = useCallback(
+    (index: number, align: 'nearest' | 'center' = 'nearest') => {
+      const el = listScrollRef.current;
+      const currentTop = el ? el.scrollTop : listScrollTop;
+      const viewport = el && el.clientHeight > 0 ? el.clientHeight : listViewportHeight;
+      const nextTop = computeScrollTopForIndex(
+        index,
+        filteredItems.length,
+        currentTop,
+        viewport,
+        VIRTUAL_ROW_HEIGHT,
+        align
+      );
+      if (el && el.scrollTop !== nextTop) {
+        el.scrollTop = nextTop;
+      }
+      setListScrollTop(nextTop);
+    },
+    [filteredItems.length, listScrollTop, listViewportHeight]
+  );
+
+  // Track viewport size of the virtualized list container
+  const hasListItems = !showDirectory && filteredItems.length > 0;
+  useEffect(() => {
+    if (!hasListItems) return;
+    const el = listScrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h > 0) setListViewportHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasListItems]);
+
+  // Reset active selection and scroll when switching directory/bucket
+  useEffect(() => {
+    setActiveItemId(null);
+    pendingFocusItemIdRef.current = null;
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+    setListScrollTop(0);
+  }, [bucket, showDirectory]);
+
+  // Reset scroll to top when search query changes and active item is no longer present
+  useEffect(() => {
+    if (showDirectory) return;
+    if (activeItemId && filteredItems.some((item) => item.id === activeItemId)) return;
+    if (activeItemId) setActiveItemId(null);
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+    setListScrollTop(0);
+  }, [trimmedQuery, showDirectory]);
+
+  // Keep active/focused item visible and usable when switching sort order
+  useEffect(() => {
+    if (prevSortOrderRef.current === sortOrder) return;
+    prevSortOrderRef.current = sortOrder;
+    if (showDirectory || filteredItems.length === 0) return;
+
+    const el = listScrollRef.current;
+    if (activeItemId) {
+      const newIdx = filteredItems.findIndex((item) => item.id === activeItemId);
+      if (newIdx >= 0) {
+        const hadFocusInsideList = Boolean(el && el.contains(document.activeElement));
+        if (hadFocusInsideList) {
+          pendingFocusItemIdRef.current = activeItemId;
+        }
+        const currentTop = el ? el.scrollTop : listScrollTop;
+        const viewport = el && el.clientHeight > 0 ? el.clientHeight : listViewportHeight;
+        const rowTop = newIdx * VIRTUAL_ROW_HEIGHT;
+        const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
+        const outOfView = rowTop < currentTop || rowBottom > currentTop + viewport;
+        if (outOfView) {
+          scrollToIndex(newIdx, 'center');
+        }
+        return;
+      }
+    }
+
+    if (el) el.scrollTop = 0;
+    setListScrollTop(0);
+  }, [sortOrder, filteredItems, activeItemId, showDirectory, listScrollTop, listViewportHeight, scrollToIndex]);
+
+  // Restore focus to a newly mounted virtualized row after keyboard navigation or sort change
+  useEffect(() => {
+    const targetId = pendingFocusItemIdRef.current;
+    if (!targetId || showDirectory) return;
+    const el = listScrollRef.current;
+    if (!el) return;
+    const rows = el.querySelectorAll<HTMLElement>('[data-vault-row-id]');
+    for (const row of rows) {
+      if (row.dataset.vaultRowId === targetId) {
+        pendingFocusItemIdRef.current = null;
+        row.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }, [visibleItems, showDirectory]);
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (showDirectory || filteredItems.length === 0 || e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIdx = activeIndex < 0 ? 0 : Math.min(filteredItems.length - 1, activeIndex + 1);
+      const nextItem = filteredItems[nextIdx];
+      if (!nextItem) return;
+      setActiveItemId(nextItem.id);
+      scrollToIndex(nextIdx, 'nearest');
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (activeIndex > 0) {
+        const nextIdx = activeIndex - 1;
+        setActiveItemId(filteredItems[nextIdx].id);
+        scrollToIndex(nextIdx, 'nearest');
+      } else if (activeIndex === 0) {
+        setActiveItemId(null);
+      }
+    } else if (e.key === 'Enter' && activeIndex >= 0 && filteredItems[activeIndex]) {
+      e.preventDefault();
+      onSelectItem(filteredItems[activeIndex]);
+    }
+  };
+
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (filteredItems.length === 0 || e.nativeEvent.isComposing) return;
+
+    const moveFocusTo = (nextIdx: number) => {
+      const clamped = Math.max(0, Math.min(filteredItems.length - 1, nextIdx));
+      const target = filteredItems[clamped];
+      if (!target) return;
+      setActiveItemId(target.id);
+      pendingFocusItemIdRef.current = target.id;
+      scrollToIndex(clamped, 'nearest');
+    };
+
+    const baseIndex = activeIndex >= 0 ? activeIndex : virtualWindow.firstVisibleIndex;
+    const pageStep = Math.max(1, Math.floor(listViewportHeight / VIRTUAL_ROW_HEIGHT));
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveFocusTo(activeIndex < 0 ? virtualWindow.firstVisibleIndex : activeIndex + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (activeIndex === 0) {
+        setActiveItemId(null);
+        pendingFocusItemIdRef.current = null;
+        searchInputRef.current?.focus();
+      } else {
+        moveFocusTo(activeIndex < 0 ? virtualWindow.firstVisibleIndex : activeIndex - 1);
+      }
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      moveFocusTo(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      moveFocusTo(filteredItems.length - 1);
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      moveFocusTo(baseIndex + pageStep);
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      moveFocusTo(baseIndex - pageStep);
+    } else if (
+      (e.key === 'Enter' || e.key === ' ') &&
+      e.target instanceof HTMLElement &&
+      e.target.hasAttribute('data-vault-row-id')
+    ) {
+      e.preventDefault();
+      if (activeIndex >= 0 && filteredItems[activeIndex]) {
+        onSelectItem(filteredItems[activeIndex]);
+      }
+    }
+  };
+
   const currentOrgContext = useMemo(() => {
     if (!bucket) return undefined;
     if (bucket.kind === 'organization') {
@@ -429,6 +636,8 @@ export const VaultListView = React.memo(function VaultListView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              aria-activedescendant={!showDirectory && activeIndex >= 0 ? `aw-vault-row-${activeIndex}` : undefined}
               placeholder={`${L('搜索', 'Search')} ${items.length} ${L('项', 'items')}... (${MOD_LABEL} + K)`}
               className="w-full pl-8 pr-7 py-2 text-xs rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-transparent focus:border-blue-500/60 focus:bg-white dark:focus:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition"
             />
@@ -547,11 +756,17 @@ export const VaultListView = React.memo(function VaultListView({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto aw-scroll px-3 py-3 space-y-3">
+      <div
+        className={
+          showDirectory
+            ? 'flex-1 overflow-y-auto aw-scroll px-3 py-3 space-y-3'
+            : 'flex-1 min-h-0 flex flex-col px-3 py-3 gap-2'
+        }
+      >
         {partialDecryptCount > 0 && (
           <div
             role="status"
-            className="flex items-start gap-2 rounded-xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/90 dark:bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-800 dark:text-amber-200"
+            className="shrink-0 flex items-start gap-2 rounded-xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/90 dark:bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-800 dark:text-amber-200"
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <span className="min-w-0 flex-1">
@@ -964,15 +1179,16 @@ export const VaultListView = React.memo(function VaultListView({
             </section>
           </>
         ) : (
-          /* Filtered Search Results OR Drilled-Down Category/Folder List */
-          <section className="animate-slide-in">
-            {trimmedQuery && (
-              <div className="px-1 mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                {L('搜索结果', 'Search Results')} · {filteredItems.length}
-              </div>
-            )}
-
-            <div className="flex justify-end px-2">
+          /* Filtered Search Results OR Drilled-Down Category/Folder List (Virtualized) */
+          <section className="flex-1 min-h-0 flex flex-col animate-slide-in">
+            <div className="flex items-center justify-between gap-2 px-1 mb-1.5 shrink-0">
+              {trimmedQuery ? (
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  {L('搜索结果', 'Search Results')} · {filteredItems.length}
+                </div>
+              ) : (
+                <div />
+              )}
               <AsterSelect
                 compact
                 ariaLabel={L('项目排序', 'Sort items')}
@@ -1001,109 +1217,146 @@ export const VaultListView = React.memo(function VaultListView({
                 </p>
               </div>
             ) : (
-              <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 shadow-2xs overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-                {filteredItems.slice(0, 200).map((item) => {
-                  const subtitle = getSubtitle(item);
-                  const copyPwdKey = `${item.id}-${pwdLabel}`;
-                  const copyUserKey = `${item.id}-${userLabel}`;
-                  const copyOtpKey = `${item.id}-OTP`;
+              <div
+                ref={listScrollRef}
+                role="listbox"
+                aria-label={trimmedQuery ? L('搜索结果', 'Search Results') : bucketTitle}
+                onScroll={(e) => setListScrollTop(e.currentTarget.scrollTop)}
+                onKeyDown={handleListKeyDown}
+                className="min-h-0 max-h-full overflow-y-auto aw-scroll rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 shadow-2xs"
+              >
+                <div style={{ height: `${virtualWindow.totalHeight}px`, position: 'relative' }}>
+                  {visibleItems.map((item, offset) => {
+                    const index = virtualWindow.startIndex + offset;
+                    const isActive = index === activeIndex;
+                    const isFocusable =
+                      activeIndex >= virtualWindow.startIndex && activeIndex < virtualWindow.endIndex
+                        ? isActive
+                        : index === virtualWindow.firstVisibleIndex;
+                    const subtitle = getSubtitle(item);
+                    const copyPwdKey = `${item.id}-${pwdLabel}`;
+                    const copyUserKey = `${item.id}-${userLabel}`;
+                    const copyOtpKey = `${item.id}-OTP`;
 
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => onSelectItem(item)}
-                      className="group relative flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-50/90 dark:hover:bg-slate-800/60 transition cursor-pointer"
-                    >
-                      <ItemAvatar
-                        item={item}
-                        iconBaseUrl={iconBaseUrl}
-                        showFavicons={showFavicons}
-                        templates={templates}
-                        size="md"
-                      />
+                    return (
+                      <div
+                        key={item.id}
+                        id={`aw-vault-row-${index}`}
+                        role="option"
+                        aria-selected={isActive}
+                        data-vault-row-id={item.id}
+                        tabIndex={isFocusable ? 0 : -1}
+                        onFocus={() => setActiveItemId(item.id)}
+                        onClick={() => onSelectItem(item)}
+                        style={{
+                          position: 'absolute',
+                          top: `${index * VIRTUAL_ROW_HEIGHT}px`,
+                          left: 0,
+                          right: 0,
+                          height: `${VIRTUAL_ROW_HEIGHT}px`,
+                        }}
+                        className={`group box-border flex items-center gap-2.5 px-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/60 focus:outline-none transition cursor-pointer ${
+                          index < filteredItems.length - 1
+                            ? 'border-b border-slate-100 dark:border-slate-800/80'
+                            : ''
+                        } ${
+                          isActive
+                            ? 'bg-blue-50/80 dark:bg-blue-500/15 ring-1 ring-inset ring-blue-500/40'
+                            : ''
+                        }`}
+                      >
+                        <ItemAvatar
+                          item={item}
+                          iconBaseUrl={iconBaseUrl}
+                          showFavicons={showFavicons}
+                          templates={templates}
+                          size="md"
+                        />
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
-                            {item.name}
-                          </span>
-                          {item.favorite && (
-                            <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
-                          )}
-                          {item.login?.totp && (
-                            <span className="shrink-0 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
-                              2FA
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {item.name}
                             </span>
-                          )}
-                          {item.login?.hasPasskey && (
-                            <span className="shrink-0 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-                              Passkey
-                            </span>
-                          )}
+                            {item.favorite && (
+                              <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                            )}
+                            {item.login?.totp && (
+                              <span className="shrink-0 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
+                                2FA
+                              </span>
+                            )}
+                            {item.login?.hasPasskey && (
+                              <span className="shrink-0 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+                                Passkey
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {subtitle}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {subtitle}
-                        </div>
+
+                        {item.type === CipherType.Login && (
+                          <div
+                            className={`flex items-center gap-1 transition shrink-0 ${
+                              isActive
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                            }`}
+                          >
+                            {item.login?.username && (
+                              <button
+                                type="button"
+                                title={L('复制用户名', 'Copy username')}
+                                onClick={(e) =>
+                                  triggerQuickCopy(e, item.id, item.login!.username, userLabel)
+                                }
+                                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
+                              >
+                                {copiedId === copyUserKey ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <User className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {item.login?.password && (
+                              <button
+                                type="button"
+                                title={L('复制密码', 'Copy password')}
+                                onClick={(e) =>
+                                  triggerQuickCopy(e, item.id, item.login!.password, pwdLabel)
+                                }
+                                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
+                              >
+                                {copiedId === copyPwdKey ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {item.login?.totp && (
+                              <button
+                                type="button"
+                                title={L('复制一次性验证码 (OTP)', 'Copy OTP')}
+                                onClick={(e) => void triggerQuickCopyTotp(e, item.id, item.login!.totp)}
+                                className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/15 transition cursor-pointer"
+                              >
+                                {copiedId === copyOtpKey ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Timer className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
-
-                      {item.type === CipherType.Login && (
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition shrink-0">
-                          {item.login?.username && (
-                            <button
-                              type="button"
-                              title={L('复制用户名', 'Copy username')}
-                              onClick={(e) =>
-                                triggerQuickCopy(e, item.id, item.login!.username, userLabel)
-                              }
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
-                            >
-                              {copiedId === copyUserKey ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <User className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                          {item.login?.password && (
-                            <button
-                              type="button"
-                              title={L('复制密码', 'Copy password')}
-                              onClick={(e) =>
-                                triggerQuickCopy(e, item.id, item.login!.password, pwdLabel)
-                              }
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
-                            >
-                              {copiedId === copyPwdKey ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                          {item.login?.totp && (
-                            <button
-                              type="button"
-                              title={L('复制一次性验证码 (OTP)', 'Copy OTP')}
-                              onClick={(e) => void triggerQuickCopyTotp(e, item.id, item.login!.totp)}
-                              className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/15 transition cursor-pointer"
-                            >
-                              {copiedId === copyOtpKey ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <Timer className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                {filteredItems.length > 200 && (
-                  <div className="px-3 py-2 text-center text-[11px] text-slate-400">
-                    {L('仅显示前 200 项，请使用上方搜索快速定位', 'Showing first 200 items — use Search to narrow down')} ({filteredItems.length})
-                  </div>
-                )}
+                    );
+                  })}
+                </div>
               </div>
             )}
           </section>

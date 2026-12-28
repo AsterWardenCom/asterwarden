@@ -425,25 +425,37 @@ impl VaultService {
             return Err(VaultError::Custom("Missing server ID".into()));
         }
         let rec = self.active_record.as_mut().ok_or(VaultError::LoggedOut)?;
-        let mut sync = rec.encrypted_sync.clone();
         let folder = op.op_type == "create_folder";
-        for c in &mut sync.ciphers {
-            if !folder && c.id == old {
-                c.id = new.into();
-            }
-            if folder && c.folder_id.as_deref() == Some(old) {
-                c.folder_id = Some(new.into());
-            }
-        }
         if folder {
+            let mut sync = rec.encrypted_sync.clone();
+            for c in &mut sync.ciphers {
+                if c.folder_id.as_deref() == Some(old) {
+                    c.folder_id = Some(new.into());
+                }
+            }
             for f in &mut sync.folders {
                 if f.id == old {
                     f.id = new.into();
                 }
             }
+            crate::outbox::acknowledge(op, Some((old, new, &sync)))?;
+            rec.encrypted_sync = sync;
+        } else {
+            let pos = rec
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .position(|c| c.id == old);
+            let updated_cipher = pos.map(|idx| {
+                let mut c = rec.encrypted_sync.ciphers[idx].clone();
+                c.id = new.into();
+                c
+            });
+            crate::outbox::acknowledge_cipher_remap(op, old, new, updated_cipher.as_ref())?;
+            if let (Some(idx), Some(c)) = (pos, updated_cipher) {
+                rec.encrypted_sync.ciphers[idx] = c;
+            }
         }
-        crate::outbox::acknowledge(op, Some((old, new, &sync)))?;
-        rec.encrypted_sync = sync;
         if self.key_ring.is_some() {
             self.id_changes.insert(old.into(), new.into());
         }
@@ -568,9 +580,180 @@ mod tests {
         );
         exercise_http(v, &id).await;
         exercise_unconfirmed_create_dedup().await;
+        exercise_cipher_deltas().await;
         #[cfg(feature = "v2-preview")]
         super::super::preview::exercise_login().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn exercise_cipher_deltas() {
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rec = vault.active_record.as_mut().unwrap();
+        rec.account.is_demo = false;
+        let account_id = rec.id.clone();
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        upsert_account(rec).unwrap();
+
+        let db = open_db().unwrap();
+        let sync_json_before: String = db
+            .query_row(
+                "SELECT sync_json FROM accounts WHERE id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let delta_count_initial: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_cipher_deltas WHERE account_id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(delta_count_initial, 0);
+
+        // 1. Single-item V1 create/edit writes to `account_cipher_deltas` WITHOUT rewriting `accounts.sync_json`.
+        let mut draft = vault.items[0].clone();
+        draft.id.clear();
+        draft.revision_date = None;
+        draft.name = "Delta Created Item".into();
+        let created = vault.save_item_optimistic(draft).unwrap();
+        let temp_id = created.id.clone();
+
+        let sync_json_after_save: String = db
+            .query_row(
+                "SELECT sync_json FROM accounts WHERE id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            sync_json_before, sync_json_after_save,
+            "single-item V1 save must NOT rewrite accounts.sync_json"
+        );
+        let delta_count_after_save: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_cipher_deltas WHERE account_id = ?1 AND cipher_id = ?2 AND cipher_json IS NOT NULL",
+                rusqlite::params![account_id, temp_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(delta_count_after_save, 1);
+
+        // Also test archive, soft-delete, restore, and permanent-delete deltas without touching sync_json.
+        let existing_id = vault
+            .items
+            .iter()
+            .find(|i| i.id != temp_id)
+            .unwrap()
+            .id
+            .clone();
+        vault.set_archived(&existing_id, true).unwrap();
+        vault.delete_item(&existing_id).await.unwrap();
+        vault.restore_item(&existing_id).await.unwrap();
+        let sync_json_after_ops: String = db
+            .query_row(
+                "SELECT sync_json FROM accounts WHERE id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sync_json_before, sync_json_after_ops);
+
+        // 2. Reloading the account from SQLite merges the deltas cleanly.
+        let reloaded_rec = load_account_by_id(&account_id).unwrap();
+        assert!(
+            reloaded_rec
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .any(|c| c.id == temp_id),
+            "reloaded account must contain delta-created cipher"
+        );
+        assert!(
+            reloaded_rec
+                .encrypted_sync
+                .ciphers
+                .iter()
+                .any(|c| c.id == existing_id && c.archived_date.is_some() && c.deleted_date.is_none()),
+            "reloaded account must reflect delta archive/restore mutations"
+        );
+        let mut reloaded_svc = VaultService::load();
+        reloaded_svc.unlock(crate::store::DEMO_PASSWORD).unwrap();
+        assert!(
+            reloaded_svc
+                .items
+                .iter()
+                .any(|i| i.id == temp_id && i.name == "Delta Created Item")
+        );
+
+        // 3. ID remap moves the delta row from `temp_id` to `server-delta-id` without rewriting sync_json.
+        let create_op = outbox::next(&account_id).unwrap().unwrap();
+        assert_eq!(create_op.op_type, "create_cipher");
+        assert_eq!(create_op.target_id.as_deref(), Some(temp_id.as_str()));
+        vault.confirm_creation(&create_op, "server-delta-id").unwrap();
+
+        let old_delta_exists: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_cipher_deltas WHERE account_id = ?1 AND cipher_id = ?2",
+                rusqlite::params![account_id, temp_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let new_delta_json: String = db
+            .query_row(
+                "SELECT cipher_json FROM account_cipher_deltas WHERE account_id = ?1 AND cipher_id = ?2",
+                rusqlite::params![account_id, "server-delta-id"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_delta_exists, 0, "old temp ID delta row must be removed after remap");
+        let parsed_new: RawCipher = serde_json::from_str(&new_delta_json).unwrap();
+        assert_eq!(parsed_new.id, "server-delta-id");
+        let sync_json_after_remap: String = db
+            .query_row(
+                "SELECT sync_json FROM accounts WHERE id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            sync_json_before, sync_json_after_remap,
+            "cipher ID remap must not rewrite accounts.sync_json"
+        );
+
+        // Permanent delete writes a NULL tombstone in account_cipher_deltas and removes cipher on reload.
+        vault.permanent_delete_item("server-delta-id").await.unwrap();
+        let tombstone: Option<String> = db
+            .query_row(
+                "SELECT cipher_json FROM account_cipher_deltas WHERE account_id = ?1 AND cipher_id = ?2",
+                rusqlite::params![account_id, "server-delta-id"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tombstone.is_none());
+        let after_del = load_account_by_id(&account_id).unwrap();
+        assert!(!after_del.encrypted_sync.ciphers.iter().any(|c| c.id == "server-delta-id"));
+
+        // 4. `upsert_account` after full sync clears the delta table cleanly.
+        for op in list_pending_ops(&account_id) {
+            outbox::acknowledge(&op, None).unwrap();
+        }
+        let rec = vault.active_record.as_ref().unwrap();
+        upsert_account(rec).unwrap();
+        let delta_count_after_sync: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_cipher_deltas WHERE account_id = ?1",
+                rusqlite::params![account_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            delta_count_after_sync, 0,
+            "upsert_account must clear account_cipher_deltas atomically"
+        );
     }
 
     async fn exercise_unconfirmed_create_dedup() {

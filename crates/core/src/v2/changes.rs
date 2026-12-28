@@ -153,7 +153,7 @@ impl Plan {
 impl Session {
     pub(crate) fn plan(&self,change:ProjectChange,sync:&SyncResponse)->Result<Plan,VaultError>{
         let key_id=sync.v2.as_ref().and_then(|v|v.user_key_id.as_deref()).ok_or_else(invalid)?;
-        if self.0.context().get_symmetric_key_id(Slot::User).ok_or_else(invalid)?.to_string()!=key_id{
+        if self.store.context().get_symmetric_key_id(Slot::User).ok_or_else(invalid)?.to_string()!=key_id{
             return Err(invalid());
         }
         use ProjectChange::*;
@@ -225,7 +225,7 @@ impl Session {
         let (body,expect)=if let Some(name)=name{
             let name=name.trim();
             if name.is_empty()||name.len()>500{return Err(invalid());}
-            let encrypted:EncString=name.encrypt(&mut self.0.context(),Slot::User).checked()?;
+            let encrypted:EncString=name.encrypt(&mut self.store.context(),Slot::User).checked()?;
             (Some(json!({"name":encrypted,"encryptedByKeyId":key_id})),Expect::Folder)
         }else{(None,Expect::DeletedFolder)};
         Ok(Plan{method,path,id,body,folder:None,expect})
@@ -235,7 +235,7 @@ impl Session {
         if item.name.trim().is_empty()||item.organization_id.is_some()||!item.collection_ids.is_empty()
             || !item.attachments.is_empty()||item.deleted_date.is_some(){return Err(invalid());}
         if let Some(id)=&item.folder_id {valid_id(id)?;folder(sync,id).ok_or_else(conflict)?;}
-        let mut ctx=self.0.context();
+        let mut ctx=self.store.context();
         let (slot,wrapped,mut content,method,path,id)=if item.id.is_empty(){
             if item.revision_date.is_some()||item.archived_date.is_some(){return Err(invalid());}
             let slot=ctx.generate_symmetric_key();

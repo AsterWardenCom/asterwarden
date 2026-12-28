@@ -56,10 +56,57 @@ fn write_snapshot(tx: &Connection, id: &str, sync: &SyncResponse) -> Result<()> 
     if n != 1 {
         return Err(Error::other("Account no longer exists"));
     }
+    tx.execute(
+        "DELETE FROM account_cipher_deltas WHERE account_id=?1",
+        params![id],
+    )
+    .map_err(Error::other)?;
     Ok(())
 }
 
-// Stage only the changed cipher on the hot save path, and restore it on error.
+/// Atomically persist a single cipher upsert (`Some`) or permanent-delete tombstone (`None`)
+/// into `account_cipher_deltas` and enqueue/coalesce the pending outbox op in ONE SQLite
+/// transaction without rewriting the full `accounts.sync_json` snapshot.
+pub fn commit_cipher_delta(
+    account_id: &str,
+    cipher_id: &str,
+    cipher: Option<&crate::types::RawCipher>,
+    op_kind: &str,
+    target: Option<&str>,
+    payload: &str,
+) -> Result<()> {
+    let cipher_json = cipher.map(serde_json::to_string).transpose()?;
+    let now = Utc::now().timestamp();
+    let mut db = open_db().map_err(Error::other)?;
+    let tx = db.transaction().map_err(Error::other)?;
+    let is_demo: Option<i64> = tx
+        .query_row(
+            "SELECT is_demo FROM accounts WHERE id=?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Error::other)?;
+    let Some(is_demo) = is_demo else {
+        return Err(Error::other("Account no longer exists"));
+    };
+    tx.execute(
+        "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(account_id, cipher_id) DO UPDATE SET
+             cipher_json = excluded.cipher_json,
+             updated_at = excluded.updated_at",
+        params![account_id, cipher_id, cipher_json, now],
+    )
+    .map_err(Error::other)?;
+    if is_demo == 0 {
+        enqueue(&tx, account_id, op_kind, target, payload).map_err(Error::other)?;
+    }
+    tx.commit().map_err(Error::other)?;
+    Ok(())
+}
+
+// Persist only the changed cipher delta on the hot save path without rewriting `accounts.sync_json`.
 pub fn save_cipher(
     rec: &mut StoredAccountRecord,
     raw: crate::types::RawCipher,
@@ -67,22 +114,14 @@ pub fn save_cipher(
     payload: &str,
 ) -> Result<()> {
     let id = raw.id.clone();
+    commit_cipher_delta(&rec.id, &id, Some(&raw), kind, Some(&id), payload)?;
     let rows = &mut rec.encrypted_sync.ciphers;
-    let previous = if let Some(index) = rows.iter().position(|c| c.id == id) {
-        Some((index, std::mem::replace(&mut rows[index], raw)))
+    if let Some(index) = rows.iter().position(|c| c.id == id) {
+        rows[index] = raw;
     } else {
         rows.push(raw);
-        None
-    };
-    let result = write_change(rec, &rec.encrypted_sync, kind, Some(&id), payload);
-    if result.is_err() {
-        if let Some((index, old)) = previous {
-            rec.encrypted_sync.ciphers[index] = old;
-        } else {
-            rec.encrypted_sync.ciphers.pop();
-        }
     }
-    result
+    Ok(())
 }
 
 pub fn commit(
@@ -224,7 +263,123 @@ fn remap(tx: &Connection, account: &str, old: &str, new: &str) -> Result<()> {
         )
         .map_err(Error::other)?;
     }
+    remap_cipher_deltas(tx, account, old, new)?;
     Ok(())
+}
+
+fn remap_cipher_deltas(tx: &Connection, account: &str, old: &str, new: &str) -> Result<()> {
+    let existing: Option<Option<String>> = tx
+        .query_row(
+            "SELECT cipher_json FROM account_cipher_deltas WHERE account_id=?1 AND cipher_id=?2",
+            params![account, old],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Error::other)?;
+    if let Some(cipher_json) = existing {
+        let updated_json = match cipher_json {
+            Some(raw) => {
+                let mut body: Value = serde_json::from_str(&raw)?;
+                body["id"] = Value::from(new);
+                Some(body.to_string())
+            }
+            None => None,
+        };
+        tx.execute(
+            "DELETE FROM account_cipher_deltas WHERE account_id=?1 AND cipher_id=?2",
+            params![account, old],
+        )
+        .map_err(Error::other)?;
+        tx.execute(
+            "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id, cipher_id) DO UPDATE SET
+                 cipher_json = excluded.cipher_json,
+                 updated_at = excluded.updated_at",
+            params![account, new, updated_json, Utc::now().timestamp()],
+        )
+        .map_err(Error::other)?;
+    }
+    let mut stmt = tx
+        .prepare(
+            "SELECT cipher_id, cipher_json FROM account_cipher_deltas
+             WHERE account_id=?1 AND cipher_json IS NOT NULL AND instr(cipher_json, ?2) > 0",
+        )
+        .map_err(Error::other)?;
+    let folder_rows: Vec<(String, String)> = stmt
+        .query_map(params![account, old], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(Error::other)?
+        .collect::<std::result::Result<_, _>>()
+        .map_err(Error::other)?;
+    drop(stmt);
+    for (cid, raw) in folder_rows {
+        let mut body: Value = serde_json::from_str(&raw)?;
+        if body.get("folderId").and_then(Value::as_str) == Some(old) {
+            body["folderId"] = Value::from(new);
+            tx.execute(
+                "UPDATE account_cipher_deltas SET cipher_json=?1, updated_at=?2
+                 WHERE account_id=?3 AND cipher_id=?4",
+                params![body.to_string(), Utc::now().timestamp(), account, cid],
+            )
+            .map_err(Error::other)?;
+        }
+    }
+    Ok(())
+}
+
+/// Acknowledge a completed `create_cipher` / `create_org_cipher` operation and atomically remap
+/// `old -> new` in `pending_ops` and `account_cipher_deltas` without rewriting `accounts.sync_json`.
+pub fn acknowledge_cipher_remap(
+    op: &PendingOpRecord,
+    old: &str,
+    new: &str,
+    remapped_cipher: Option<&crate::types::RawCipher>,
+) -> Result<()> {
+    let mut db = open_db().map_err(Error::other)?;
+    let tx = db.transaction().map_err(Error::other)?;
+    let n = tx
+        .execute(
+            "DELETE FROM pending_ops WHERE account_id=?1 AND seq=?2",
+            params![op.account_id, op.seq],
+        )
+        .map_err(Error::other)?;
+    if n != 1 {
+        return Err(Error::other("Queue changed during sync"));
+    }
+    remap(&tx, &op.account_id, old, new)?;
+    let old_in_snapshot: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts, json_each(accounts.sync_json, '$.ciphers')
+             WHERE accounts.id=?1 AND json_extract(value, '$.id')=?2)",
+            params![op.account_id, old],
+            |r| r.get(0),
+        )
+        .map_err(Error::other)?;
+    if old_in_snapshot {
+        let now = Utc::now().timestamp();
+        tx.execute(
+            "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
+             VALUES (?1, ?2, NULL, ?3)
+             ON CONFLICT(account_id, cipher_id) DO UPDATE SET
+                 cipher_json = NULL,
+                 updated_at = excluded.updated_at",
+            params![op.account_id, old, now],
+        )
+        .map_err(Error::other)?;
+        if let Some(cipher) = remapped_cipher {
+            let cipher_json = serde_json::to_string(cipher)?;
+            tx.execute(
+                "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, cipher_id) DO UPDATE SET
+                     cipher_json = excluded.cipher_json,
+                     updated_at = excluded.updated_at",
+                params![op.account_id, new, cipher_json, now],
+            )
+            .map_err(Error::other)?;
+        }
+    }
+    tx.commit().map_err(Error::other)
 }
 
 pub fn acknowledge(

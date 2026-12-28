@@ -269,3 +269,187 @@ it('keeps the cache on a transient outage and revokes it on invalid_grant', asyn
     expect(local.has('aw_tokens')).toBe(false);
   } finally { vi.unstubAllGlobals(); }
 });
+
+describe('VaultEngine Match Summary Cache & Path-Sensitive URI Matching', () => {
+  it('caches exact-URL match summaries, deduplicates concurrent lookups, and preserves path-sensitive StartsWith/Exact/RegEx matching', async () => {
+    const { adapter, local } = createMemoryStorage();
+    let localGetCalls = 0;
+    const trackedAdapter: StorageAdapter = {
+      ...adapter,
+      async localGet<T>(key: string) {
+        localGetCalls++;
+        return local.get(key) as T | undefined;
+      },
+    };
+    const engine = new VaultEngine(trackedAdapter);
+    await engine.startDemo();
+
+    await engine.saveItem({
+      organizationId: null,
+      folderId: null,
+      type: CipherType.Login,
+      name: 'Corp Admin',
+      notes: '',
+      favorite: false,
+      reprompt: 0,
+      login: {
+        username: 'admin@corp.example.com',
+        password: 'P1!',
+        totp: '',
+        uris: [{ uri: 'https://corp.example.com/admin/', match: UriMatchType.StartsWith }],
+      },
+      fields: [],
+    });
+
+    await engine.saveItem({
+      organizationId: null,
+      folderId: null,
+      type: CipherType.Login,
+      name: 'Corp Exact',
+      notes: '',
+      favorite: false,
+      reprompt: 0,
+      login: {
+        username: 'exact@corp.example.com',
+        password: 'P2!',
+        totp: '',
+        uris: [{ uri: 'https://corp.example.com/exact-only', match: UriMatchType.Exact }],
+      },
+      fields: [],
+    });
+
+    await engine.saveItem({
+      organizationId: null,
+      folderId: null,
+      type: CipherType.Login,
+      name: 'Corp Regex',
+      notes: '',
+      favorite: false,
+      reprompt: 0,
+      login: {
+        username: 'regex@corp.example.com',
+        password: 'P3!',
+        totp: '',
+        uris: [{ uri: '^https://corp\\.example\\.com/regex/\\d+$', match: UriMatchType.RegularExpression }],
+      },
+      fields: [],
+    });
+
+    // Different paths on the same origin MUST remain distinct and exact
+    const adminRes = await engine.getMatchSummariesForUrl('https://corp.example.com/admin/dashboard');
+    expect(adminRes.status).toBe('unlocked');
+    expect(adminRes.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+
+    const exactRes = await engine.getMatchSummariesForUrl('https://corp.example.com/exact-only');
+    expect(exactRes.matches.map((m) => m.name)).toEqual(['Corp Exact']);
+
+    const exactQueryRes = await engine.getMatchSummariesForUrl('https://corp.example.com/exact-only?tab=2');
+    expect(exactQueryRes.matches).toEqual([]);
+
+    const regexHit = await engine.getMatchSummariesForUrl('https://corp.example.com/regex/42');
+    expect(regexHit.matches.map((m) => m.name)).toEqual(['Corp Regex']);
+
+    const regexMiss = await engine.getMatchSummariesForUrl('https://corp.example.com/regex/abc');
+    expect(regexMiss.matches).toEqual([]);
+
+    // Repeated lookup for an already-cached exact URL MUST hit cache without storage reads
+    const readsBeforeCacheHit = localGetCalls;
+    const cachedAgain = await engine.getMatchSummariesForUrl('https://corp.example.com/admin/dashboard');
+    expect(localGetCalls).toBe(readsBeforeCacheHit);
+    expect(cachedAgain.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+
+    // Mutating returned arrays/settings MUST NOT poison the cache
+    cachedAgain.matches.push({
+      id: 'fake',
+      name: 'Poison',
+      username: 'x',
+      domain: 'x',
+      hasTotp: false,
+      favorite: false,
+    });
+    const afterMutation = await engine.getMatchSummariesForUrl('https://corp.example.com/admin/dashboard');
+    expect(afterMutation.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+
+    // Concurrent lookups for the same uncached URL MUST deduplicate to a single scan
+    const readsBeforeConcurrent = localGetCalls;
+    const [c1, c2, c3] = await Promise.all([
+      engine.getMatchSummariesForUrl('https://corp.example.com/admin/users'),
+      engine.getMatchSummariesForUrl('https://corp.example.com/admin/users'),
+      engine.getMatchSummariesForUrl('https://corp.example.com/admin/users'),
+    ]);
+    expect(c1.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+    expect(c2.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+    expect(c3.matches.map((m) => m.name)).toEqual(['Corp Admin']);
+    // 1 account read + 1 settings read for a single deduplicated lookup
+    expect(localGetCalls - readsBeforeConcurrent).toBe(2);
+  });
+
+  it('invalidates the match-summary cache immediately on lock, unlock, item save/favorite/archive/delete/restore, settings change, and logout', async () => {
+    const { adapter } = createMemoryStorage();
+    const engine = new VaultEngine(adapter);
+    await engine.startDemo();
+
+    const targetUrl = 'https://cache-test.asterwarden.test/login';
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches).toEqual([]);
+
+    // 1. saveItem invalidates cache
+    const afterSave = await engine.saveItem({
+      organizationId: null,
+      folderId: null,
+      type: CipherType.Login,
+      name: 'Cache Test Login',
+      notes: '',
+      favorite: false,
+      reprompt: 0,
+      login: {
+        username: 'user@cache-test.asterwarden.test',
+        password: 'Secret123!',
+        totp: '',
+        uris: [{ uri: targetUrl, match: UriMatchType.Exact }],
+      },
+      fields: [],
+    });
+    const saved = afterSave.items.find((i) => i.name === 'Cache Test Login')!;
+    const afterSaveMatch = await engine.getMatchSummariesForUrl(targetUrl);
+    expect(afterSaveMatch.matches.length).toBe(1);
+    expect(afterSaveMatch.matches[0].favorite).toBe(false);
+
+    // 2. toggleFavorite invalidates cache
+    await engine.toggleFavorite(saved.id);
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches[0].favorite).toBe(true);
+
+    // 3. setArchived invalidates cache
+    await engine.setArchived(saved.id, true);
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches).toEqual([]);
+    await engine.setArchived(saved.id, false);
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches.length).toBe(1);
+
+    // 4. deleteItem & restoreItem invalidate cache
+    await engine.deleteItem(saved.id);
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches).toEqual([]);
+    await engine.restoreItem(saved.id);
+    expect((await engine.getMatchSummariesForUrl(targetUrl)).matches.length).toBe(1);
+
+    // 5. updateSettings invalidates cache
+    await engine.updateSettings({ showBadgeCount: false });
+    const afterSettings = await engine.getMatchSummariesForUrl(targetUrl);
+    expect(afterSettings.settings.showBadgeCount).toBe(false);
+
+    // 6. lock() invalidates cache and clears plaintext summaries; unlock restores them
+    await engine.lock();
+    const whileLocked = await engine.getMatchSummariesForUrl(targetUrl);
+    expect(whileLocked.status).toBe('locked');
+    expect(whileLocked.matches).toEqual([]);
+
+    await engine.unlock(DEMO_MASTER_PASSWORD);
+    const afterUnlock = await engine.getMatchSummariesForUrl(targetUrl);
+    expect(afterUnlock.status).toBe('unlocked');
+    expect(afterUnlock.matches.length).toBe(1);
+
+    // 7. logout() invalidates cache
+    await engine.logout();
+    const afterLogout = await engine.getMatchSummariesForUrl(targetUrl);
+    expect(afterLogout.status).toBe('logged_out');
+    expect(afterLogout.matches).toEqual([]);
+  });
+});

@@ -47,7 +47,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.asterwarden.android.BuildConfig
 import dev.asterwarden.android.core.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -708,26 +711,37 @@ fun SendScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        var fName = "file"
-        var fSize = 0L
-        runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (cursor.moveToFirst()) {
-                    if (nameIdx >= 0) fName = cursor.getString(nameIdx) ?: fName
-                    if (sizeIdx >= 0) fSize = cursor.getLong(sizeIdx)
+        scope.launch {
+            val (fName, fSize) = withContext(Dispatchers.IO) {
+                var resolvedName = "file"
+                var resolvedSize = 0L
+                runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (cursor.moveToFirst()) {
+                            if (nameIdx >= 0) resolvedName = cursor.getString(nameIdx) ?: resolvedName
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) resolvedSize = cursor.getLong(sizeIdx)
+                        }
+                    }
                 }
+                resolvedName to resolvedSize
             }
+            if (fSize > 100L * 1024L * 1024L) {
+                onToast(i18n.l("文件大小超过 100 MB 限制", "File exceeds 100 MB limit"))
+                return@launch
+            }
+            selectedFileUri = uri
+            selectedFileName = fName
+            selectedFileSize = fSize
+            if (name.isBlank()) name = fName
         }
-        if (fSize > 100L * 1024L * 1024L) {
-            onToast(i18n.l("文件大小超过 100 MB 限制", "File exceeds 100 MB limit"))
-            return@rememberLauncherForActivityResult
-        }
-        selectedFileUri = uri
-        selectedFileName = fName
-        selectedFileSize = fSize
-        if (name.isBlank()) name = fName
     }
 
     val filteredSends = remember(snapshot.sends, searchQuery) {
@@ -869,17 +883,33 @@ fun SendScreen(
                                     val maxV = maxViews.trim().toIntOrNull()?.takeIf { it > 0 }
                                     val pwd = password.ifBlank { null }
                                     val nts = notes.trim().ifBlank { null }
-                                    runCatching {
-                                        if (isFile) {
+                                    try {
+                                        val snap = if (isFile) {
                                             val uri = selectedFileUri!!
-                                            val tempFile = withContext(Dispatchers.IO) {
-                                                val tmp = File(context.cacheDir, "send_upload_${System.currentTimeMillis()}.tmp")
-                                                context.contentResolver.openInputStream(uri)?.use { input ->
-                                                    tmp.outputStream().use { output -> input.copyTo(output) }
-                                                } ?: throw RuntimeException(i18n.l("无法读取所选文件", "Cannot read selected file"))
-                                                tmp
-                                            }
+                                            val maxSendBytes = 100L * 1024L * 1024L
+                                            val cannotReadMsg = i18n.l("无法读取所选文件", "Cannot read selected file")
+                                            val tooLargeMsg = i18n.l("文件大小超过 100 MB 限制", "File exceeds 100 MB limit")
+                                            val tempFile = File(context.cacheDir, "send_upload_${System.currentTimeMillis()}.tmp")
                                             try {
+                                                withContext(Dispatchers.IO) {
+                                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                                        tempFile.outputStream().use { output ->
+                                                            val buf = ByteArray(16 * 1024)
+                                                            var total = 0L
+                                                            while (true) {
+                                                                ensureActive()
+                                                                val n = input.read(buf)
+                                                                if (n < 0) break
+                                                                total += n
+                                                                if (total > maxSendBytes) {
+                                                                    throw java.io.IOException(tooLargeMsg)
+                                                                }
+                                                                output.write(buf, 0, n)
+                                                            }
+                                                            output.flush()
+                                                        }
+                                                    } ?: throw RuntimeException(cannotReadMsg)
+                                                }
                                                 NativeBridge.createFileSend(
                                                     name = name.trim(),
                                                     fileName = selectedFileName.ifBlank { "file.bin" },
@@ -891,7 +921,9 @@ fun SendScreen(
                                                     hideEmail = hideEmail,
                                                 )
                                             } finally {
-                                                tempFile.delete()
+                                                withContext(NonCancellable + Dispatchers.IO) {
+                                                    tempFile.delete()
+                                                }
                                             }
                                         } else {
                                             NativeBridge.createTextSend(
@@ -905,7 +937,6 @@ fun SendScreen(
                                                 hideEmail = hideEmail,
                                             )
                                         }
-                                    }.onSuccess { snap ->
                                         onSnapshotUpdated(snap)
                                         snap.sends.firstOrNull()?.shareUrl?.takeIf { it.isNotBlank() }?.let { url ->
                                             onCopySecret(i18n.l("Send 分享链接", "Send Link"), url)
@@ -913,10 +944,13 @@ fun SendScreen(
                                         resetForm()
                                         composerMode = null
                                         onToast(i18n.l("Send 已创建并复制链接", "Send created & link copied"))
-                                    }.onFailure {
-                                        onToast(i18n.localizeError(it.message))
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        onToast(i18n.localizeError(e.message))
+                                    } finally {
+                                        busy = false
                                     }
-                                    busy = false
                                 }
                             },
                         ) {

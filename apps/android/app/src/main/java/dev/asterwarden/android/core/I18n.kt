@@ -1,41 +1,80 @@
 package dev.asterwarden.android.core
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 object I18nCatalog {
+    private val CATALOG_LOCALES = setOf("zh-TW", "ja", "ko", "es", "fr", "de")
+
+    @Volatile
+    private var appContext: Context? = null
+
     @Volatile
     private var entries: Map<String, Map<String, String>> = emptyMap()
+
     @Volatile
     private var initialized = false
 
+    private val loadLock = Any()
+    private val preloadInFlight = AtomicBoolean(false)
+    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun ensureInitialized(context: Context) {
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
         if (initialized) return
-        synchronized(this) {
+        if (preloadInFlight.compareAndSet(false, true)) {
+            preloadScope.launch {
+                try {
+                    loadSyncIfNeeded(ctx)
+                } finally {
+                    preloadInFlight.set(false)
+                }
+            }
+        }
+    }
+
+    private fun loadSyncIfNeeded(contextOverride: Context? = null) {
+        if (initialized) return
+        val ctx = contextOverride ?: appContext ?: return
+        synchronized(loadLock) {
             if (initialized) return
-            runCatching {
-                val raw = context.assets.open("i18n-catalog.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val parsed = runCatching {
+                val raw = ctx.assets.open("i18n-catalog.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val root = Json.parseToJsonElement(raw).jsonObject
-                val parsed = HashMap<String, Map<String, String>>(root.size)
+                val map = HashMap<String, Map<String, String>>(root.size)
                 for ((enKey, elem) in root) {
                     val locObj = elem.jsonObject
                     val locMap = HashMap<String, String>(locObj.size)
                     for ((loc, v) in locObj) {
                         locMap[loc] = v.jsonPrimitive.content
                     }
-                    parsed[enKey] = locMap
+                    map[enKey] = locMap
                 }
+                map
+            }.getOrNull()
+            if (parsed != null) {
                 entries = parsed
+                initialized = true
             }
-            initialized = true
         }
     }
 
     fun lookup(locale: String, en: String, zh: String): String? {
-        return entries[en]?.get(locale) ?: entries[zh]?.get(locale)
+        if (locale == "en" || locale == "zh-CN") return null
+        if (!initialized && locale in CATALOG_LOCALES) {
+            loadSyncIfNeeded()
+        }
+        val current = entries
+        return current[en]?.get(locale) ?: current[zh]?.get(locale)
     }
 }
 
