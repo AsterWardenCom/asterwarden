@@ -13,8 +13,8 @@ android {
         applicationId = "dev.asterwarden.android"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10201
-        versionName = "1.2.1"
+        versionCode = 10300
+        versionName = "1.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

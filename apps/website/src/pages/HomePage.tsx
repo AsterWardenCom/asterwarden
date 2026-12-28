@@ -609,7 +609,7 @@ export const HomePage: React.FC = () => {
                 <h3 className="text-base font-bold">Android</h3>
               </div>
               <p className="mt-2 min-h-[40px] text-xs leading-relaxed text-slate-400">
-                {L('原生 Jetpack Compose + Rust FFI · 系统自动填充 & CXP', 'Native Compose + Rust FFI · Autofill, Passkeys & CXP')}
+                {L('原生 Jetpack Compose + Rust FFI · 自动填充、Passkeys & CXP', 'Native Compose + Rust FFI · Autofill, Passkeys & CXP')}
               </p>
               <div className="mt-5 flex flex-col gap-2">
                 <Button

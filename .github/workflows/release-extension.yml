@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.2.1)'
+        description: 'Release tag version (e.g. v1.3.0)'
         required: true
-        default: 'v1.2.1'
+        default: 'v1.3.0'
       publish_release:
         description: 'Attach .zip to GitHub Release (uncheck for artifact-only build)'
         type: boolean

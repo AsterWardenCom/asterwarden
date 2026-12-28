@@ -2,6 +2,29 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.0] - 2026-12-28
+
+### Added
+- **Default Native V2 Releases Across All Platforms**: Enabled `v2-create` by default across `asterwarden-core`, `asterwarden-ipc`, `asterwarden-engine`, `asterwarden-cli`, and `asterwarden-mobile-ffi`, and updated all release workflows and Android FFI build scripts to compile and report verified `v2Read`/`v2Write` capabilities.
+- **Full Android 14+ Credential Manager Provider**: Implemented complete system password and ES256 P-256 Passkey (`Get` & `Create`) handling via `AsterCredentialProviderActivity`, `PasskeyCrypto`, and Rust FIDO2 credential decryption/encryption with zeroization.
+- **Android Encrypted JSON Import**: Added password-protected Bitwarden encrypted JSON detection and decryption prompt on Android alongside strict export output-stream verification.
+- **CLI V2 Write Parity**: Unified `aw` CLI create, edit, delete, restore, and folder mutations through the V2 `ProjectChange` pipeline alongside Desktop.
+- **CI Rust Feature Matrix**: Added automated `--locked` CI test coverage across `v2-create` (default), `--no-default-features` (V1-only), and `--no-default-features --features v2-preview` (V2 read-only).
+
+### Security & Data Integrity
+- **Lossless Bitwarden JSON Round-Trip**: Preserved all 4 custom field types and `linkedId`, per-URI `match` policies, all 18 identity fields, folder mappings, `archivedDate`, `passwordHistory`, and `fido2Credentials` across plaintext and password-protected JSON export/import, and reported accurate Chrome CSV exported/skipped counts.
+- **Strict 6-Mode URI Matching & Archived/Trash Exclusion**: Enforced Bitwarden's 6 URI match modes (including `Never`, two-level public suffix handling, and strict `androidapp://` package matching) while excluding archived and trashed items from autofill suggestions.
+- **Monotonic-Clock Auto-Lock in Rust FFI (Android)**: Moved Android background timeout enforcement into `crates/mobile-ffi` using monotonic `Instant` clocks checked on every sensitive FFI, Autofill, and Credential Manager entry point.
+- **Sync Concurrency, Dedup & Safety Guards**: Added `lastKnownRevisionDate` optimistic concurrency checks on V1 and V2 organization updates, paused blind V1 create retries after uncertain transport errors (`UNCONFIRMED_CREATE`), added per-item batch import reporting, blocked unsafe V2 personal-to-org transfers when passkeys/attachments/password history would be dropped, persisted non-secret unconfirmed V2 write markers, surfaced partial-decrypt warnings across Desktop/Extension/Android (blocking degraded full exports by default), enforced read-only guards centrally in `VaultService`, and kept sticky conflict/unconfirmed resolution banners inside the Desktop item editor.
+- **Session & Lock Stability**: Prevented Extension background sync/badge refreshes from extending auto-lock alarms, decoupled the Extension popup visibility port from i18n state changes, preserved `lock_epoch` across in-place V2 sync refreshes so active SSH Agent approvals are not disrupted, and validated `deleted_date` before permanent deletion.
+
+### Performance
+- **Virtualized Large-Vault Lists (Desktop & Extension)**: Replaced full-list DOM rendering with zero-dependency virtualized lists and precomputed search indexes on Desktop, and removed the 200-item display cap in the Browser Extension with full keyboard navigation.
+- **Active-Tab-First Badge Cache (Extension)**: Scoped badge refresh queries to active tabs with exact-URL deduplication and bounded in-memory match caching invalidated immediately on vault state transitions.
+- **V2 Decrypt Cache & Narrower Lock Scope**: Added session-scoped, zeroized-on-drop personal V2 cipher decryption caching and moved V2 verification/decryption outside the `VaultService` mutex during writes.
+- **V1 Incremental SQLite Cipher Deltas**: Added an atomic `account_cipher_deltas` table so single-item V1 local edits no longer re-serialize the entire `sync_json` snapshot.
+- **Android Main-Thread IO Offloading**: Offloaded SAF import/export/attachment/Send file operations to `Dispatchers.IO` with a 50 MiB import cap and non-blocking retryable i18n catalog loading.
+
 ## [1.2.1] - 2026-12-28
 
 ### Improved
