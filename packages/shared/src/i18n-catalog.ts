@@ -9106,5 +9106,549 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "La migración de cifrado de cuenta y los ajustes avanzados de la bóveda se gestionan en la bóveda web.",
     "fr": "La migration du chiffrement de compte et les paramètres avancés du coffre peuvent être gérés dans le coffre web.",
     "de": "Die Migration der Kontoverschlüsselung und erweiterte Tresoreinstellungen können im Web-Tresor verwaltet werden."
+  },
+  "App / Team ID": {
+    "zh-TW": "應用 / 團隊識別碼",
+    "ja": "アプリ / チーム ID",
+    "ko": "앱 / 팀 ID",
+    "es": "ID de app / equipo",
+    "fr": "ID d'application / d'équipe",
+    "de": "App- / Team-ID"
+  },
+  "Key Alias / ID": {
+    "zh-TW": "金鑰別名 / ID",
+    "ja": "キー別名 / ID",
+    "ko": "키 별칭 / ID",
+    "es": "Alias / ID de clave",
+    "fr": "Alias / ID de clé",
+    "de": "Schlüssel-Alias / ID"
+  },
+  "Key Password (Optional)": {
+    "zh-TW": "金鑰密碼（選填）",
+    "ja": "キーパスワード（任意）",
+    "ko": "키 비밀번호 (선택)",
+    "es": "Contraseña de clave (opcional)",
+    "fr": "Mot de passe de clé (facultatif)",
+    "de": "Schlüsselpasswort (optional)"
+  },
+  "Private Key / PEM / Base64 (Optional)": {
+    "zh-TW": "私鑰 / PEM / Base64（選填）",
+    "ja": "秘密鍵 / PEM / Base64（任意）",
+    "ko": "개인 키 / PEM / Base64 (선택)",
+    "es": "Clave privada / PEM / Base64 (opcional)",
+    "fr": "Clé privée / PEM / Base64 (facultatif)",
+    "de": "Privater Schlüssel / PEM / Base64 (optional)"
+  },
+  "-----BEGIN PRIVATE KEY----- or Base64 (or attach cert files after saving)": {
+    "zh-TW": "-----BEGIN PRIVATE KEY----- 或 CI Base64（亦可儲存後上傳加密附件）",
+    "ja": "-----BEGIN PRIVATE KEY----- または Base64（保存後に証明書ファイルを添付することも可能）",
+    "ko": "-----BEGIN PRIVATE KEY----- 또는 Base64 (저장 후 인증서 파일 첨부 가능)",
+    "es": "-----BEGIN PRIVATE KEY----- o Base64 (o adjunta archivos de certificado tras guardar)",
+    "fr": "-----BEGIN PRIVATE KEY----- ou Base64 (ou joignez les certificats après enregistrement)",
+    "de": "-----BEGIN PRIVATE KEY----- oder Base64 (oder Zertifikate nach dem Speichern anhängen)"
+  },
+  "Package Name": {
+    "zh-TW": "應用程式套件名稱 (Package Name)",
+    "ja": "パッケージ名 (Package Name)",
+    "ko": "패키지 이름 (Package Name)",
+    "es": "Nombre del paquete",
+    "fr": "Nom du paquet",
+    "de": "Paketname"
+  },
+  "Key Alias": {
+    "zh-TW": "金鑰別名 (Key Alias)",
+    "ja": "キー別名 (Key Alias)",
+    "ko": "키 별칭 (Key Alias)",
+    "es": "Alias de clave",
+    "fr": "Alias de clé",
+    "de": "Schlüssel-Alias"
+  },
+  "Keystore Password": {
+    "zh-TW": "Keystore 密碼",
+    "ja": "Keystore パスワード",
+    "ko": "Keystore 비밀번호",
+    "es": "Contraseña de Keystore",
+    "fr": "Mot de passe Keystore",
+    "de": "Keystore-Passwort"
+  },
+  "storePassword (.jks / .keystore)": {
+    "zh-TW": "storePassword（.jks / .keystore）",
+    "ja": "storePassword（.jks / .keystore）",
+    "ko": "storePassword (.jks / .keystore)",
+    "es": "storePassword (.jks / .keystore)",
+    "fr": "storePassword (.jks / .keystore)",
+    "de": "storePassword (.jks / .keystore)"
+  },
+  "keyPassword (leave blank if same as keystore)": {
+    "zh-TW": "keyPassword（與 Keystore 密碼相同時可留空）",
+    "ja": "keyPassword（Keystore と同じ場合は空欄可）",
+    "ko": "keyPassword (Keystore 비밀번호와 같으면 비워 두세요)",
+    "es": "keyPassword (déjalo vacío si coincide con Keystore)",
+    "fr": "keyPassword (laissez vide si identique au Keystore)",
+    "de": "keyPassword (leer lassen, wenn identisch mit Keystore)"
+  },
+  "SHA-256 Signing Fingerprint": {
+    "zh-TW": "SHA-256 簽章指紋",
+    "ja": "SHA-256 署名フィンガープリント",
+    "ko": "SHA-256 서명 지문",
+    "es": "Huella digital de firma SHA-256",
+    "fr": "Empreinte de signature SHA-256",
+    "de": "SHA-256-Signatur-Fingerabdruck"
+  },
+  "AA:BB:CC:... (Play Console / store verification)": {
+    "zh-TW": "AA:BB:CC:...（Google Play / 應用商店核驗）",
+    "ja": "AA:BB:CC:...（Play Console / ストア検証用）",
+    "ko": "AA:BB:CC:... (Play Console / 스토어 검증용)",
+    "es": "AA:BB:CC:... (verificación de Play Console / tienda)",
+    "fr": "AA:BB:CC:... (vérification Play Console / boutique)",
+    "de": "AA:BB:CC:... (Play Console / Store-Verifizierung)"
+  },
+  "Keystore Base64 (Optional)": {
+    "zh-TW": "Keystore Base64（選填）",
+    "ja": "Keystore Base64（任意）",
+    "ko": "Keystore Base64 (선택)",
+    "es": "Keystore Base64 (opcional)",
+    "fr": "Keystore Base64 (facultatif)",
+    "de": "Keystore Base64 (optional)"
+  },
+  "Base64 for CI (or upload .jks as an encrypted attachment after saving)": {
+    "zh-TW": "CI 用 Base64（建議儲存後直接上傳 .jks 加密附件）",
+    "ja": "CI 用 Base64（保存後に .jks を暗号化添付ファイルとしてアップロード推奨）",
+    "ko": "CI용 Base64 (저장 후 .jks 파일을 암호화 첨부 파일로 업로드 권장)",
+    "es": "Base64 para CI (o sube el .jks como adjunto cifrado tras guardar)",
+    "fr": "Base64 pour CI (ou téléversez .jks en pièce jointe chiffrée après enregistrement)",
+    "de": "Base64 für CI (oder .jks nach dem Speichern als verschlüsselten Anhang hochladen)"
+  },
+  ".p12 Certificate Password": {
+    "zh-TW": ".p12 憑證密碼",
+    "ja": ".p12 証明書パスワード",
+    "ko": ".p12 인증서 비밀번호",
+    "es": "Contraseña de certificado .p12",
+    "fr": "Mot de passe du certificat .p12",
+    "de": ".p12-Zertifikatspasswort"
+  },
+  "Export password protecting the .p12 certificate": {
+    "zh-TW": "匯出 .p12 憑證時設定的保護密碼",
+    "ja": ".p12 証明書をエクスポートする際に設定した保護パスワード",
+    "ko": ".p12 인증서 내보내기 보호 비밀번호",
+    "es": "Contraseña de exportación que protege el certificado .p12",
+    "fr": "Mot de passe d'exportation protégeant le certificat .p12",
+    "de": "Exportpasswort zum Schutz des .p12-Zertifikats"
+  },
+  "App-Specific / Notary Password (Optional)": {
+    "zh-TW": "專用密碼 / 公證口令（選填）",
+    "ja": "App 用パスワード / 公証パスワード（任意）",
+    "ko": "앱 암호 / 공증 비밀번호 (선택)",
+    "es": "Contraseña específica de app / notarización (opcional)",
+    "fr": "Mot de passe spécifique / notarisation (facultatif)",
+    "de": "App-spezifisches / Notarisierungs-Passwort (optional)"
+  },
+  "Apple ID app-specific or notarization password (optional)": {
+    "zh-TW": "Apple ID 專用密碼或公證口令（選填）",
+    "ja": "Apple ID の App 用パスワードまたは公証パスワード（任意）",
+    "ko": "Apple ID 앱 암호 또는 공증 비밀번호 (선택)",
+    "es": "Contraseña específica de Apple ID o de notarización (opcional)",
+    "fr": "Mot de passe spécifique Apple ID ou de notarisation (facultatif)",
+    "de": "Apple-ID-App-Passwort oder Notarisierungspasswort (optional)"
+  },
+  "Certificate SHA-256 Fingerprint": {
+    "zh-TW": "憑證 SHA-256 指紋",
+    "ja": "証明書 SHA-256 フィンガープリント",
+    "ko": "인증서 SHA-256 지문",
+    "es": "Huella digital SHA-256 del certificado",
+    "fr": "Empreinte SHA-256 du certificat",
+    "de": "Zertifikats-SHA-256-Fingerabdruck"
+  },
+  ".p8 Private Key / Base64 (Optional)": {
+    "zh-TW": ".p8 私鑰 / Base64（選填）",
+    "ja": ".p8 秘密鍵 / Base64（任意）",
+    "ko": ".p8 개인 키 / Base64 (선택)",
+    "es": "Clave privada .p8 / Base64 (opcional)",
+    "fr": "Clé privée .p8 / Base64 (facultatif)",
+    "de": ".p8 Privater Schlüssel / Base64 (optional)"
+  },
+  "-----BEGIN PRIVATE KEY----- (attach .p12 / .mobileprovision after saving)": {
+    "zh-TW": "-----BEGIN PRIVATE KEY-----（.p12 / .mobileprovision 建議儲存後上傳附件）",
+    "ja": "-----BEGIN PRIVATE KEY-----（.p12 / .mobileprovision は保存後に添付推奨）",
+    "ko": "-----BEGIN PRIVATE KEY----- (.p12 / .mobileprovision은 저장 후 첨부 권장)",
+    "es": "-----BEGIN PRIVATE KEY----- (adjunta .p12 / .mobileprovision tras guardar)",
+    "fr": "-----BEGIN PRIVATE KEY----- (joignez .p12 / .mobileprovision après enregistrement)",
+    "de": "-----BEGIN PRIVATE KEY----- (.p12 / .mobileprovision nach dem Speichern anhängen)"
+  },
+  "Publisher / Subject (CN)": {
+    "zh-TW": "發布者主體 (Subject CN)",
+    "ja": "発行者 / サブジェクト (CN)",
+    "ko": "게시자 / 주체 (CN)",
+    "es": "Editor / Sujeto (CN)",
+    "fr": "Éditeur / Sujet (CN)",
+    "de": "Herausgeber / Subject (CN)"
+  },
+  "Cert Name / Serial": {
+    "zh-TW": "憑證名稱 / 序號",
+    "ja": "証明書名 / シリアル番号",
+    "ko": "인증서 이름 / 일련번호",
+    "es": "Nombre / serie del certificado",
+    "fr": "Nom / numéro de série du certificat",
+    "de": "Zertifikatsname / Seriennummer"
+  },
+  "Certificate container name or serial number": {
+    "zh-TW": "憑證容器名稱或序號",
+    "ja": "証明書コンテナー名またはシリアル番号",
+    "ko": "인증서 컨테이너 이름 또는 일련번호",
+    "es": "Nombre del contenedor o número de serie del certificado",
+    "fr": "Nom du conteneur ou numéro de série du certificat",
+    "de": "Zertifikatscontainername oder Seriennummer"
+  },
+  ".pfx / .p12 Password": {
+    "zh-TW": ".pfx / .p12 密碼",
+    "ja": ".pfx / .p12 パスワード",
+    "ko": ".pfx / .p12 비밀번호",
+    "es": "Contraseña .pfx / .p12",
+    "fr": "Mot de passe .pfx / .p12",
+    "de": ".pfx- / .p12-Passwort"
+  },
+  ".pfx certificate password": {
+    "zh-TW": ".pfx 憑證保護密碼",
+    "ja": ".pfx 証明書保護パスワード",
+    "ko": ".pfx 인증서 보호 비밀번호",
+    "es": "Contraseña del certificado .pfx",
+    "fr": "Mot de passe du certificat .pfx",
+    "de": ".pfx-Zertifikatspasswort"
+  },
+  "Hardware Token PIN (Optional)": {
+    "zh-TW": "硬體權杖 PIN（選填）",
+    "ja": "ハードウェアトークン PIN（任意）",
+    "ko": "하드웨어 토큰 PIN (선택)",
+    "es": "PIN de token de hardware (opcional)",
+    "fr": "PIN du jeton matériel (facultatif)",
+    "de": "Hardware-Token-PIN (optional)"
+  },
+  "EV code-signing token / HSM PIN (optional)": {
+    "zh-TW": "EV 程式碼簽章 UKey / HSM PIN（選填）",
+    "ja": "EV コード署名トークン / HSM PIN（任意）",
+    "ko": "EV 코드 서명 토큰 / HSM PIN (선택)",
+    "es": "PIN de token EV / HSM de firma de código (opcional)",
+    "fr": "PIN du jeton EV / HSM de signature de code (facultatif)",
+    "de": "EV-Code-Signing-Token- / HSM-PIN (optional)"
+  },
+  "Thumbprint / SHA-256": {
+    "zh-TW": "憑證指紋 (Thumbprint / SHA-256)",
+    "ja": "サムプリント / SHA-256",
+    "ko": "지문 (Thumbprint / SHA-256)",
+    "es": "Huella digital / SHA-256",
+    "fr": "Empreinte / SHA-256",
+    "de": "Fingerabdruck / SHA-256"
+  },
+  "Certificate Base64 / PEM (Optional)": {
+    "zh-TW": "憑證 Base64 / PEM（選填）",
+    "ja": "証明書 Base64 / PEM（任意）",
+    "ko": "인증서 Base64 / PEM (선택)",
+    "es": "Certificado Base64 / PEM (opcional)",
+    "fr": "Certificat Base64 / PEM (facultatif)",
+    "de": "Zertifikat Base64 / PEM (optional)"
+  },
+  "Base64 / PEM (attach .pfx after saving)": {
+    "zh-TW": "Base64 / PEM（.pfx 建議儲存後上傳加密附件）",
+    "ja": "Base64 / PEM（.pfx は保存後に暗号化添付推奨）",
+    "ko": "Base64 / PEM (.pfx는 저장 후 암호화 첨부 권장)",
+    "es": "Base64 / PEM (adjunta .pfx tras guardar)",
+    "fr": "Base64 / PEM (joignez .pfx après enregistrement)",
+    "de": "Base64 / PEM (.pfx nach dem Speichern anhängen)"
+  },
+  "User ID / Email": {
+    "zh-TW": "使用者識別 (UID / 電子郵件)",
+    "ja": "ユーザー ID / メール",
+    "ko": "사용자 ID / 이메일",
+    "es": "ID de usuario / correo",
+    "fr": "ID utilisateur / e-mail",
+    "de": "Benutzer-ID / E-Mail"
+  },
+  "Key ID": {
+    "zh-TW": "金鑰 ID (Key ID)",
+    "ja": "キー ID (Key ID)",
+    "ko": "키 ID (Key ID)",
+    "es": "ID de clave",
+    "fr": "ID de clé",
+    "de": "Schlüssel-ID"
+  },
+  "Primary Key Passphrase": {
+    "zh-TW": "主私鑰口令 (Passphrase)",
+    "ja": "マスター秘密鍵パスフレーズ",
+    "ko": "기본 개인 키 암호 구문",
+    "es": "Frase de paso de la clave principal",
+    "fr": "Phrase secrète de la clé principale",
+    "de": "Passphrase des Hauptschlüssels"
+  },
+  "GPG primary private key passphrase": {
+    "zh-TW": "GPG 主私鑰保護口令",
+    "ja": "GPG マスター秘密鍵のパスフレーズ",
+    "ko": "GPG 기본 개인 키 암호 구문",
+    "es": "Frase de paso de la clave privada principal GPG",
+    "fr": "Phrase secrète de la clé privée principale GPG",
+    "de": "Passphrase des GPG-Hauptschlüssels"
+  },
+  "Subkey Passphrase (Optional)": {
+    "zh-TW": "子金鑰口令（選填）",
+    "ja": "サブキーパスフレーズ（任意）",
+    "ko": "하위 키 암호 구문 (선택)",
+    "es": "Frase de paso de subclave (opcional)",
+    "fr": "Phrase secrète de sous-clé (facultatif)",
+    "de": "Unterschlüssel-Passphrase (optional)"
+  },
+  "If subkey uses a separate passphrase": {
+    "zh-TW": "如子金鑰使用獨立口令",
+    "ja": "サブキーに別のパスフレーズを使用している場合",
+    "ko": "하위 키에 별도 암호 구문을 사용하는 경우",
+    "es": "Si la subclave usa una frase de paso distinta",
+    "fr": "Si la sous-clé utilise une phrase secrète distincte",
+    "de": "Falls der Unterschlüssel eine eigene Passphrase nutzt"
+  },
+  "40-character GPG hex fingerprint": {
+    "zh-TW": "40 位十六進位 GPG 指紋",
+    "ja": "40 桁の GPG 16 進フィンガープリント",
+    "ko": "40자리 16진수 GPG 지문",
+    "es": "Huella hexadecimal GPG de 40 caracteres",
+    "fr": "Empreinte hexadécimale GPG de 40 caractères",
+    "de": "40-stelliger GPG-Hex-Fingerabdruck"
+  },
+  "ASCII-Armored Private Key (Optional)": {
+    "zh-TW": "ASCII 私鑰區塊（選填）",
+    "ja": "ASCII アーマー秘密鍵（任意）",
+    "ko": "ASCII 아머 개인 키 (선택)",
+    "es": "Clave privada ASCII-armored (opcional)",
+    "fr": "Clé privée ASCII-armored (facultatif)",
+    "de": "ASCII-armored privater Schlüssel (optional)"
+  },
+  "Domain / Common Name (CN)": {
+    "zh-TW": "網域 / 通用名稱 (CN / SAN)",
+    "ja": "ドメイン / コモンネーム (CN)",
+    "ko": "도메인 / 일반 이름 (CN)",
+    "es": "Dominio / Nombre común (CN)",
+    "fr": "Domaine / Nom commun (CN)",
+    "de": "Domain / Common Name (CN)"
+  },
+  "CA / Serial Number": {
+    "zh-TW": "簽發機構 / 序號 (CA)",
+    "ja": "認証局 / シリアル番号 (CA)",
+    "ko": "인증 기관 / 일련번호 (CA)",
+    "es": "CA / Número de serie",
+    "fr": "AC / Numéro de série",
+    "de": "CA / Seriennummer"
+  },
+  "Private Key / PKCS#12 Password (Optional)": {
+    "zh-TW": "私鑰 / PKCS#12 密碼（選填）",
+    "ja": "秘密鍵 / PKCS#12 パスワード（任意）",
+    "ko": "개인 키 / PKCS#12 비밀번호 (선택)",
+    "es": "Contraseña de clave privada / PKCS#12 (opcional)",
+    "fr": "Mot de passe de clé privée / PKCS#12 (facultatif)",
+    "de": "Passwort für privaten Schlüssel / PKCS#12 (optional)"
+  },
+  "Leave blank if private key is unencrypted": {
+    "zh-TW": "未加密私鑰可留空",
+    "ja": "秘密鍵が未暗号化の場合は空欄可",
+    "ko": "개인 키가 암호화되지 않은 경우 비워 두세요",
+    "es": "Déjalo vacío si la clave privada no está cifrada",
+    "fr": "Laissez vide si la clé privée n'est pas chiffrée",
+    "de": "Leer lassen, falls der private Schlüssel unverschlüsselt ist"
+  },
+  "Secondary Passphrase (Optional)": {
+    "zh-TW": "備用口令（選填）",
+    "ja": "予備パスフレーズ（任意）",
+    "ko": "보조 암호 구문 (선택)",
+    "es": "Frase de paso secundaria (opcional)",
+    "fr": "Phrase secrète secondaire (facultatif)",
+    "de": "Sekundäre Passphrase (optional)"
+  },
+  "Private Key / Chain PEM (Optional)": {
+    "zh-TW": "私鑰 / 憑證鏈 PEM（選填）",
+    "ja": "秘密鍵 / 証明書チェーン PEM（任意）",
+    "ko": "개인 키 / 인증서 체인 PEM (선택)",
+    "es": "Clave privada / cadena PEM (opcional)",
+    "fr": "Clé privée / chaîne PEM (facultatif)",
+    "de": "Privater Schlüssel / Zertifikatskette PEM (optional)"
+  },
+  "Binary certificate files (.jks, .p12, .p8, .pfx, .mobileprovision) can be uploaded via Encrypted Attachments in the item detail view after saving.": {
+    "zh-TW": "二進位憑證檔案（.jks / .p12 / .p8 / .pfx / .mobileprovision）可在儲存後直接透過詳情頁「加密附件」上傳。",
+    "ja": "バイナリ証明書ファイル（.jks / .p12 / .p8 / .pfx / .mobileprovision）は保存後に詳細画面の「暗号化添付ファイル」からアップロードできます。",
+    "ko": "바이너리 인증서 파일(.jks, .p12, .p8, .pfx, .mobileprovision)은 저장 후 상세 화면의 '암호화 첨부 파일'에서 업로드할 수 있습니다.",
+    "es": "Los archivos de certificado binarios (.jks, .p12, .p8, .pfx, .mobileprovision) pueden subirse desde Adjuntos cifrados en la vista de detalles tras guardar.",
+    "fr": "Les fichiers de certificat binaires (.jks, .p12, .p8, .pfx, .mobileprovision) peuvent être téléversés via Pièces jointes chiffrées dans les détails après enregistrement.",
+    "de": "Binäre Zertifikatsdateien (.jks, .p12, .p8, .pfx, .mobileprovision) können nach dem Speichern über Verschlüsselte Anhänge in der Detailansicht hochgeladen werden."
+  },
+  "Pick date": {
+    "zh-TW": "選擇日期",
+    "ja": "日付を選択",
+    "ko": "날짜 선택",
+    "es": "Elegir fecha",
+    "fr": "Choisir une date",
+    "de": "Datum auswählen"
+  },
+  "Back to password login": {
+    "zh-TW": "返回密碼登入",
+    "ja": "パスワードログインに戻る",
+    "ko": "비밀번호 로그인으로 돌아가기",
+    "es": "Volver al inicio con contraseña",
+    "fr": "Retour à la connexion par mot de passe",
+    "de": "Zurück zur Passwort-Anmeldung"
+  },
+  "Log in with device": {
+    "zh-TW": "使用其他裝置核准登入",
+    "ja": "他のデバイスで承認してログイン",
+    "ko": "다른 기기로 승인하여 로그인",
+    "es": "Iniciar sesión con dispositivo",
+    "fr": "Se connecter avec un appareil",
+    "de": "Mit Gerät anmelden"
+  },
+  "Log in with API Key": {
+    "zh-TW": "使用 API Key 登入",
+    "ja": "API キーでログイン",
+    "ko": "API 키로 로그인",
+    "es": "Iniciar sesión con clave API",
+    "fr": "Se connecter avec une clé API",
+    "de": "Mit API-Schlüssel anmelden"
+  },
+  "Send Approval Request": {
+    "zh-TW": "傳送登入核准請求",
+    "ja": "承認リクエストを送信",
+    "ko": "승인 요청 보내기",
+    "es": "Enviar solicitud de aprobación",
+    "fr": "Envoyer la demande d'approbation",
+    "de": "Genehmigungsanfrage senden"
+  },
+  "Use Windows Native Security instead": {
+    "zh-TW": "改用 Windows 原生安全中心",
+    "ja": "Windows ネイティブセキュリティを使用",
+    "ko": "Windows 기본 보안 사용",
+    "es": "Usar Seguridad nativa de Windows",
+    "fr": "Utiliser la sécurité native Windows",
+    "de": "Stattdessen Windows-Sicherheit verwenden"
+  },
+  "bitwarden.com (US)": {
+    "zh-TW": "bitwarden.com (官方 US)",
+    "ja": "bitwarden.com (US)",
+    "ko": "bitwarden.com (US)",
+    "es": "bitwarden.com (EE. UU.)",
+    "fr": "bitwarden.com (US)",
+    "de": "bitwarden.com (US)"
+  },
+  "bitwarden.eu (EU)": {
+    "zh-TW": "bitwarden.eu (官方 EU)",
+    "ja": "bitwarden.eu (EU)",
+    "ko": "bitwarden.eu (EU)",
+    "es": "bitwarden.eu (UE)",
+    "fr": "bitwarden.eu (UE)",
+    "de": "bitwarden.eu (EU)"
+  },
+  "Self-Hosted (Vaultwarden)": {
+    "zh-TW": "自託管 (Vaultwarden)",
+    "ja": "セルフホスト (Vaultwarden)",
+    "ko": "자체 호스팅 (Vaultwarden)",
+    "es": "Autoalojado (Vaultwarden)",
+    "fr": "Auto-hébergé (Vaultwarden)",
+    "de": "Selbst gehostet (Vaultwarden)"
+  },
+  "Signing in...": {
+    "zh-TW": "正在登入...",
+    "ja": "ログイン中...",
+    "ko": "로그인 중...",
+    "es": "Iniciando sesión...",
+    "fr": "Connexion...",
+    "de": "Anmelden..."
+  },
+  "Click to switch": {
+    "zh-TW": "點擊切換同步",
+    "ja": "クリックして切り替え",
+    "ko": "클릭하여 전환",
+    "es": "Haz clic para cambiar",
+    "fr": "Cliquer pour basculer",
+    "de": "Zum Wechseln klicken"
+  },
+  "Sync accounts & unlock state with Desktop": {
+    "zh-TW": "與桌面端同步帳號與解鎖狀態",
+    "ja": "デスクトップとアカウント・ロック解除状態を同期",
+    "ko": "데스크톱과 계정 및 잠금 해제 상태 동기화",
+    "es": "Sincronizar cuentas y estado de desbloqueo con escritorio",
+    "fr": "Synchroniser les comptes et le déverrouillage avec l'app bureau",
+    "de": "Konten & Entsperrstatus mit Desktop synchronisieren"
+  },
+  "Bidirectionally sync account switches, lock state, and unlock state for shared accounts (V1/V2, RAM-only)": {
+    "zh-TW": "雙向同步帳號切換、鎖定，以及已登入帳號的解鎖狀態（V1/V2，金鑰僅駐留記憶體）",
+    "ja": "共通アカウントの切り替え・ロック・ロック解除状態を双方向同期します（V1/V2、メモリ内のみ）",
+    "ko": "공유 계정의 전환, 잠금 및 잠금 해제 상태를 양방향 동기화합니다 (V1/V2, 메모리 전용)",
+    "es": "Sincroniza bidireccionalmente cambios de cuenta, bloqueo y desbloqueo para cuentas compartidas (V1/V2, solo RAM)",
+    "fr": "Synchronise dans les deux sens les changements de compte, le verrouillage et le déverrouillage (V1/V2, RAM uniquement)",
+    "de": "Synchronisiert Kontowechsel, Sperr- und Entsperrstatus bidirektional für gemeinsame Konten (V1/V2, nur RAM)"
+  },
+  "Require biometric prompt on sync unlock": {
+    "zh-TW": "同步解鎖時要求生物辨識確認",
+    "ja": "同期ロック解除時に生体認証を要求",
+    "ko": "동기화 잠금 해제 시 생체 인증 요구",
+    "es": "Solicitar biometría al sincronizar desbloqueo",
+    "fr": "Demander la biométrie lors du déverrouillage synchronisé",
+    "de": "Biometrie beim synchronisierten Entsperren verlangen"
+  },
+  "Off: auto-unlock when Desktop is unlocked; On: require Windows Hello / Touch ID each time": {
+    "zh-TW": "關閉則桌面端解鎖後擴充功能自動解鎖；開啟則每次解鎖需驗證 Windows Hello / Touch ID",
+    "ja": "オフ：デスクトップが解除済みなら自動解除。オン：毎回 Windows Hello / Touch ID で確認",
+    "ko": "끄기: 데스크톱이 잠금 해제되면 자동 해제. 켜기: 매번 Windows Hello / Touch ID 확인",
+    "es": "Desactivado: desbloqueo automático con escritorio; Activado: pedir Windows Hello / Touch ID cada vez",
+    "fr": "Désactivé : déverrouillage auto avec le bureau ; Activé : exiger Windows Hello / Touch ID à chaque fois",
+    "de": "Aus: automatisches Entsperren mit Desktop; Ein: jedes Mal Windows Hello / Touch ID anfordern"
+  },
+  "Verify with your Passkey or security key below. Your master password stays local.": {
+    "zh-TW": "請點擊下方按鈕完成 Passkey / 安全金鑰驗證，主密碼僅留存在本機。",
+    "ja": "下のボタンからパスキーまたはセキュリティキーで認証してください。マスターパスワードはローカルに留まります。",
+    "ko": "아래에서 패스키 또는 보안 키로 인증하세요. 마스터 비밀번호는 로컬에만 유지됩니다.",
+    "es": "Verifica con tu Passkey o llave de seguridad abajo. Tu contraseña maestra permanece local.",
+    "fr": "Vérifiez avec votre Passkey ou clé de sécurité ci-dessous. Votre mot de passe principal reste local.",
+    "de": "Bestätige unten mit Passkey oder Sicherheitsschlüssel. Dein Master-Passwort bleibt lokal."
+  },
+  "Your server sent a new-device verification code to your email. Enter it below to continue.": {
+    "zh-TW": "伺服器已向您的電子郵件傳送新裝置驗證碼，請輸入後繼續登入。",
+    "ja": "サーバーから新しいデバイスの確認コードがメール送信されました。下にコードを入力してください。",
+    "ko": "서버가 이메일로 새 기기 인증 코드를 보냈습니다. 계속하려면 아래에 입력하세요.",
+    "es": "Tu servidor envió un código de verificación de nuevo dispositivo a tu correo. Ingrésalo abajo.",
+    "fr": "Votre serveur a envoyé un code de vérification de nouvel appareil par e-mail. Saisissez-le ci-dessous.",
+    "de": "Dein Server hat einen Bestätigungscode für ein neues Gerät per E-Mail gesendet. Gib ihn unten ein."
+  },
+  "Click below to verify with your Passkey or security key. Your vault will unlock automatically.": {
+    "zh-TW": "點擊下方按鈕完成 Passkey / 安全金鑰驗證，完成後自動解鎖。",
+    "ja": "下のボタンからパスキーまたはセキュリティキーで認証すると、自動でロック解除されます。",
+    "ko": "아래를 클릭해 패스키 또는 보안 키로 인증하면 금고가 자동으로 잠금 해제됩니다.",
+    "es": "Haz clic abajo para verificar con tu Passkey o llave de seguridad. Tu bóveda se desbloqueará automáticamente.",
+    "fr": "Cliquez ci-dessous pour vérifier avec votre Passkey ou clé de sécurité. Le coffre se déverrouillera automatiquement.",
+    "de": "Klicke unten zur Bestätigung mit Passkey oder Sicherheitsschlüssel. Dein Tresor wird automatisch entsperrt."
+  },
+  "Opens your browser to verify Passkey, then returns to unlock.": {
+    "zh-TW": "將在瀏覽器開啟驗證頁呼叫通行金鑰，完成後點擊返回即可解鎖。",
+    "ja": "ブラウザでパスキー認証ページを開き、完了後に戻ってロック解除します。",
+    "ko": "브라우저에서 패스키를 인증한 뒤 돌아와 잠금을 해제합니다.",
+    "es": "Abre tu navegador para verificar la Passkey y vuelve para desbloquear.",
+    "fr": "Ouvre le navigateur pour vérifier la Passkey, puis revient déverrouiller.",
+    "de": "Öffnet den Browser zur Passkey-Bestätigung und kehrt zum Entsperren zurück."
+  },
+  "Having trouble?": {
+    "zh-TW": "驗證遇到問題？",
+    "ja": "うまくいかない場合",
+    "ko": "문제가 있나요?",
+    "es": "¿Tienes problemas?",
+    "fr": "Un problème ?",
+    "de": "Probleme?"
+  },
+  "Hide help": {
+    "zh-TW": "收合說明",
+    "ja": "ヘルプを閉じる",
+    "ko": "도움말 숨기기",
+    "es": "Ocultar ayuda",
+    "fr": "Masquer l'aide",
+    "de": "Hilfe ausblenden"
+  },
+  "Cross-device QR requires Bluetooth & Location. If it does not redirect back, tap 'Return to Aster Warden'.": {
+    "zh-TW": "跨裝置掃碼需開啟藍牙與定位；若授權後未自動跳回，請點頁面上的「Return to Aster Warden」。",
+    "ja": "別端末の QR 認証には Bluetooth と位置情報が必要です。自動で戻らない場合は「Return to Aster Warden」をタップしてください。",
+    "ko": "기기 간 QR 인증에는 블루투스와 위치가 필요합니다. 자동 복귀되지 않으면 'Return to Aster Warden'을 탭하세요.",
+    "es": "El QR entre dispositivos requiere Bluetooth y ubicación. Si no vuelve automáticamente, toca 'Return to Aster Warden'.",
+    "fr": "Le QR inter-appareils nécessite Bluetooth et localisation. S'il ne revient pas, touchez 'Return to Aster Warden'.",
+    "de": "Geräteübergreifendes QR benötigt Bluetooth & Standort. Bei fehlender Weiterleitung auf 'Return to Aster Warden' tippen."
   }
 };

@@ -741,14 +741,8 @@ export class VaultEngine {
         };
         const sendsRes = await this.decryptV2Sends(v2Session, sync.sends, account);
 
-        await this.storage.localSet(KEYS.ACCOUNT, account);
-        await this.storage.localSet(KEYS.TOKENS, tokens);
-        await this.storage.localSet(KEYS.PROTECTED_KEY, sync.profile.key);
-        await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
-        await this.saveProfileRecord(account, sync.profile.key, sync, tokens);
-        await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
-        await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
-
+        // Commit unlocked state in memory BEFORE writing storage so concurrent GET_STATE
+        // triggered by chrome.storage.onChanged never observes a half-written "locked" state.
         this.encryptedSync = sync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
@@ -767,6 +761,14 @@ export class VaultEngine {
         this.v2SendDecryptWarnings = sendsRes.warnings;
         this.syncPartialDecryptState();
         this.hydrated = true;
+
+        await this.storage.localSet(KEYS.ACCOUNT, account);
+        await this.storage.localSet(KEYS.TOKENS, tokens);
+        await this.storage.localSet(KEYS.PROTECTED_KEY, sync.profile.key);
+        await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
+        await this.saveProfileRecord(account, sync.profile.key, sync, tokens);
+        await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
+        await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
 
         const settings = await this.getSettings();
         this.storage.onActivity?.(settings.autoLockMinutes);
@@ -798,24 +800,28 @@ export class VaultEngine {
       };
       const decrypted = await decryptSyncVault(sync, userKey, this.getWebVaultBase(account));
 
-      await this.storage.localSet(KEYS.ACCOUNT, account);
-      await this.storage.localSet(KEYS.TOKENS, tokens);
-      await this.storage.localSet(KEYS.PROTECTED_KEY, protectedUserKey);
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
-      await this.saveProfileRecord(account, protectedUserKey, sync, tokens);
-      await this.storage.sessionRemove([KEYS.SESSION_V2_KEY]);
-      await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
-
+      // Commit unlocked state in memory BEFORE writing storage so concurrent GET_STATE
+      // triggered by chrome.storage.onChanged never observes a half-written "locked" state.
       this.encryptedSync = sync;
       this.v2Session = null;
       this.userKey = userKey;
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
       this.folders = decrypted.folders;
+      this.organizations = decrypted.organizations;
+      this.collections = decrypted.collections;
       this.sends = decrypted.sends;
       this.keyRing = decrypted.keyRing;
       this.resetPartialDecryptState();
       this.hydrated = true;
+
+      await this.storage.localSet(KEYS.ACCOUNT, account);
+      await this.storage.localSet(KEYS.TOKENS, tokens);
+      await this.storage.localSet(KEYS.PROTECTED_KEY, protectedUserKey);
+      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
+      await this.saveProfileRecord(account, protectedUserKey, sync, tokens);
+      await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
+      await this.storage.sessionRemove([KEYS.SESSION_V2_KEY]);
 
       const settings = await this.getSettings();
       this.storage.onActivity?.(settings.autoLockMinutes);
@@ -875,8 +881,6 @@ export class VaultEngine {
         const decrypted = await v2Session.decryptVault(encSync);
         const sendsRes = await this.decryptV2Sends(v2Session, encSync.sends, account);
 
-        await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
-        await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
         this.encryptedSync = encSync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
@@ -896,6 +900,9 @@ export class VaultEngine {
         this.syncPartialDecryptState();
         this.hydrated = true;
 
+        await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
+        await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
+
         const settings = await this.getSettings();
         this.storage.onActivity?.(settings.autoLockMinutes);
         this.notifyVaultStateChanged();
@@ -906,18 +913,21 @@ export class VaultEngine {
       const userKey = await decryptUserKey(protectedKey, stretchedMasterKey);
       const decrypted = await decryptSyncVault(encSync, userKey, this.getWebVaultBase(account));
 
-      await this.storage.sessionRemove([KEYS.SESSION_V2_KEY]);
-      await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
       this.encryptedSync = encSync;
       this.v2Session = null;
       this.userKey = userKey;
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
       this.folders = decrypted.folders;
+      this.organizations = decrypted.organizations;
+      this.collections = decrypted.collections;
       this.sends = decrypted.sends;
       this.keyRing = decrypted.keyRing;
       this.resetPartialDecryptState();
       this.hydrated = true;
+
+      await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
+      await this.storage.sessionRemove([KEYS.SESSION_V2_KEY]);
 
       const settings = await this.getSettings();
       this.storage.onActivity?.(settings.autoLockMinutes);
@@ -936,21 +946,32 @@ export class VaultEngine {
   }
 
   /**
-   * Unlock the extension using the session UserKey handed over via authenticated
-   * Desktop Native Messaging after Windows Hello / Touch ID verification.
+   * Export the currently unlocked RAM session key (V1 UserKey or V2 COSE key)
+   * for authenticated Desktop Native Messaging bidirectional sync (never persisted to disk).
+   */
+  exportActiveSessionKeys(): { userKeyB64?: string; v2KeyB64?: string } {
+    if (this.v2Session) {
+      return { v2KeyB64: toBase64(this.v2Session.serializeKey()) };
+    }
+    if (this.userKey) {
+      return { userKeyB64: toBase64(this.userKey.raw) };
+    }
+    return {};
+  }
+
+  /**
+   * Unlock the extension using the session key (V1 UserKey or V2 COSE key) handed over
+   * via authenticated Desktop Native Messaging.
    */
   async unlockWithDesktopKey(
     desktopEmail: string,
-    userKeyB64: string
+    keyInput: string | { userKeyB64?: string; v2KeyB64?: string }
   ): Promise<VaultStateSnapshot> {
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     const encSync = await this.storage.localGet<SyncResponse>(KEYS.ENCRYPTED_SYNC);
 
     if (!account || !encSync) {
       throw new Error('插件尚未登录过账号，请先在插件登录一次');
-    }
-    if (account.isV2 || isV2SyncResponse(encSync)) {
-      throw new Error('该账号使用 Account Encryption V2，请直接使用主密码解锁');
     }
     if (
       !desktopEmail ||
@@ -959,6 +980,56 @@ export class VaultEngine {
       throw new Error(
         `桌面端账号 (${desktopEmail}) 与插件当前账号 (${account.email}) 不一致`
       );
+    }
+
+    const userKeyB64 = typeof keyInput === 'string' ? keyInput : keyInput.userKeyB64 || '';
+    const v2KeyB64 = typeof keyInput === 'string' ? '' : keyInput.v2KeyB64 || '';
+
+    if (account.isV2 || isV2SyncResponse(encSync)) {
+      if (!v2KeyB64) {
+        throw new Error('桌面端未返回 V2 会话密钥，请先更新桌面端或直接输入主密码解锁');
+      }
+      const coseBytes = fromBase64(v2KeyB64);
+      const v2Session = V2Session.fromSerializedKey(coseBytes);
+      try {
+        await v2Session.verifyAccount(encSync, account.userKeyId);
+      } catch {
+        zeroize(v2Session.userKey.keyBytes);
+        throw new Error('桌面端与扩展的 V2 账号密钥不匹配，请使用主密码登录');
+      }
+      const decrypted = await v2Session.decryptVault(encSync);
+      const sendsRes = await this.decryptV2Sends(v2Session, encSync.sends, account);
+
+      this.encryptedSync = encSync;
+      this.userKey = null;
+      this.keyRing = decrypted.orgKeys.size > 0
+        ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+        : null;
+      this.v2Session = v2Session;
+      this.items = decrypted.items;
+      this.trashedItems = decrypted.trashedItems;
+      this.folders = decrypted.folders;
+      this.organizations = decrypted.organizations;
+      this.collections = decrypted.collections;
+      this.sends = sendsRes.sends;
+      this.v2VaultSkippedCount = decrypted.skippedItemsCount;
+      this.v2VaultDecryptWarnings = decrypted.decryptWarnings;
+      this.v2SendSkippedCount = sendsRes.skippedCount;
+      this.v2SendDecryptWarnings = sendsRes.warnings;
+      this.syncPartialDecryptState();
+      this.hydrated = true;
+
+      await this.storage.sessionSet(KEYS.SESSION_V2_KEY, toBase64(v2Session.serializeKey()));
+      await this.storage.sessionRemove([KEYS.SESSION_USER_KEY]);
+
+      const settings = await this.getSettings();
+      this.storage.onActivity?.(settings.autoLockMinutes);
+      this.notifyVaultStateChanged();
+      return this.getState();
+    }
+
+    if (!userKeyB64) {
+      throw new Error('桌面端未返回会话密钥，请先更新并重启桌面端');
     }
 
     const raw = fromBase64(userKeyB64);
@@ -982,16 +1053,22 @@ export class VaultEngine {
       throw new Error('桌面端与扩展的账号密钥不匹配，请使用主密码登录');
     }
     const decrypted = await decryptSyncVault(encSync, userKey, this.getWebVaultBase(account));
-    await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
+
     this.encryptedSync = encSync;
+    this.v2Session = null;
     this.userKey = userKey;
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.organizations = decrypted.organizations;
+    this.collections = decrypted.collections;
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
     this.resetPartialDecryptState();
     this.hydrated = true;
+
+    await this.storage.sessionSet(KEYS.SESSION_USER_KEY, toBase64(userKey.raw));
+    await this.storage.sessionRemove([KEYS.SESSION_V2_KEY]);
 
     const settings = await this.getSettings();
     this.storage.onActivity?.(settings.autoLockMinutes);

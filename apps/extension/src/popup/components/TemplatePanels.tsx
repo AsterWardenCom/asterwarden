@@ -39,6 +39,7 @@ import {
   getTemplateFieldValue,
   getTemplateName,
   parseRecoveryCodes,
+  resolveTemplateFieldPresentation,
   serializeRecoveryCodes,
   splitSeedWords,
   TEMPLATE_FIELD_KEY,
@@ -258,7 +259,8 @@ export const ExtTemplateDetailSection: React.FC<{
           const sf = findSpec(f.name);
           const isHidden = f.type === FieldType.Hidden;
           const isRev = !isHidden || revealed.has(f.name);
-          const label = sf ? L(sf.labelZh, sf.labelEn) : f.name;
+          const pres = sf ? resolveTemplateFieldPresentation(spec.id, sf, item.fields) : null;
+          const label = pres ? L(pres.labelZh, pres.labelEn) : f.name;
           const isSeed = sf?.kind === 'seed' || (spec.id === 'crypto_wallet' && /seed|mnemonic|助记词/i.test(f.name));
           const isRecovery = sf?.kind === 'recovery' || (spec.id === 'recovery_codes' && /recovery|恢复码/i.test(f.name));
           const isEnv = sf?.kind === 'env' || (spec.id === 'env_vars' && /variables|env/i.test(f.name));

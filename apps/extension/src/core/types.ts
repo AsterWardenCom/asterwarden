@@ -502,6 +502,8 @@ export interface UserSettings {
   showBadgeCount: boolean;
   showFavicons: boolean;
   saveLoginPrompt: boolean;
+  syncWithDesktop?: boolean;
+  requireBiometricForDesktopSync?: boolean;
   blockedDomains?: string[];
 }
 
@@ -515,6 +517,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showBadgeCount: true,
   showFavicons: true,
   saveLoginPrompt: true,
+  syncWithDesktop: true,
+  requireBiometricForDesktopSync: false,
   blockedDomains: [],
 };
 

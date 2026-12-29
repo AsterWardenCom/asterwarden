@@ -1,5 +1,6 @@
 package dev.asterwarden.android.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
@@ -16,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -65,9 +67,22 @@ fun AuthScreen(
     val isLocked = snapshot.status == "locked" && snapshot.account != null
     val bioEnrolled = remember(snapshot.status) { BiometricKeystoreManager.isEnrolled(activity) }
 
+    val authPrefs = remember { activity.getSharedPreferences("aw_auth_prefs", Context.MODE_PRIVATE) }
     var authTab by remember { mutableStateOf("password") } // "password" | "device" | "apikey"
-    var preset by remember { mutableStateOf("us") }
-    var customUrl by remember { mutableStateOf("") }
+    var preset by remember {
+        mutableStateOf(
+            authPrefs.getString("server_preset", "us")?.takeIf { it == "us" || it == "eu" || it == "custom" } ?: "us",
+        )
+    }
+    var customUrl by remember { mutableStateOf(authPrefs.getString("server_url", "") ?: "") }
+    var serverMenuOpen by remember { mutableStateOf(false) }
+    var showPasskeyHelp by remember { mutableStateOf(false) }
+    LaunchedEffect(preset, customUrl) {
+        authPrefs.edit()
+            .putString("server_preset", preset)
+            .apply { if (preset == "custom") putString("server_url", customUrl) }
+            .apply()
+    }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var apiClientId by remember { mutableStateOf("") }
@@ -457,15 +472,24 @@ fun AuthScreen(
         }
     }
 
-    // Swipe-right / Back gesture returns from 2FA or Device-Push waiting to Sign In cleanly
-    BackHandler(enabled = !isLocked && (twoFaProviders.isNotEmpty() || newDeviceMessage != null || deviceReq != null)) {
-        waitingWebAuthn = false
-        deviceReq = null
-        pendingDevice2faReq = null
-        twoFaProviders = emptyList()
-        twoFaProviders2 = null
-        newDeviceMessage = null
-        error = null
+    // Swipe-right / Back gesture returns from 2FA, Device-Push, or secondary auth views cleanly
+    BackHandler(
+        enabled = !isLocked && (
+            twoFaProviders.isNotEmpty() || newDeviceMessage != null || deviceReq != null || authTab != "password"
+        ),
+    ) {
+        if (twoFaProviders.isNotEmpty() || newDeviceMessage != null || deviceReq != null) {
+            waitingWebAuthn = false
+            deviceReq = null
+            pendingDevice2faReq = null
+            twoFaProviders = emptyList()
+            twoFaProviders2 = null
+            newDeviceMessage = null
+            error = null
+        } else {
+            authTab = "password"
+            error = null
+        }
     }
 
     Column(
@@ -704,28 +728,13 @@ fun AuthScreen(
                             )
                             Text(
                                 text = i18n.l(
-                                    "打开验证页调用通行密钥，完成后点「Return to Aster Warden」返回。",
-                                    "Verifies Passkey in browser, then tap 'Return to Aster Warden'.",
+                                    "将在浏览器打开验证页调用通行密钥，完成后点击返回即可解锁。",
+                                    "Opens your browser to verify Passkey, then returns to unlock.",
                                 ),
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = i18n.l(
-                                        "跨机扫码需开启蓝牙与定位；若不方便可返回用「API Key」。",
-                                        "Cross-device QR requires Bluetooth & Location; or use API Key.",
-                                    ),
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(8.dp),
-                                )
-                            }
 
                             Box(
                                 modifier = Modifier
@@ -758,16 +767,36 @@ fun AuthScreen(
                                 }
                             }
 
-                            if (waitingWebAuthn) {
+                            TextButton(
+                                onClick = { showPasskeyHelp = !showPasskeyHelp },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
                                 Text(
-                                    text = i18n.l(
-                                        "提示：iPhone 授权后，若验证页未自动跳回，请点击页面上的「Return to Aster Warden」蓝色按钮（请勿直接按返回键关闭页面）。",
-                                        "Tip: After authorizing, tap the blue 'Return to Aster Warden' button if it doesn't redirect automatically.",
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    if (showPasskeyHelp) i18n.l("收起帮助", "Hide help")
+                                    else i18n.l("验证遇到问题？", "Having trouble?"),
+                                    fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
                                 )
+                            }
+                            if (showPasskeyHelp) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = i18n.l(
+                                            "跨机扫码需开启蓝牙与定位；若授权后未自动跳回，请点页面上的「Return to Aster Warden」。",
+                                            "Cross-device QR requires Bluetooth & Location. If it does not redirect back, tap 'Return to Aster Warden'.",
+                                        ),
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp),
+                                    )
+                                }
+                            }
+
+                            if (waitingWebAuthn) {
                                 TextButton(onClick = { waitingWebAuthn = false }) {
                                     Text(i18n.l("取消等待 / 重新发起", "Cancel & Retry"), fontSize = 12.sp)
                                 }
@@ -867,47 +896,32 @@ fun AuthScreen(
                     }
                 }
             } else {
-                // Server Selector (US / EU / Self-Hosted) — crisp blue/slate, zero lavender!
-                CompactSegmentedRow(
-                    options = listOf(
-                        "us" to i18n.l("官方 US", "US"),
-                        "eu" to i18n.l("官方 EU", "EU"),
-                        "custom" to i18n.l("自托管", "Self-Hosted"),
-                    ),
-                    selectedKey = preset,
-                    onSelect = { preset = it },
-                )
-                Spacer(Modifier.height(8.dp))
-
-                // Login Method Tabs: Password vs Device Push vs API Key
-                CompactSegmentedRow(
-                    options = listOf(
-                        "password" to i18n.l("主密码", "Password"),
-                        "device" to i18n.l("设备推送", "Device"),
-                        "apikey" to "API Key",
-                    ),
-                    selectedKey = authTab,
-                    onSelect = {
-                        authTab = it
-                        if (it != "device") deviceReq = null
-                        error = null
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-
-                if (preset == "custom") {
-                    OutlinedTextField(
-                        value = customUrl,
-                        onValueChange = { customUrl = it },
-                        label = { Text(i18n.l("服务器地址 (HTTPS)", "Server URL (HTTPS)")) },
-                        placeholder = { Text("https://vault.example.com") },
-                        leadingIcon = { Icon(Icons.Default.Language, null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
+                // Clean Single-Page Sign-In with Progressive Disclosure
+                if (authTab != "password") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                authTab = "password"
+                                deviceReq = null
+                                error = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(i18n.l("返回密码登录", "Back to password login"), fontSize = 12.sp)
+                        }
+                        Text(
+                            text = if (authTab == "device") i18n.l("其他设备批准登录", "Log in with device") else "API Key",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AsterBlue,
+                        )
+                    }
                 }
 
                 if (authTab != "apikey") {
@@ -930,7 +944,112 @@ fun AuthScreen(
                     Spacer(Modifier.height(10.dp))
                 }
 
+                // Compact Single-Row Server Selector (defaults to bitwarden.com; remembers last choice)
+                val serverShortLabel = when (preset) {
+                    "eu" -> i18n.l("bitwarden.eu (官方 EU)", "bitwarden.eu (EU)")
+                    "custom" -> i18n.l("自托管 (Vaultwarden)", "Self-Hosted (Vaultwarden)")
+                    else -> i18n.l("bitwarden.com (官方 US)", "bitwarden.com (US)")
+                }
+                val serverSelectorBlock: @Composable () -> Unit = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Language,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    i18n.l("服务器", "Server"),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Box {
+                                Surface(
+                                    onClick = { serverMenuOpen = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            serverShortLabel,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            null,
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = serverMenuOpen,
+                                    onDismissRequest = { serverMenuOpen = false },
+                                ) {
+                                    listOf(
+                                        "us" to i18n.l("bitwarden.com (官方 US)", "bitwarden.com (US)"),
+                                        "eu" to i18n.l("bitwarden.eu (官方 EU)", "bitwarden.eu (EU)"),
+                                        "custom" to i18n.l("自托管 (Vaultwarden / Bitwarden)", "Self-Hosted (Vaultwarden)"),
+                                    ).forEach { (key, lbl) ->
+                                        val isSel = preset == key
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    lbl,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isSel) AsterBlue else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            },
+                                            trailingIcon = if (isSel) {
+                                                { Icon(Icons.Default.Check, null, tint = AsterBlue, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                preset = key
+                                                serverMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (preset == "custom") {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = customUrl,
+                                onValueChange = { customUrl = it },
+                                label = { Text(i18n.l("服务器地址 (HTTPS)", "Server URL (HTTPS)")) },
+                                placeholder = { Text("https://vault.example.com") },
+                                leadingIcon = { Icon(Icons.Default.Language, null) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+
                 if (authTab == "apikey") {
+                    serverSelectorBlock()
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         text = i18n.l(
                             "网页版「设置 → 安全 → 密钥」获取 client_id 与 client_secret，免 2FA 直接登录。",
@@ -1022,6 +1141,8 @@ fun AuthScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(10.dp))
+                    serverSelectorBlock()
                     Spacer(Modifier.height(14.dp))
 
                     if (error != null) {
@@ -1060,10 +1181,41 @@ fun AuthScreen(
                         } else {
                             Icon(Icons.Default.Shield, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(i18n.l("安全登录", "Sign in"), fontWeight = FontWeight.SemiBold)
+                            Text(i18n.l("登录", "Sign in"), fontWeight = FontWeight.SemiBold)
                         }
                     }
+
+                    // Secondary Login Methods tucked neatly below primary action
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            authTab = "device"
+                            deviceReq = null
+                            error = null
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                    ) {
+                        Icon(Icons.Default.Devices, null, modifier = Modifier.size(16.dp), tint = AsterBlue)
+                        Spacer(Modifier.width(6.dp))
+                        Text(i18n.l("使用其他设备批准登录", "Log in with device"), fontSize = 13.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            authTab = "apikey"
+                            deviceReq = null
+                            error = null
+                        },
+                    ) {
+                        Text(
+                            i18n.l("使用 API Key 登录", "Log in with API Key"),
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
+                    serverSelectorBlock()
+                    Spacer(Modifier.height(10.dp))
                     // Login with Device (Push Notification Approval from another client — zero 2FA!)
                     if (deviceReq != null) {
                         ElevatedCard(

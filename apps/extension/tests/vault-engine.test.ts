@@ -452,4 +452,38 @@ describe('VaultEngine Match Summary Cache & Path-Sensitive URI Matching', () => 
     expect(afterLogout.status).toBe('logged_out');
     expect(afterLogout.matches).toEqual([]);
   });
+
+  it('never exposes a transient locked state to concurrent getState() calls during unlock storage writes', async () => {
+    const { adapter } = createMemoryStorage();
+    const observedStatuses: string[] = [];
+    let watching = false;
+    let engineRef!: VaultEngine;
+    const wrappedAdapter: StorageAdapter = {
+      ...adapter,
+      async sessionSet(key, value) {
+        await adapter.sessionSet(key, value);
+        if (watching) {
+          observedStatuses.push((await engineRef.getState(false)).status);
+        }
+      },
+      async sessionRemove(keys) {
+        await adapter.sessionRemove(keys);
+        if (watching) {
+          observedStatuses.push((await engineRef.getState(false)).status);
+        }
+      },
+    };
+
+    engineRef = new VaultEngine(wrappedAdapter);
+    await engineRef.startDemo();
+    await engineRef.lock();
+
+    watching = true;
+    const unlocked = await engineRef.unlock(DEMO_MASTER_PASSWORD);
+    watching = false;
+
+    expect(unlocked.status).toBe('unlocked');
+    expect(observedStatuses.length).toBeGreaterThan(0);
+    expect(observedStatuses.every((s) => s === 'unlocked')).toBe(true);
+  });
 });

@@ -20,6 +20,7 @@ import {
   buildInitialTemplateFields,
   findTemplateSpec,
   getTemplateName,
+  resolveTemplateFieldPresentation,
   resolveTemplateId,
   TEMPLATE_FIELD_KEY,
   type VaultTemplateSpec,
@@ -738,13 +739,18 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                 {activeTemplate.fields.map((tf) => {
                   const val =
                     fields.find((f) => f.name.toLowerCase() === tf.name.toLowerCase())?.value ?? '';
-                  const label = L(tf.labelZh, tf.labelEn);
-                  const placeholder = tf.placeholderEn || tf.placeholderZh ? L(tf.placeholderZh || tf.placeholderEn || '', tf.placeholderEn || tf.placeholderZh || '') : undefined;
+                  const pres = resolveTemplateFieldPresentation(activeTemplate.id, tf, fields);
+                  const label = L(pres.labelZh, pres.labelEn);
+                  const placeholder =
+                    pres.placeholderEn || pres.placeholderZh
+                      ? L(pres.placeholderZh || pres.placeholderEn || '', pres.placeholderEn || pres.placeholderZh || '')
+                      : undefined;
                   const fullSpan =
                     tf.multiline ||
                     tf.name === 'Address' ||
                     tf.name === 'Public Key' ||
                     tf.name === 'Private Key' ||
+                    tf.name === 'SHA-256 Fingerprint' ||
                     isTemplatePasswordField(activeTemplate.id, tf.name, tf.fieldType);
                   const canGenPwd = isTemplatePasswordField(activeTemplate.id, tf.name, tf.fieldType);
                   const genKey = `tpl:${tf.name}`;
@@ -848,7 +854,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                             updateTemplateFieldValue(tf.name, e.target.value, tf.fieldType)
                           }
                           placeholder={placeholder}
-                          className={`${inputCls} ${tf.fieldType === 1 || tf.name === 'Address' || tf.name === 'Public Key' ? 'font-mono text-xs' : ''}`}
+                          className={`${inputCls} ${tf.fieldType === 1 || tf.name === 'Address' || tf.name === 'Public Key' || tf.name === 'SHA-256 Fingerprint' ? 'font-mono text-xs' : ''}`}
                         />
                       )}
                       {tf.fieldType === 0 && /^(admin )?username$/i.test(tf.name) &&
@@ -868,6 +874,14 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   );
                 })}
               </div>
+              {activeTemplate.id === 'code_signing' && (
+                <div className="px-3 py-2 rounded-xl bg-orange-500/8 border border-orange-500/20 text-[11px] text-orange-700 dark:text-orange-300 leading-relaxed">
+                  {L(
+                    '二进制证书文件（.jks / .p12 / .p8 / .pfx / .mobileprovision）可在保存后直接通过详情页「加密附件」上传。',
+                    'Binary certificate files (.jks, .p12, .p8, .pfx, .mobileprovision) can be uploaded via Encrypted Attachments in the item detail view after saving.',
+                  )}
+                </div>
+              )}
             </div>
           )}
 

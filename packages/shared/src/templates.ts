@@ -229,25 +229,35 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
           'Windows Authenticode',
           'GPG / PGP',
           'TLS / mTLS',
+          'Other',
         ],
-        placeholderZh: 'Android Keystore / Apple (iOS / macOS)',
-        placeholderEn: 'Android Keystore / Apple (iOS / macOS)',
+        placeholderZh: 'Android Keystore',
+        placeholderEn: 'Android Keystore',
+      },
+      {
+        name: 'Expires At',
+        labelZh: '证书到期日',
+        labelEn: 'Expires At',
+        fieldType: 0,
+        kind: 'date',
+        placeholderZh: 'YYYY-MM-DD',
+        placeholderEn: 'YYYY-MM-DD',
       },
       {
         name: 'App / Team ID',
-        labelZh: '包名 / Bundle / Team ID',
-        labelEn: 'Package / Bundle / Team ID',
+        labelZh: '应用 / 团队标识',
+        labelEn: 'App / Team ID',
         fieldType: 0,
-        placeholderZh: 'com.example.app / Apple Team ID',
-        placeholderEn: 'com.example.app / Apple Team ID',
+        placeholderZh: 'com.example.app / Team ID',
+        placeholderEn: 'com.example.app / Team ID',
       },
       {
         name: 'Key Alias / ID',
-        labelZh: '密钥别名 / Key ID / Issuer ID',
-        labelEn: 'Key Alias / Key ID / Issuer ID',
+        labelZh: '密钥别名 / ID',
+        labelEn: 'Key Alias / ID',
         fieldType: 0,
-        placeholderZh: 'release-key 或 App Store Connect Key ID',
-        placeholderEn: 'release-key or App Store Connect Key ID',
+        placeholderZh: 'release-key / Key ID',
+        placeholderEn: 'release-key / Key ID',
       },
       {
         name: 'Store / Cert Password',
@@ -259,8 +269,8 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
       },
       {
         name: 'Key Password',
-        labelZh: '密钥密码 / Passphrase',
-        labelEn: 'Key Password / Passphrase',
+        labelZh: '密钥密码（可选）',
+        labelEn: 'Key Password (Optional)',
         fieldType: 1,
         placeholderZh: '私钥口令（如与证书密码不同）',
         placeholderEn: 'Private key password (if separate)',
@@ -275,21 +285,12 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
       },
       {
         name: 'Private Key / PEM',
-        labelZh: '私钥 / .p8 / Base64（可选）',
-        labelEn: 'Private Key / .p8 / Base64 (Optional)',
+        labelZh: '私钥 / PEM / Base64（可选）',
+        labelEn: 'Private Key / PEM / Base64 (Optional)',
         fieldType: 1,
         multiline: true,
-        placeholderZh: '-----BEGIN PRIVATE KEY----- 或 CI Base64（也可直接存为附件）',
-        placeholderEn: '-----BEGIN PRIVATE KEY----- or Base64 (or attach .jks/.p12)',
-      },
-      {
-        name: 'Expires At',
-        labelZh: '证书到期日',
-        labelEn: 'Expires At',
-        fieldType: 0,
-        kind: 'date',
-        placeholderZh: 'YYYY-MM-DD',
-        placeholderEn: 'YYYY-MM-DD',
+        placeholderZh: '-----BEGIN PRIVATE KEY----- 或 CI Base64（也可保存后上传加密附件）',
+        placeholderEn: '-----BEGIN PRIVATE KEY----- or Base64 (or attach cert files after saving)',
       },
     ],
   },
@@ -443,6 +444,227 @@ export function getTemplateFieldLabel(field: TemplateFieldSpec, locale: Resolved
 export function getTemplateFieldPlaceholder(field: TemplateFieldSpec, locale: ResolvedLocale): string | undefined {
   if (!field.placeholderZh && !field.placeholderEn) return undefined;
   return translatePair(locale, field.placeholderZh ?? field.placeholderEn ?? '', field.placeholderEn ?? field.placeholderZh ?? '');
+}
+
+export interface TemplateFieldPresentation {
+  labelZh: string;
+  labelEn: string;
+  placeholderZh?: string;
+  placeholderEn?: string;
+}
+
+const CODE_SIGNING_PLATFORM_OVERRIDES: Record<
+  string,
+  Record<string, TemplateFieldPresentation>
+> = {
+  'Android Keystore': {
+    'App / Team ID': {
+      labelZh: '应用包名 (Package Name)',
+      labelEn: 'Package Name',
+      placeholderZh: 'com.example.app',
+      placeholderEn: 'com.example.app',
+    },
+    'Key Alias / ID': {
+      labelZh: '密钥别名 (Key Alias)',
+      labelEn: 'Key Alias',
+      placeholderZh: 'release-key',
+      placeholderEn: 'release-key',
+    },
+    'Store / Cert Password': {
+      labelZh: 'Keystore 密码',
+      labelEn: 'Keystore Password',
+      placeholderZh: 'storePassword（.jks / .keystore）',
+      placeholderEn: 'storePassword (.jks / .keystore)',
+    },
+    'Key Password': {
+      labelZh: '密钥密码（可选）',
+      labelEn: 'Key Password (Optional)',
+      placeholderZh: 'keyPassword（与 Keystore 密码相同时可留空）',
+      placeholderEn: 'keyPassword (leave blank if same as keystore)',
+    },
+    'SHA-256 Fingerprint': {
+      labelZh: 'SHA-256 签名指纹',
+      labelEn: 'SHA-256 Signing Fingerprint',
+      placeholderZh: 'AA:BB:CC:...（Google Play / 应用商店核验）',
+      placeholderEn: 'AA:BB:CC:... (Play Console / store verification)',
+    },
+    'Private Key / PEM': {
+      labelZh: 'Keystore Base64（可选）',
+      labelEn: 'Keystore Base64 (Optional)',
+      placeholderZh: 'CI 用 Base64（推荐保存后直接上传 .jks 加密附件）',
+      placeholderEn: 'Base64 for CI (or upload .jks as an encrypted attachment after saving)',
+    },
+  },
+  'Apple (iOS / macOS)': {
+    'App / Team ID': {
+      labelZh: 'Bundle ID / Team ID',
+      labelEn: 'Bundle ID / Team ID',
+      placeholderZh: 'com.example.app / TEAM9X2K4P',
+      placeholderEn: 'com.example.app / TEAM9X2K4P',
+    },
+    'Key Alias / ID': {
+      labelZh: 'Key ID / Issuer ID',
+      labelEn: 'Key ID / Issuer ID',
+      placeholderZh: 'App Store Connect Key ID / Issuer UUID',
+      placeholderEn: 'App Store Connect Key ID / Issuer UUID',
+    },
+    'Store / Cert Password': {
+      labelZh: '.p12 证书密码',
+      labelEn: '.p12 Certificate Password',
+      placeholderZh: '导出 .p12 证书时设置的保护密码',
+      placeholderEn: 'Export password protecting the .p12 certificate',
+    },
+    'Key Password': {
+      labelZh: '专用密码 / 公证口令（可选）',
+      labelEn: 'App-Specific / Notary Password (Optional)',
+      placeholderZh: 'Apple ID 专用密码或公证口令（可选）',
+      placeholderEn: 'Apple ID app-specific or notarization password (optional)',
+    },
+    'SHA-256 Fingerprint': {
+      labelZh: '证书 SHA-256 指纹',
+      labelEn: 'Certificate SHA-256 Fingerprint',
+      placeholderZh: 'AA:BB:CC:...',
+      placeholderEn: 'AA:BB:CC:...',
+    },
+    'Private Key / PEM': {
+      labelZh: '.p8 私钥 / Base64（可选）',
+      labelEn: '.p8 Private Key / Base64 (Optional)',
+      placeholderZh: '-----BEGIN PRIVATE KEY-----（.p12 / .mobileprovision 建议保存后上传附件）',
+      placeholderEn: '-----BEGIN PRIVATE KEY----- (attach .p12 / .mobileprovision after saving)',
+    },
+  },
+  'Windows Authenticode': {
+    'App / Team ID': {
+      labelZh: '发布者主体 (Subject CN)',
+      labelEn: 'Publisher / Subject (CN)',
+      placeholderZh: 'CN=Company LLC, O=Company',
+      placeholderEn: 'CN=Company LLC, O=Company',
+    },
+    'Key Alias / ID': {
+      labelZh: '证书名称 / 序列号',
+      labelEn: 'Cert Name / Serial',
+      placeholderZh: '证书容器名或序列号',
+      placeholderEn: 'Certificate container name or serial number',
+    },
+    'Store / Cert Password': {
+      labelZh: '.pfx / .p12 密码',
+      labelEn: '.pfx / .p12 Password',
+      placeholderZh: '.pfx 证书保护密码',
+      placeholderEn: '.pfx certificate password',
+    },
+    'Key Password': {
+      labelZh: '硬件令牌 PIN（可选）',
+      labelEn: 'Hardware Token PIN (Optional)',
+      placeholderZh: 'EV 代码签名 UKey / HSM PIN（可选）',
+      placeholderEn: 'EV code-signing token / HSM PIN (optional)',
+    },
+    'SHA-256 Fingerprint': {
+      labelZh: '证书指纹 (Thumbprint / SHA-256)',
+      labelEn: 'Thumbprint / SHA-256',
+      placeholderZh: 'AA:BB:CC:...',
+      placeholderEn: 'AA:BB:CC:...',
+    },
+    'Private Key / PEM': {
+      labelZh: '证书 Base64 / PEM（可选）',
+      labelEn: 'Certificate Base64 / PEM (Optional)',
+      placeholderZh: 'Base64 / PEM（.pfx 建议保存后上传加密附件）',
+      placeholderEn: 'Base64 / PEM (attach .pfx after saving)',
+    },
+  },
+  'GPG / PGP': {
+    'App / Team ID': {
+      labelZh: '用户标识 (UID / 邮箱)',
+      labelEn: 'User ID / Email',
+      placeholderZh: 'Release Bot <dev@example.com>',
+      placeholderEn: 'Release Bot <dev@example.com>',
+    },
+    'Key Alias / ID': {
+      labelZh: '密钥 ID (Key ID)',
+      labelEn: 'Key ID',
+      placeholderZh: '0xABCD1234EF567890',
+      placeholderEn: '0xABCD1234EF567890',
+    },
+    'Store / Cert Password': {
+      labelZh: '主私钥口令 (Passphrase)',
+      labelEn: 'Primary Key Passphrase',
+      placeholderZh: 'GPG 主私钥保护口令',
+      placeholderEn: 'GPG primary private key passphrase',
+    },
+    'Key Password': {
+      labelZh: '子密钥口令（可选）',
+      labelEn: 'Subkey Passphrase (Optional)',
+      placeholderZh: '如子密钥使用独立口令',
+      placeholderEn: 'If subkey uses a separate passphrase',
+    },
+    'SHA-256 Fingerprint': {
+      labelZh: '密钥指纹 (Fingerprint)',
+      labelEn: 'Key Fingerprint',
+      placeholderZh: '40 位十六进制 GPG 指纹',
+      placeholderEn: '40-character GPG hex fingerprint',
+    },
+    'Private Key / PEM': {
+      labelZh: 'ASCII 私钥块（可选）',
+      labelEn: 'ASCII-Armored Private Key (Optional)',
+      placeholderZh: '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+      placeholderEn: '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+    },
+  },
+  'TLS / mTLS': {
+    'App / Team ID': {
+      labelZh: '域名 / 通用名 (CN / SAN)',
+      labelEn: 'Domain / Common Name (CN)',
+      placeholderZh: '*.example.com',
+      placeholderEn: '*.example.com',
+    },
+    'Key Alias / ID': {
+      labelZh: '签发机构 / 序列号 (CA)',
+      labelEn: 'CA / Serial Number',
+      placeholderZh: "Let's Encrypt / DigiCert",
+      placeholderEn: "Let's Encrypt / DigiCert",
+    },
+    'Store / Cert Password': {
+      labelZh: '私钥 / PKCS#12 密码（可选）',
+      labelEn: 'Private Key / PKCS#12 Password (Optional)',
+      placeholderZh: '未加密私钥可留空',
+      placeholderEn: 'Leave blank if private key is unencrypted',
+    },
+    'Key Password': {
+      labelZh: '备用口令（可选）',
+      labelEn: 'Secondary Passphrase (Optional)',
+      placeholderZh: '可选',
+      placeholderEn: 'Optional',
+    },
+    'SHA-256 Fingerprint': {
+      labelZh: '证书 SHA-256 指纹',
+      labelEn: 'Certificate SHA-256 Fingerprint',
+      placeholderZh: 'AA:BB:CC:...',
+      placeholderEn: 'AA:BB:CC:...',
+    },
+    'Private Key / PEM': {
+      labelZh: '私钥 / 证书链 PEM（可选）',
+      labelEn: 'Private Key / Chain PEM (Optional)',
+      placeholderZh: '-----BEGIN PRIVATE KEY-----',
+      placeholderEn: '-----BEGIN PRIVATE KEY-----',
+    },
+  },
+};
+
+export function resolveTemplateFieldPresentation(
+  templateId: string | null | undefined,
+  field: TemplateFieldSpec,
+  currentFields?: TemplateFieldLike[],
+): TemplateFieldPresentation {
+  if (templateId === 'code_signing') {
+    const platform = getTemplateFieldValue(currentFields, 'Platform');
+    const override = CODE_SIGNING_PLATFORM_OVERRIDES[platform]?.[field.name];
+    if (override) return override;
+  }
+  return {
+    labelZh: field.labelZh,
+    labelEn: field.labelEn,
+    placeholderZh: field.placeholderZh,
+    placeholderEn: field.placeholderEn,
+  };
 }
 
 export function getTemplateFieldValue(

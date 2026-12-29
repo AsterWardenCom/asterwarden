@@ -49,6 +49,9 @@ import dev.asterwarden.android.core.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
 
@@ -2919,7 +2922,7 @@ fun ItemDetailScreen(
                             } else {
                                 val fieldLabel = resolvedBuiltinTpl?.fields
                                     ?.firstOrNull { it.name.equals(f.name, ignoreCase = true) }
-                                    ?.displayLabel(i18n)
+                                    ?.let { VaultTemplates.resolveFieldPresentation(resolvedTplId, it, item.fields).displayLabel(i18n) }
                                     ?: f.name.ifBlank { i18n.l("自定义字段 #${idx + 1}", "Field #${idx + 1}") }
                                 Row(
                                     modifier = Modifier
@@ -3312,6 +3315,8 @@ fun ItemEditorScreen(
     var walletBusy by remember { mutableStateOf(false) }
     var showChainMenu by remember { mutableStateOf(false) }
     var showWordsMenu by remember { mutableStateOf(false) }
+    var openTplDropdownField by remember { mutableStateOf<String?>(null) }
+    var openTplDateField by remember { mutableStateOf<Pair<String, String>?>(null) }
     var fieldTypePickerIdx by remember { mutableStateOf<Int?>(null) }
 
     // Inline configurable password generator options
@@ -3534,6 +3539,39 @@ fun ItemEditorScreen(
         }
     }
 
+    openTplDateField?.let { (fieldName, currentVal) ->
+        val initialMillis = runCatching {
+            val cleaned = currentVal.trim().replace('/', '-')
+            if (cleaned.length >= 10) {
+                LocalDate.parse(cleaned.take(10)).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            } else null
+        }.getOrNull()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { openTplDateField = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            val formatted = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()
+                            upsertTemplateField(fieldName, formatted, 0)
+                        }
+                        openTplDateField = null
+                    },
+                ) {
+                    Text(i18n.l("确定", "OK"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { openTplDateField = null }) {
+                    Text(i18n.l("取消", "Cancel"))
+                }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
     fieldTypePickerIdx?.let { idx ->
         ModalBottomSheet(onDismissRequest = { fieldTypePickerIdx = null }) {
             Column(Modifier.padding(bottom = 24.dp)) {
@@ -3747,16 +3785,7 @@ fun ItemEditorScreen(
                                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                                 templates.forEach { tpl ->
                                     val isSel = selectedTemplateId == tpl.id
-                                    val tplIcon = when (tpl.id) {
-                                        "crypto_wallet" -> Icons.Default.AccountBalanceWallet
-                                        "database" -> Icons.Default.Storage
-                                        "api_key" -> Icons.Default.VpnKey
-                                        "server" -> Icons.Default.Dns
-                                        "wifi" -> Icons.Default.Wifi
-                                        "bank_account" -> Icons.Default.AccountBalance
-                                        "document" -> Icons.Default.Badge
-                                        else -> Icons.Default.AutoAwesome
-                                    }
+                                    val tplIcon = tpl.iconVector()
                                     DropdownMenuItem(
                                         leadingIcon = {
                                             Icon(tplIcon, null, modifier = Modifier.size(17.dp), tint = if (isSel) AsterBlue else MaterialTheme.colorScheme.primary)
@@ -4488,12 +4517,49 @@ fun ItemEditorScreen(
                         )
                         activeTplSpec.fields.forEach { tf ->
                             val cur = customFields.firstOrNull { it.name.equals(tf.name, ignoreCase = true) }?.value ?: ""
-                            val lbl = tf.displayLabel(i18n)
+                            val pres = VaultTemplates.resolveFieldPresentation(activeTplSpec.id, tf, customFields)
+                            val lbl = pres.displayLabel(i18n)
+                            val ph = pres.displayPlaceholder(i18n)
                             val isPin = tf.name.contains("pin", ignoreCase = true)
                             val canGen = activeTplSpec.id != "crypto_wallet" && tf.fieldType == 1 &&
                                 (tf.name.contains("password", ignoreCase = true) || isPin)
                             val key = "tpl:${tf.name}"
-                            if (tf.fieldType == 2) {
+                            if (tf.options.isNotEmpty()) {
+                                val optionList = if (cur.isNotBlank() && cur !in tf.options) {
+                                    listOf(cur) + tf.options
+                                } else {
+                                    tf.options
+                                }
+                                EditorDropdownField(
+                                    label = lbl,
+                                    value = cur.ifBlank { tf.options.firstOrNull().orEmpty() },
+                                    expanded = openTplDropdownField == tf.name,
+                                    onExpandedChange = { exp ->
+                                        openTplDropdownField = if (exp) tf.name else null
+                                    },
+                                ) {
+                                    optionList.forEach { opt ->
+                                        val isSel = (cur.ifBlank { tf.options.firstOrNull().orEmpty() }) == opt
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    opt,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isSel) AsterBlue else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            },
+                                            trailingIcon = if (isSel) {
+                                                { Icon(Icons.Default.Check, null, tint = AsterBlue, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                upsertTemplateField(tf.name, opt, tf.fieldType)
+                                                openTplDropdownField = null
+                                            },
+                                        )
+                                    }
+                                }
+                            } else if (tf.fieldType == 2) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4510,40 +4576,62 @@ fun ItemEditorScreen(
                                     label = if (tf.fieldType == 1) "$lbl · ${i18n.l("隐藏", "Hidden")}" else lbl,
                                     value = cur,
                                     onValueChange = { upsertTemplateField(tf.name, it, tf.fieldType) },
-                                    mono = tf.fieldType == 1 || tf.name.equals("Address", true) || tf.name.equals("Public Key", true),
+                                    placeholder = ph,
+                                    mono = tf.fieldType == 1 ||
+                                        tf.name.equals("Address", true) ||
+                                        tf.name.equals("Public Key", true) ||
+                                        tf.name.equals("SHA-256 Fingerprint", true),
                                     singleLine = !tf.multiline,
                                     minLines = if (tf.multiline) 3 else 1,
                                     maxLines = if (tf.multiline) 6 else 1,
-                                    trailingContent = if (canGen) {
-                                        {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                IconButton(
-                                                    onClick = {
-                                                        val opening = genTarget != key
-                                                        if (opening && isPin) { genMode = "pin"; genLength = 6f }
-                                                        genTarget = if (opening) key else null
-                                                    },
-                                                    modifier = Modifier.size(30.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Tune,
-                                                        i18n.l("生成选项", "Generator options"),
-                                                        tint = if (genTarget == key) AsterBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(17.dp),
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        if (isPin && genMode != "pin") { genMode = "pin"; genLength = 6f }
-                                                        generateIntoPassword(key)
-                                                    },
-                                                    modifier = Modifier.size(30.dp),
-                                                ) {
-                                                    Icon(Icons.Default.AutoAwesome, i18n.l("生成", "Generate"), tint = AsterBlue, modifier = Modifier.size(17.dp))
+                                    trailingContent = when {
+                                        canGen -> {
+                                            {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            val opening = genTarget != key
+                                                            if (opening && isPin) { genMode = "pin"; genLength = 6f }
+                                                            genTarget = if (opening) key else null
+                                                        },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Tune,
+                                                            i18n.l("生成选项", "Generator options"),
+                                                            tint = if (genTarget == key) AsterBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(17.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (isPin && genMode != "pin") { genMode = "pin"; genLength = 6f }
+                                                            generateIntoPassword(key)
+                                                        },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(Icons.Default.AutoAwesome, i18n.l("生成", "Generate"), tint = AsterBlue, modifier = Modifier.size(17.dp))
+                                                    }
                                                 }
                                             }
                                         }
-                                    } else null,
+                                        tf.kind == "date" -> {
+                                            {
+                                                IconButton(
+                                                    onClick = { openTplDateField = tf.name to cur },
+                                                    modifier = Modifier.size(30.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.CalendarToday,
+                                                        i18n.l("选择日期", "Pick date"),
+                                                        tint = AsterBlue,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> null
+                                    },
                                 )
                                 if (initial == null && tf.fieldType == 0 && tf.name.lowercase() in listOf("username", "admin username")) {
                                     UsernameHints(cur, usernameOptions) { upsertTemplateField(tf.name, it, 0) }
@@ -4551,6 +4639,25 @@ fun ItemEditorScreen(
                                 if (canGen) {
                                     AnimatedVisibility(visible = genTarget == key) { genOptionsPanel() }
                                 }
+                            }
+                        }
+                        if (activeTplSpec.id == "code_signing") {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFF97316).copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color(0xFFF97316).copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    i18n.l(
+                                        "二进制证书文件（.jks / .p12 / .p8 / .pfx / .mobileprovision）可在保存后直接通过详情页「加密附件」上传。",
+                                        "Binary certificate files (.jks, .p12, .p8, .pfx, .mobileprovision) can be uploaded via Encrypted Attachments in the item detail view after saving.",
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFEA580C),
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
                             }
                         }
                     }

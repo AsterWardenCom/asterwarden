@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { AsterLogo } from './BrandMark';
+import { AsterSelect } from './AsterSelect';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useI18n } from '../i18n';
 import type {
@@ -52,8 +53,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [authTab, setAuthTab] = useState<AuthTab>('password');
   const [unlockMode, setUnlockMode] = useState<'password' | 'pin'>(() => localStorage.getItem('aw_unlock_method') === 'pin' && snapshot.pinEnabled ? 'pin' : 'password');
 
-  const [preset, setPreset] = useState<'us' | 'eu' | 'custom'>('us');
-  const [customUrl, setCustomUrl] = useState('');
+  const [preset, setPreset] = useState<'us' | 'eu' | 'custom'>(() => {
+    const saved = localStorage.getItem('aw_last_server_preset');
+    return saved === 'eu' || saved === 'custom' ? saved : 'us';
+  });
+  const [customUrl, setCustomUrl] = useState(() => localStorage.getItem('aw_last_server_url') || '');
+  useEffect(() => {
+    localStorage.setItem('aw_last_server_preset', preset);
+  }, [preset]);
+  useEffect(() => {
+    if (preset === 'custom') localStorage.setItem('aw_last_server_url', customUrl);
+  }, [preset, customUrl]);
   const webVault = webVaultAddress(preset, customUrl);
   const [email, setEmail] = useState('');
   useEffect(() => {
@@ -721,69 +731,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           ) : (
             /* LOGIN / 2FA / DEVICE / API KEY */
             <div className="space-y-4">
-              {!challenge && (
-                <>
-                  {/* Server Preset */}
-                  <div className="grid grid-cols-3 p-1 rounded-xl bg-slate-100 dark:bg-[#0e141f] border border-slate-200/70 dark:border-slate-800 text-xs font-medium">
-                    {(['us', 'eu', 'custom'] as const).map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setPreset(p)}
-                        className={`py-1.5 rounded-lg transition cursor-pointer ${
-                          preset === p
-                            ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {p === 'us'
-                          ? L('官方 US', 'Official US')
-                          : p === 'eu'
-                            ? L('官方 EU', 'Official EU')
-                            : L('自托管', 'Self-Hosted')}
-                      </button>
-                    ))}
-                  </div>
-
-                  {preset === 'custom' && (
-                    <div className="relative">
-                      <Globe className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="url"
-                        value={customUrl}
-                        onChange={(e) => setCustomUrl(e.target.value)}
-                        placeholder="https://vault.yourdomain.com"
-                        className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                      />
-                    </div>
-                  )}
-
-                  {/* Auth Method Tabs */}
-                  <div className="flex items-center gap-1 text-[11px] font-medium border-b border-slate-200/80 dark:border-slate-800 pb-2">
-                    {[
-                      { id: 'password', label: L('主密码', 'Master Password') },
-                      { id: 'device', label: L('设备推送登录', 'Login with Device') },
-                      { id: 'apikey', label: 'API Key' },
-                    ].map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setAuthTab(t.id as AuthTab);
-                          setError(null);
-                          setDeviceReq(null);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                          authTab === t.id
-                            ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
+              {!challenge && authTab !== 'password' && (
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthTab('password');
+                      setError(null);
+                      setDeviceReq(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    {L('返回密码登录', 'Back to password login')}
+                  </button>
+                  <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                    {authTab === 'device' ? L('其他设备批准登录', 'Log in with device') : 'API Key'}
+                  </span>
+                </div>
               )}
 
               {/* 2FA CHALLENGE VIEW */}
@@ -810,10 +775,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                   {challenge.kind === 'two_factor' && selectedProvider === 7 ? (
                     <div className="space-y-3">
-                      <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
+                      <div className="p-3 rounded-2xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-700 dark:text-blue-300 leading-relaxed">
                         {L(
-                          '已检测到 Passkey / 安全密钥两步验证。将通过原生 HTTPS 页面唤起浏览器 Passkey 或手机扫码授权，主密码永不离开本地引擎。',
-                          'Passkey / security key 2FA detected. Verification opens a native HTTPS browser page or QR code prompt; your master password never leaves the local engine.',
+                          '请点击下方按钮完成 Passkey / 安全密钥验证，主密码仅留存在本地。',
+                          'Verify with your Passkey or security key below. Your master password stays local.',
                         )}
                       </div>
                       <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
@@ -859,11 +824,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => handlePasskey2fa(true)}
-                          className="w-full py-2 rounded-xl text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition cursor-pointer"
+                          className="w-full py-1.5 rounded-xl text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer"
                         >
                           {L(
-                            '改用 Windows 原生安全中心（Windows Hello / USB 密钥）',
-                            'Use Windows Native Security (Windows Hello / USB Key)',
+                            '改用 Windows 原生安全中心',
+                            'Use Windows Native Security instead',
                           )}
                         </button>
                       )}
@@ -940,7 +905,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       autoFocus
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
+                      placeholder={L('电子邮箱', 'Email address')}
                       className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                     />
                   </div>
@@ -950,8 +915,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       type={showPwd ? 'text' : 'password'}
                       autoComplete="off"
                       value={password}
+                      onKeyUp={(event) => setCapsLock(event.getModifierState('CapsLock'))}
+                      onBlur={() => setCapsLock(false)}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={L('主密码（回车登录）', 'Master Password (Press Enter)')}
+                      placeholder={L('主密码', 'Master Password')}
                       className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                     />
                     <button
@@ -962,21 +929,119 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {capsLock && (
+                    <p role="status" className="text-xs text-amber-600 dark:text-amber-300">
+                      {L('大写锁定已开启', 'Caps Lock is on')}
+                    </p>
+                  )}
+
+                  {/* Compact Server Selector */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        <Globe className="w-3.5 h-3.5 text-slate-400" />
+                        {L('服务器', 'Server')}
+                      </span>
+                      <AsterSelect
+                        compact
+                        value={preset}
+                        onChange={(v) => setPreset(v as 'us' | 'eu' | 'custom')}
+                        className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-[#0e141f] border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                        options={[
+                          { value: 'us', label: L('bitwarden.com (官方 US)', 'bitwarden.com (US)') },
+                          { value: 'eu', label: L('bitwarden.eu (官方 EU)', 'bitwarden.eu (EU)') },
+                          { value: 'custom', label: L('自托管 (Vaultwarden / Bitwarden)', 'Self-Hosted (Vaultwarden)') },
+                        ]}
+                      />
+                    </div>
+                    {preset === 'custom' && (
+                      <div className="relative">
+                        <Globe className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="url"
+                          value={customUrl}
+                          onChange={(e) => setCustomUrl(e.target.value)}
+                          placeholder="https://vault.yourdomain.com"
+                          className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
                     disabled={!!busy}
                     className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 disabled:opacity-60 transition cursor-pointer"
                   >
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                    {L('安全登录 Bitwarden', 'Sign in to Bitwarden')}
+                    {L('登录', 'Sign in')}
                   </button>
+
+                  {/* Secondary Auth Methods (Progressive Disclosure) */}
+                  <div className="pt-1 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('device');
+                        setError(null);
+                        setDeviceReq(null);
+                      }}
+                      className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-blue-500" />
+                      {L('使用其他设备批准登录', 'Log in with device')}
+                    </button>
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthTab('apikey');
+                          setError(null);
+                          setDeviceReq(null);
+                        }}
+                        className="text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                      >
+                        {L('使用 API Key 登录', 'Log in with API Key')}
+                      </button>
+                    </div>
+                  </div>
                 </form>
               ) : authTab === 'device' ? (
                 <form onSubmit={handleStartDeviceLogin} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      <Globe className="w-3.5 h-3.5 text-slate-400" />
+                      {L('服务器', 'Server')}
+                    </span>
+                    <AsterSelect
+                      compact
+                      value={preset}
+                      onChange={(v) => setPreset(v as 'us' | 'eu' | 'custom')}
+                      className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-[#0e141f] border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      options={[
+                        { value: 'us', label: L('bitwarden.com (官方 US)', 'bitwarden.com (US)') },
+                        { value: 'eu', label: L('bitwarden.eu (官方 EU)', 'bitwarden.eu (EU)') },
+                        { value: 'custom', label: L('自托管 (Vaultwarden / Bitwarden)', 'Self-Hosted (Vaultwarden)') },
+                      ]}
+                    />
+                  </div>
+                  {preset === 'custom' && (
+                    <div className="relative">
+                      <Globe className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={customUrl}
+                        onChange={(e) => setCustomUrl(e.target.value)}
+                        placeholder="https://vault.yourdomain.com"
+                        className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                      />
+                    </div>
+                  )}
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="email"
+                      autoFocus
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder={L('输入已登录其他设备的 Bitwarden 邮箱', 'Enter Bitwarden email signed in on another device')}
@@ -1026,14 +1091,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Smartphone className="w-4 h-4" />
-                      {L('发起无密码设备推送登录', 'Send Login with Device Request')}
+                      {L('发送登录审批请求', 'Send Approval Request')}
                     </button>
                   )}
                 </form>
               ) : (
                 <form onSubmit={handleApiKeyLogin} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      <Globe className="w-3.5 h-3.5 text-slate-400" />
+                      {L('服务器', 'Server')}
+                    </span>
+                    <AsterSelect
+                      compact
+                      value={preset}
+                      onChange={(v) => setPreset(v as 'us' | 'eu' | 'custom')}
+                      className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-[#0e141f] border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      options={[
+                        { value: 'us', label: L('bitwarden.com (官方 US)', 'bitwarden.com (US)') },
+                        { value: 'eu', label: L('bitwarden.eu (官方 EU)', 'bitwarden.eu (EU)') },
+                        { value: 'custom', label: L('自托管 (Vaultwarden / Bitwarden)', 'Self-Hosted (Vaultwarden)') },
+                      ]}
+                    />
+                  </div>
+                  {preset === 'custom' && (
+                    <div className="relative">
+                      <Globe className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={customUrl}
+                        onChange={(e) => setCustomUrl(e.target.value)}
+                        placeholder="https://vault.yourdomain.com"
+                        className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                      />
+                    </div>
+                  )}
                   <input
                     type="text"
+                    autoFocus
                     value={clientId}
                     onChange={(e) => setClientId(e.target.value)}
                     placeholder={L('client_id (例如 user.xxxxxxxx-xxxx-...)', 'client_id (e.g. user.xxxxxxxx-xxxx-...)')}

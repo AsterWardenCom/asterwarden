@@ -104,8 +104,22 @@ export function AuthView({
   onLogout: () => Promise<void>;
 }) {
   const { L, t, localizeError } = useExtI18n();
-  const [preset, setPreset] = useState<ServerPreset>(prefillAccount?.server?.preset || 'us');
-  const [customUrl, setCustomUrl] = useState(prefillAccount?.server?.baseUrl || '');
+  const [preset, setPreset] = useState<ServerPreset>(() => {
+    if (prefillAccount?.server?.preset) return prefillAccount.server.preset;
+    const saved = localStorage.getItem('aw_ext_last_server_preset');
+    return saved === 'eu' || saved === 'custom' ? saved : 'us';
+  });
+  const [customUrl, setCustomUrl] = useState(
+    () => prefillAccount?.server?.baseUrl || localStorage.getItem('aw_ext_last_server_url') || ''
+  );
+  const updatePreset = (next: ServerPreset) => {
+    setPreset(next);
+    localStorage.setItem('aw_ext_last_server_preset', next);
+  };
+  const updateCustomUrl = (next: string) => {
+    setCustomUrl(next);
+    localStorage.setItem('aw_ext_last_server_url', next);
+  };
   const webVault = webVaultAddress(preset, customUrl);
   const [email, setEmail] = useState(prefillAccount?.email || '');
   const [masterPassword, setMasterPassword] = useState('');
@@ -177,20 +191,36 @@ export function AuthView({
 
         {desktopAccount &&
           desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() &&
-          onStartAddAccount && (
-            <button
-              type="button"
-              onClick={() =>
-                onStartAddAccount({
-                  email: desktopAccount.email,
-                  server: desktopAccount.server,
-                })
-              }
-              className="mt-2 px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
-            >
-              {L('桌面端当前账号', 'Desktop active')}: {desktopAccount.email} · {L('点击登录同步', 'Click to sign in')}
-            </button>
-          )}
+          (() => {
+            const matchedLocal = accounts.find(
+              (a) => a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase()
+            );
+            if (matchedLocal && onSwitchAccount) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => void onSwitchAccount(matchedLocal.id)}
+                  className="mt-2 px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
+                >
+                  {L('桌面端当前账号', 'Desktop active')}: {desktopAccount.email} · {L('点击切换同步', 'Click to switch')}
+                </button>
+              );
+            }
+            return onStartAddAccount ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onStartAddAccount({
+                    email: desktopAccount.email,
+                    server: desktopAccount.server,
+                  })
+                }
+                className="mt-2 px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
+              >
+                {L('桌面端当前账号', 'Desktop active')}: {desktopAccount.email} · {L('点击登录添加', 'Click to sign in')}
+              </button>
+            ) : null;
+          })()}
 
         <div className="flex-1 flex flex-col justify-center py-4 animate-fade-up">
           <div className="flex flex-col items-center text-center mb-5">
@@ -248,28 +278,26 @@ export function AuthView({
               </button>
             </form>
 
-            {/* Desktop Biometric Unlock (V1 only; placed below Master Password unlock) */}
-            {!account.isV2 && (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={async () => {
-                  setLoading(true);
-                  setError(null);
-                  const res = onUnlockWithDesktop
-                    ? await onUnlockWithDesktop()
-                    : { ok: false, error: L('未绑定桌面端解锁回调', 'Desktop unlock callback missing') };
-                  setLoading(false);
-                  if (!res.ok) {
-                    setError(res.error || L('桌面端生物识别解锁失败', 'Biometric unlock failed'));
-                  }
-                }}
-                className="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-400/40 text-blue-700 dark:text-blue-200 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
-              >
-                <Fingerprint className="w-4.5 h-4.5 text-blue-600 dark:text-blue-300" />
-                {t('unlockWithBiometric', { bio: bioLabel })}
-              </button>
-            )}
+            {/* Desktop Biometric Unlock (supports both V1 and V2!) */}
+            <button
+              type="button"
+              disabled={loading}
+              onClick={async () => {
+                setLoading(true);
+                setError(null);
+                const res = onUnlockWithDesktop
+                  ? await onUnlockWithDesktop()
+                  : { ok: false, error: L('未绑定桌面端解锁回调', 'Desktop unlock callback missing') };
+                setLoading(false);
+                if (!res.ok) {
+                  setError(res.error || L('桌面端生物识别解锁失败', 'Biometric unlock failed'));
+                }
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-400/40 text-blue-700 dark:text-blue-200 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
+            >
+              <Fingerprint className="w-4.5 h-4.5 text-blue-600 dark:text-blue-300" />
+              {t('unlockWithBiometric', { bio: bioLabel })}
+            </button>
           </div>
         </div>
 
@@ -494,17 +522,17 @@ export function AuthView({
               <p className="mt-1 text-[11px] text-blue-700/85 dark:text-blue-300/85 leading-relaxed">
                 {challenge.kind === 'new_device'
                   ? L(
-                      '您的自托管服务器启用了「新设备邮箱校验」（即使未开启 2FA，新设备用主密码登录也会触发）。请查收邮件并输入验证码；若自托管未配置 SMTP 发信，可在服务端关闭新设备校验或在账户中启用 Passkey 两步验证。',
-                      'Your server requires New Device Verification by email. Check your inbox and enter the code below. If SMTP is not configured on your self-hosted server, disable new device verification or enable Passkey 2FA.'
+                      '服务器已向您的邮箱发送了新设备验证码，请输入后继续登录。',
+                      'Your server sent a new-device verification code to your email. Enter it below to continue.'
                     )
                   : isWebAuthnChallenge
                     ? L(
-                        '检测到您的账号已启用 Passkey / 安全密钥两步验证。点击下方按钮将在服务器安全窗口中唤醒系统 Passkey / Windows Hello / 硬件密钥，验证完成后自动解锁。',
-                        'Your account uses Passkey / Security Key 2FA. Click below to open the secure verification window; your vault will unlock automatically after verification.'
+                        '点击下方按钮完成 Passkey / 安全密钥验证，完成后自动解锁。',
+                        'Click below to verify with your Passkey or security key. Your vault will unlock automatically.'
                       )
                     : isEmailChallenge
                       ? `${L('请点击下方发送验证码到', 'Click below to send a verification code to')} ${emailHint || L('您的注册邮箱', 'your email')}`
-                      : L('请输入您的两步验证动态码以完成零知识登录。', 'Enter your two-step verification code to sign in.')}
+                      : L('请输入两步验证动态码以完成登录。', 'Enter your two-step verification code to sign in.')}
               </p>
             </div>
 
@@ -637,49 +665,7 @@ export function AuthView({
             </div>
           </form>
         ) : (
-          <form onSubmit={handleSignIn} className="mt-4 space-y-3">
-            {/* Segmented Server Selector */}
-            <div className="p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 grid grid-cols-3 gap-1">
-              {(
-                [
-                  { id: 'us', label: L('官方 US', 'US Cloud') },
-                  { id: 'eu', label: L('官方 EU', 'EU Cloud') },
-                  { id: 'custom', label: L('自托管', 'Self-Hosted') },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setPreset(tab.id)}
-                  className={`py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                    preset === tab.id
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {preset === 'custom' && (
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {L('服务器地址 (HTTPS)', 'Server URL (HTTPS)')}
-                </label>
-                <div className="relative">
-                  <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="url"
-                    value={customUrl}
-                    onChange={(e) => setCustomUrl(e.target.value)}
-                    placeholder="https://vault.yourdomain.com"
-                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                  />
-                </div>
-              </div>
-            )}
-
+          <form onSubmit={handleSignIn} className="mt-5 space-y-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                 {L('电子邮箱', 'Email')}
@@ -687,6 +673,7 @@ export function AuthView({
               <input
                 type="email"
                 required
+                autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -696,7 +683,7 @@ export function AuthView({
 
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                {L('主密码 (Master Password)', 'Master Password')}
+                {L('主密码', 'Master Password')}
               </label>
               <div className="relative">
                 <input
@@ -715,6 +702,39 @@ export function AuthView({
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+            </div>
+
+            {/* Compact Single-Row Server Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1.5 shrink-0">
+                  <Globe className="w-3.5 h-3.5 text-slate-400" />
+                  {L('服务器', 'Server')}
+                </span>
+                <AsterSelect
+                  compact
+                  value={preset}
+                  onChange={(val) => updatePreset(val as ServerPreset)}
+                  className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  options={[
+                    { value: 'us', label: L('bitwarden.com (官方 US)', 'bitwarden.com (US)') },
+                    { value: 'eu', label: L('bitwarden.eu (官方 EU)', 'bitwarden.eu (EU)') },
+                    { value: 'custom', label: L('自托管 (Vaultwarden)', 'Self-Hosted (Vaultwarden)') },
+                  ]}
+                />
+              </div>
+              {preset === 'custom' && (
+                <div className="relative">
+                  <Globe className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    value={customUrl}
+                    onChange={(e) => updateCustomUrl(e.target.value)}
+                    placeholder="https://vault.yourdomain.com"
+                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  />
+                </div>
+              )}
             </div>
 
             {error && webVault && /更新的客户端|newer client/i.test(error) && (
@@ -738,11 +758,11 @@ export function AuthView({
               {loading ? (
                 <>
                   <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                  <span>{L('正在派生密钥并登录...', 'Authenticating with server...')}</span>
+                  <span>{L('正在登录...', 'Signing in...')}</span>
                 </>
               ) : (
                 <>
-                  <span>{L('安全登录 Bitwarden', 'Sign in to Bitwarden')}</span>
+                  <span>{L('登录', 'Sign in')}</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}

@@ -18,6 +18,7 @@ import {
   buildInitialTemplateFields,
   findTemplateSpec,
   getTemplateName,
+  resolveTemplateFieldPresentation,
   resolveTemplateId,
   TEMPLATE_FIELD_KEY,
   type VaultTemplateSpec,
@@ -644,8 +645,12 @@ export function ItemEditorView({
             {activeTemplate.fields.map((tf) => {
               const val =
                 fields.find((f) => f.name.toLowerCase() === tf.name.toLowerCase())?.value || '';
-              const lbl = L(tf.labelZh, tf.labelEn);
-              const ph = tf.placeholderEn || tf.placeholderZh ? L(tf.placeholderZh || tf.placeholderEn || '', tf.placeholderEn || tf.placeholderZh || '') : undefined;
+              const pres = resolveTemplateFieldPresentation(activeTemplate.id, tf, fields);
+              const lbl = L(pres.labelZh, pres.labelEn);
+              const ph =
+                pres.placeholderEn || pres.placeholderZh
+                  ? L(pres.placeholderZh || pres.placeholderEn || '', pres.placeholderEn || pres.placeholderZh || '')
+                  : undefined;
               const canGenPwd = isTemplatePwdField(activeTemplate.id, tf.name, tf.fieldType);
               const genKey = `tpl:${tf.name}`;
               return (
@@ -731,7 +736,7 @@ export function ItemEditorView({
                       value={val}
                       onChange={(e) => setTemplateFieldVal(tf.name, e.target.value, tf.fieldType)}
                       placeholder={ph}
-                      className={`${inputCls} ${tf.fieldType === 1 || tf.name === 'Address' ? 'font-mono-code' : ''}`}
+                      className={`${inputCls} ${tf.fieldType === 1 || tf.name === 'Address' || tf.name === 'SHA-256 Fingerprint' ? 'font-mono-code' : ''}`}
                     />
                   )}
                   {tf.fieldType === 0 && /^(admin )?username$/i.test(tf.name) &&
@@ -748,6 +753,14 @@ export function ItemEditorView({
                 </div>
               );
             })}
+            {activeTemplate.id === 'code_signing' && (
+              <div className="px-2.5 py-2 rounded-xl bg-orange-500/8 border border-orange-500/20 text-[10.5px] text-orange-700 dark:text-orange-300 leading-relaxed">
+                {L(
+                  '二进制证书文件（.jks / .p12 / .p8 / .pfx / .mobileprovision）可在保存后直接通过详情页「加密附件」上传。',
+                  'Binary certificate files (.jks, .p12, .p8, .pfx, .mobileprovision) can be uploaded via Encrypted Attachments in the item detail view after saving.',
+                )}
+              </div>
+            )}
           </div>
         )}
 

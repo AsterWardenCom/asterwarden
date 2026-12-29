@@ -61,7 +61,14 @@ pub enum IpcCommand {
     SendList,
     Sync,
     Lock,
-    UnlockBiometric,
+    UnlockBiometric {
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        server: Option<ServerConfig>,
+        #[serde(default)]
+        require_biometric: Option<bool>,
+    },
     ExtensionSnapshot,
     SwitchAccount {
         #[serde(default)]
@@ -70,6 +77,10 @@ pub enum IpcCommand {
         email: Option<String>,
         #[serde(default)]
         server: Option<ServerConfig>,
+        #[serde(default)]
+        user_key_b64: Option<String>,
+        #[serde(default)]
+        v2_key_b64: Option<String>,
     },
 }
 
@@ -231,6 +242,8 @@ async fn execute_command(
             account_id,
             email,
             server,
+            user_key_b64,
+            v2_key_b64,
         } => {
             let mut svc = vault.lock().await;
             let resolved_id = if let Some(id) = account_id.filter(|s| !s.trim().is_empty()) {
@@ -268,56 +281,130 @@ async fn execute_command(
                 };
             };
 
-            if svc.active_account_id() == Some(target_id.as_str()) {
-                return IpcResponse::Ok {
-                    data: serde_json::json!({
-                        "switched": false,
-                        "alreadyActive": true,
-                        "found": true,
-                        "activeAccountId": target_id,
-                        "activeEmail": svc.account().map(|a| a.email.clone()),
-                    }),
-                };
+            let already_active = svc.active_account_id() == Some(target_id.as_str());
+            let mut changed = false;
+            if !already_active {
+                if let Err(e) = svc.switch_account(&target_id) {
+                    return IpcResponse::Err {
+                        message: e.to_string(),
+                    };
+                }
+                changed = true;
             }
 
-            match svc.switch_account(&target_id) {
-                Ok(()) => {
+            // Optional RAM-only session key handoff from Extension when paired sync is enabled
+            let mut unlocked = svc.status() == VaultStatus::Unlocked;
+            if !unlocked {
+                if let Some(v2_b64) = v2_key_b64.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if svc.unlock_with_v2_key_b64(v2_b64).is_ok() {
+                        unlocked = true;
+                        changed = true;
+                    }
+                } else if let Some(v1_b64) = user_key_b64.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if svc.unlock_with_key_b64(v1_b64).is_ok() {
+                        unlocked = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            if changed {
+                if let Some(cb) = on_change {
+                    cb();
+                }
+            }
+
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "switched": !already_active,
+                    "alreadyActive": already_active,
+                    "found": true,
+                    "unlocked": unlocked,
+                    "activeAccountId": svc.active_account_id(),
+                    "activeEmail": svc.account().map(|a| a.email.clone()),
+                    "server": svc.account().map(|a| a.server.clone()),
+                }),
+            }
+        }
+        IpcCommand::UnlockBiometric {
+            email,
+            server,
+            require_biometric,
+        } => {
+            let mut svc = vault.lock().await;
+            let require_bio = require_biometric.unwrap_or(true);
+
+            // If caller specified a target account, ensure Desktop is on that exact account
+            // instead of returning another account's key or a mismatched V2 error.
+            if let Some(em) = email.as_deref().filter(|s| !s.trim().is_empty()) {
+                let accounts = svc.list_accounts();
+                let target_id = if let Some(srv) = server.as_ref() {
+                    let candidate = account_id_for(em, srv);
+                    if accounts.iter().any(|a| a.id == candidate) {
+                        Some(candidate)
+                    } else {
+                        let norm = em.trim().to_lowercase();
+                        accounts
+                            .iter()
+                            .find(|a| a.email.trim().to_lowercase() == norm)
+                            .map(|a| a.id.clone())
+                    }
+                } else {
+                    let norm = em.trim().to_lowercase();
+                    accounts
+                        .iter()
+                        .find(|a| a.email.trim().to_lowercase() == norm)
+                        .map(|a| a.id.clone())
+                };
+                let Some(tid) = target_id else {
+                    return IpcResponse::Err {
+                        message: format!(
+                            "桌面端尚未登录账号 {em}，请先在桌面端添加该账号或直接输入主密码解锁"
+                        ),
+                    };
+                };
+                if svc.active_account_id() != Some(tid.as_str()) {
+                    if let Err(e) = svc.switch_account(&tid) {
+                        return IpcResponse::Err {
+                            message: e.to_string(),
+                        };
+                    }
                     if let Some(cb) = on_change {
                         cb();
                     }
-                    IpcResponse::Ok {
-                        data: serde_json::json!({
-                            "switched": true,
-                            "found": true,
-                            "activeAccountId": svc.active_account_id(),
-                            "activeEmail": svc.account().map(|a| a.email.clone()),
-                            "server": svc.account().map(|a| a.server.clone()),
-                        }),
-                    }
                 }
-                Err(e) => IpcResponse::Err {
-                    message: e.to_string(),
-                },
             }
-        }
-        IpcCommand::UnlockBiometric => {
-            let mut svc = vault.lock().await;
+
             if svc.status() == VaultStatus::Unlocked {
-                // Desktop is already unlocked: still verify user presence with Windows Hello
-                // before handing the session UserKey over Native Messaging to Chrome Extension.
-                if let Err(msg) = asterwarden_core::biometric::verify_user(
-                    "使用 Windows Hello 解锁 Aster Warden Chrome 插件",
-                )
-                .await
-                {
-                    return IpcResponse::Err { message: msg };
+                if require_bio {
+                    if let Err(msg) = asterwarden_core::biometric::verify_user(
+                        "使用 Windows Hello 解锁 Aster Warden Chrome 插件",
+                    )
+                    .await
+                    {
+                        return IpcResponse::Err { message: msg };
+                    }
                 }
                 IpcResponse::Ok {
                     data: serde_json::json!({
                         "unlocked": true,
                         "email": svc.account().map(|a| a.email.clone()),
+                        "server": svc.account().map(|a| a.server.clone()),
+                        "isV2": svc.is_v2_session(),
                         "userKeyB64": svc.export_session_user_key_b64(),
+                        "v2KeyB64": svc.export_session_v2_key_b64(),
                         "itemCount": svc.items.len(),
+                    }),
+                }
+            } else if !require_bio {
+                // Passive sync check when Desktop is locked: never pop biometric unsolicited
+                IpcResponse::Ok {
+                    data: serde_json::json!({
+                        "unlocked": false,
+                        "status": "locked",
+                        "email": svc.account().map(|a| a.email.clone()),
+                        "server": svc.account().map(|a| a.server.clone()),
+                        "isV2": svc.is_v2_session(),
                     }),
                 }
             } else {
@@ -330,7 +417,10 @@ async fn execute_command(
                             data: serde_json::json!({
                                 "unlocked": true,
                                 "email": svc.account().map(|a| a.email.clone()),
+                                "server": svc.account().map(|a| a.server.clone()),
+                                "isV2": svc.is_v2_session(),
                                 "userKeyB64": svc.export_session_user_key_b64(),
+                                "v2KeyB64": svc.export_session_v2_key_b64(),
                                 "itemCount": svc.items.len(),
                             }),
                         }

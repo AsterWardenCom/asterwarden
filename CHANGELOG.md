@@ -2,6 +2,18 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.7] - 2026-12-29
+
+### Added
+- **Bidirectional Desktop ↔ Browser Extension Sync (V1 & V2)**: Added authenticated RAM-only V1 (`userKeyB64`) and V2 (`v2KeyB64` COSE) session key handoff over local Native Messaging IPC so Desktop and Browser Extension can seamlessly synchronize account switching, lock state, and unlock state for shared accounts (with configurable settings for sync toggle and optional biometric confirmation prompt).
+- **Platform-Adaptive Code Signing Inputs & Android Template Dropdowns**: Upgraded Android's template editor to render dropdown menus (`EditorDropdownField`) and Material 3 date pickers for all 10 built-in templates (1:1 parity with Desktop and Extension), and added platform-aware labels, placeholders, full-width monospace SHA-256 fingerprint input, and attachment guidance for the `Code Signing` template across all platforms.
+
+### Changed
+- **Simplified Login Screen Across Desktop, Extension, and Android**: Replaced stacked double tab bars with a clean single-page sign-in form (Email + Master Password + primary Sign in button), tucked Server selection (`bitwarden.com`, `bitwarden.eu`, `Self-Hosted`) into a compact remembered selector, moved Device Login and API Key into clean secondary actions, and streamlined 2FA/Passkey prompts in all 8 languages.
+
+### Fixed
+- **Browser Extension Add-Account Immediate Re-Lock / Bounce**: Fixed a race condition where `chrome.storage.onChanged` triggered `GET_STATE` mid-login before in-memory keys were committed, and stopped `GET_STATE` from forcibly switching the Extension back to Desktop's active account when adding or using a different account; also cleared `addingAccount` on WebAuthn 2FA completion and targeted the exact active Extension account during Windows Hello / Touch ID unlock.
+
 ## [1.3.6] - 2026-12-29
 
 ### Added

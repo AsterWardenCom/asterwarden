@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.6)'
+        description: 'Release tag version (e.g. v1.3.7)'
         required: true
-        default: 'v1.3.6'
+        default: 'v1.3.7'
       publish_release:
         description: 'Attach AppImage/deb/CLI to GitHub Release (uncheck for artifact-only build)'
         type: boolean

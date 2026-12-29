@@ -394,10 +394,12 @@ async fn main() -> anyhow::Result<()> {
                     Some("realtime_synced" | "sync_failed" | "ipc_vault_changed")
                 ) {
                     if ev.get("event").and_then(|v| v.as_str()) == Some("ipc_vault_changed") {
-                        let locked = {
-                            engine_for_events.vault.lock().await.status() != VaultStatus::Unlocked
+                        let unlocked = {
+                            engine_for_events.vault.lock().await.status() == VaultStatus::Unlocked
                         };
-                        if locked {
+                        if unlocked {
+                            engine_for_events.restart_realtime().await;
+                        } else {
                             engine_for_events.stop_realtime().await;
                         }
                     }

@@ -220,6 +220,46 @@ impl Session {
         Ok(session)
     }
 
+    pub(crate) fn from_cache_cose_key(
+        rec: &crate::db::StoredAccountRecord,
+        cose_bytes: &[u8],
+    ) -> Result<Self, VaultError> {
+        let profile = &rec.encrypted_sync.profile;
+        if rec.protected_user_key.is_empty()
+            || profile.key != rec.protected_user_key
+            || profile.id != rec.account.user_id
+            || profile.email.trim().to_lowercase() != rec.account.email
+            || crate::db::account_id_for(&rec.account.email, &rec.account.server) != rec.id
+        {
+            return Err(invalid());
+        }
+        let b64 = STANDARD.encode(cose_bytes);
+        let user = bitwarden_crypto::SymmetricCryptoKey::try_from(b64)
+            .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?;
+        let store = KeyStore::<KeySlotIds>::default();
+        {
+            let mut ctx = store.context_mut();
+            let local = ctx.add_local_symmetric_key(user);
+            ctx.persist_symmetric_key(local, Slot::User).checked()?;
+        }
+        let session = Self {
+            store,
+            cipher_cache: Mutex::new(CipherCache::default()),
+        };
+        session.verify(&rec.encrypted_sync)?;
+        Ok(session)
+    }
+
+    pub(crate) fn export_user_key_cose(&self) -> Result<Vec<u8>, VaultError> {
+        let ctx = self.store.context();
+        #[allow(deprecated)]
+        let key = ctx.dangerous_get_symmetric_key(Slot::User).checked()?;
+        let b64 = key.to_base64().to_string();
+        STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|_| invalid())
+    }
+
     #[cfg(test)]
     pub(crate) fn cache_stats(&self) -> (usize, usize, usize) {
         let cache = self

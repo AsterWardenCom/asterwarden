@@ -38,7 +38,22 @@ pub async fn run_native_messaging_host() -> anyhow::Result<()> {
 
         let resp_body = match action {
             "ping" | "status" => forward_ipc(IpcCommand::Status).await,
-            "unlock_biometric" => forward_ipc(IpcCommand::UnlockBiometric).await,
+            "unlock_biometric" => {
+                let email = req
+                    .get("email")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let server = req
+                    .get("server")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let require_biometric = req.get("requireBiometric").and_then(|v| v.as_bool());
+                forward_ipc(IpcCommand::UnlockBiometric {
+                    email,
+                    server,
+                    require_biometric,
+                })
+                .await
+            }
             "get_snapshot" => forward_ipc(IpcCommand::ExtensionSnapshot).await,
             "sync" => forward_ipc(IpcCommand::Sync).await,
             "lock" => forward_ipc(IpcCommand::Lock).await,
@@ -54,10 +69,20 @@ pub async fn run_native_messaging_host() -> anyhow::Result<()> {
                 let server = req
                     .get("server")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let user_key_b64 = req
+                    .get("userKeyB64")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let v2_key_b64 = req
+                    .get("v2KeyB64")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 forward_ipc(IpcCommand::SwitchAccount {
                     account_id,
                     email,
                     server,
+                    user_key_b64,
+                    v2_key_b64,
                 })
                 .await
             }

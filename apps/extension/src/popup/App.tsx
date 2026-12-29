@@ -68,6 +68,12 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const clipboardTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const stateEpochRef = useRef(0);
+
+  const commitState = useCallback((next: VaultStateSnapshot) => {
+    stateEpochRef.current += 1;
+    setState(next);
+  }, []);
 
   const languagePref = state?.settings.language ?? DEFAULT_SETTINGS.language ?? 'auto';
   const locale = useMemo(() => resolveLocale(languagePref), [languagePref]);
@@ -97,8 +103,9 @@ export function App() {
   // Load initial state + active tab URL, and react live when background finishes WebAuthn unlock, sync, or auto-lock
   useEffect(() => {
     const refreshState = (checkStaleSync = false) => {
+      const reqEpoch = ++stateEpochRef.current;
       vaultClient.getState().then((res) => {
-        if (!res.ok) return;
+        if (!res.ok || reqEpoch !== stateEpochRef.current) return;
         setState(res.data);
         if (
           checkStaleSync &&
@@ -106,6 +113,7 @@ export function App() {
           !res.data.account?.isDemo
         ) {
           vaultClient.checkRevisionSync().then((syncRes) => {
+            if (reqEpoch !== stateEpochRef.current) return;
             if (syncRes.ok && syncRes.data.changed) setState(syncRes.data.state);
           }).catch(() => {});
         }
@@ -118,7 +126,10 @@ export function App() {
     if (vaultClient.isExtension) {
       const onRuntimeMsg = (msg: { type?: string; state?: VaultStateSnapshot; reason?: string }) => {
         if (msg?.type === 'VAULT_STATE_UPDATED' && msg.state) {
-          setState(msg.state);
+          commitState(msg.state);
+          if (msg.state.status === 'unlocked') {
+            setAddingAccount(null);
+          }
           if (msg.reason === 'webauthn') {
             showToast(L('Passkey 验证成功，密码库已解锁', 'Passkey verified, vault unlocked'));
           }
@@ -143,7 +154,7 @@ export function App() {
         chrome.storage?.onChanged?.removeListener(onStorageChange);
       };
     }
-  }, [showToast, L]);
+  }, [showToast, L, commitState]);
 
   // Apply Light / Dark / System theme to document root
   const theme = state?.settings.theme ?? DEFAULT_SETTINGS.theme;
@@ -318,7 +329,7 @@ export function App() {
       onSwitchAccount={async (accountId) => {
         const res = await vaultClient.switchAccount(accountId);
         if (res.ok) {
-          setState(res.data);
+          commitState(res.data);
           setAddingAccount(null);
           setSelectedItemId(null);
           setEditing(null);
@@ -330,7 +341,7 @@ export function App() {
       onLogin={async (params) => {
         const res = await vaultClient.login(params);
         if (res.ok) {
-          setState(res.data);
+          commitState(res.data);
           setAddingAccount(null);
           return { ok: true };
         }
@@ -349,7 +360,7 @@ export function App() {
       onUnlock={async (masterPassword) => {
         const res = await vaultClient.unlock(masterPassword);
         if (res.ok) {
-          setState(res.data);
+          commitState(res.data);
           return { ok: true };
         }
         return { ok: false, error: res.error };
@@ -357,7 +368,7 @@ export function App() {
       onUnlockWithDesktop={async () => {
         const res = await vaultClient.unlockWithDesktop();
         if (res.ok) {
-          setState(res.data);
+          commitState(res.data);
           showToast(L('已通过桌面端 Windows Hello 解锁', 'Unlocked via desktop Windows Hello'));
           return { ok: true };
         }
@@ -366,7 +377,7 @@ export function App() {
       onLogout={async () => {
         const res = await vaultClient.logout();
         if (res.ok) {
-          setState(res.data);
+          commitState(res.data);
           setSelectedItemId(null);
           setEditing(null);
         }

@@ -288,6 +288,21 @@ impl VaultService {
         Some(b64)
     }
 
+    /// Desktop <-> Chrome Extension Native Messaging V2 COSE session key handoff (RAM-only).
+    pub fn export_session_v2_key_b64(&self) -> Option<String> {
+        #[cfg(feature = "v2-preview")]
+        {
+            let mut raw = self.v2_session.as_ref()?.export_user_key_cose().ok()?;
+            let b64 = B64.encode(&raw);
+            raw.zeroize();
+            return Some(b64);
+        }
+        #[cfg(not(feature = "v2-preview"))]
+        {
+            None
+        }
+    }
+
     pub fn has_biometric_enabled(&self) -> bool {
         self.active_record
             .as_ref()
@@ -1291,6 +1306,36 @@ impl VaultService {
         let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
         self.apply_bundle(bundle);
         Ok(())
+    }
+
+    /// Unlock a cached V2 account directly using a verified COSE UserKey handed over authenticated local IPC.
+    pub fn unlock_with_v2_key_b64(&mut self, v2_key_b64: &str) -> Result<(), VaultError> {
+        #[cfg(feature = "v2-preview")]
+        {
+            if self.status() == VaultStatus::LoggedOut {
+                return Err(VaultError::LoggedOut);
+            }
+            let mut bytes = B64
+                .decode(v2_key_b64.trim())
+                .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?;
+            let web_base = self.web_vault_base();
+            let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+            let res = (|| {
+                let session = crate::v2::Session::from_cache_cose_key(rec, &bytes)?;
+                let view = session.read(&rec.encrypted_sync, &web_base)?;
+                Ok::<_, VaultError>((session, view))
+            })();
+            bytes.zeroize();
+            let (session, view) = res?;
+            self.publish_v2(std::sync::Arc::new(session), view, false);
+            self.last_sync_error = None;
+            return Ok(());
+        }
+        #[cfg(not(feature = "v2-preview"))]
+        {
+            let _ = v2_key_b64;
+            Err(VaultError::Custom("当前版本未启用 V2 支持".into()))
+        }
     }
 
     // --- Hardware Biometric (Windows Hello) & PIN Unlock ---

@@ -341,25 +341,90 @@ export function SettingsView({
               )}
             </div>
 
+            <div className="space-y-2 pt-0.5">
+              <label className="flex items-center justify-between gap-2.5 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-[11.5px] font-medium text-slate-800 dark:text-slate-200">
+                    {L('与桌面端同步账号与解锁状态', 'Sync accounts & unlock state with Desktop')}
+                  </div>
+                  <div className="text-[10px] text-slate-400 leading-snug">
+                    {L(
+                      '双向同步账号切换、锁定，以及已登录账号的解锁状态（V1/V2，密钥仅驻留内存）',
+                      'Bidirectionally sync account switches, lock state, and unlock state for shared accounts (V1/V2, RAM-only)',
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.syncWithDesktop !== false}
+                  onChange={(e) => onUpdateSettings({ syncWithDesktop: e.target.checked })}
+                  className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                />
+              </label>
+
+              {settings.syncWithDesktop !== false && (
+                <label className="flex items-center justify-between gap-2.5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-700 cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      {L('同步解锁时要求生物识别确认', 'Require biometric prompt on sync unlock')}
+                    </div>
+                    <div className="text-[10px] text-slate-400 leading-snug">
+                      {L(
+                        '关闭则桌面端解锁后插件自动解锁（1Password 风格）；开启则每次解锁需验证 Windows Hello / Touch ID',
+                        'Off: auto-unlock when Desktop is unlocked; On: require Windows Hello / Touch ID each time',
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.requireBiometricForDesktopSync)}
+                    onChange={(e) =>
+                      onUpdateSettings({ requireBiometricForDesktopSync: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+                  />
+                </label>
+              )}
+            </div>
+
             {desktopAccount &&
               desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() &&
-              onAddAccount && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAddAccount({
-                      email: desktopAccount.email,
-                      server: desktopAccount.server,
-                    })
-                  }
-                  className="w-full p-2.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
-                >
-                  {L(
-                    `桌面端当前账号为 ${desktopAccount.email}，点击登录以同步`,
-                    `Desktop active account is ${desktopAccount.email}. Click to sign in.`,
-                  )}
-                </button>
-              )}
+              (() => {
+                const matchedLocal = accounts.find(
+                  (a) => a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase()
+                );
+                if (matchedLocal && onSwitchAccount) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchAccount(matchedLocal.id)}
+                      className="w-full p-2.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
+                    >
+                      {L(
+                        `桌面端当前账号为 ${desktopAccount.email}，点击切换同步`,
+                        `Desktop active account is ${desktopAccount.email}. Click to switch.`,
+                      )}
+                    </button>
+                  );
+                }
+                return onAddAccount ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAddAccount({
+                        email: desktopAccount.email,
+                        server: desktopAccount.server,
+                      })
+                    }
+                    className="w-full p-2.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/25 text-[11px] text-blue-700 dark:text-blue-300 text-left transition cursor-pointer"
+                  >
+                    {L(
+                      `桌面端当前账号为 ${desktopAccount.email}，点击登录以同步`,
+                      `Desktop active account is ${desktopAccount.email}. Click to sign in.`,
+                    )}
+                  </button>
+                ) : null;
+              })()}
 
             {accounts.length > 0 && (
               <div className="space-y-1.5">
