@@ -20,8 +20,10 @@ import {
   buildInitialTemplateFields,
   findTemplateSpec,
   getTemplateName,
+  isSshAgentEnabledForItem,
   resolveTemplateFieldPresentation,
   resolveTemplateId,
+  SSH_AGENT_FIELD_KEY,
   TEMPLATE_FIELD_KEY,
   type VaultTemplateSpec,
 } from '@asterwarden/shared';
@@ -234,6 +236,9 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   const [sshPrivate, setSshPrivate] = useState(initialItem?.sshKey?.privateKey ?? '');
   const [sshPublic, setSshPublic] = useState(initialItem?.sshKey?.publicKey ?? '');
   const [sshFingerprint, setSshFingerprint] = useState(initialItem?.sshKey?.keyFingerprint ?? '');
+  const [sshAgentAllowed, setSshAgentAllowed] = useState(() =>
+    isSshAgentEnabledForItem(initialItem?.fields),
+  );
   const [generatingSsh, setGeneratingSsh] = useState<string | null>(null);
 
   // Custom fields (Text / Hidden / Boolean / Linked)
@@ -348,7 +353,7 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
   // Track model changes (including generated passwords), not just input events.
   const draft = [
     selectedTemplateId, name, folderId, organizationId, collectionIds, favorite, notes, username, password, totp, uriItems,
-    cardNumber, expMonth, expYear, sshPrivate, sshPublic, sshFingerprint, fields,
+    cardNumber, expMonth, expYear, sshPrivate, sshPublic, sshFingerprint, sshAgentAllowed, fields,
     cipherType, cardHolder, cardBrand, cardCode, identity
   ];
   const initial = React.useRef(draft);
@@ -416,9 +421,21 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               keyFingerprint: sshFingerprint,
             }
           : null,
-      fields: fields.filter(
-        (f) => f.name.trim().length > 0 || f.value.trim().length > 0 || f.fieldType === 3,
-      ),
+      fields: (() => {
+        const cleaned = fields
+          .filter((f) => f.name.toLowerCase() !== SSH_AGENT_FIELD_KEY)
+          .filter((f) => f.name.trim().length > 0 || f.value.trim().length > 0 || f.fieldType === 3);
+        if (cipherType === 'SshKey' && !sshAgentAllowed) {
+          cleaned.push({
+            name: SSH_AGENT_FIELD_KEY,
+            value: 'false',
+            hidden: false,
+            fieldType: 0,
+            linkedId: null,
+          });
+        }
+        return cleaned;
+      })(),
       passwordHistory: initialItem?.passwordHistory ?? [],
       attachments: initialItem?.attachments ?? [],
       creationDate: initialItem?.creationDate ?? null,
@@ -1295,6 +1312,25 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                   className={`${inputCls} font-mono text-xs`}
                 />
               </div>
+              <label className="flex items-center justify-between gap-3 pt-3 border-t border-slate-200/70 dark:border-slate-800 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {L('允许 SSH Agent 使用', 'Allow SSH Agent')}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {L(
+                      '关闭后此密钥将不会暴露给 ssh 客户端试探，适合管理多把密钥避免超出服务器试探上限',
+                      'Disable to exclude this key from SSH Agent probes and avoid hitting server MaxAuthTries limits',
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={sshAgentAllowed}
+                  onChange={(e) => setSshAgentAllowed(e.target.checked)}
+                  className="w-4 h-4 rounded accent-blue-600 shrink-0 cursor-pointer"
+                />
+              </label>
             </div>
           )}
 

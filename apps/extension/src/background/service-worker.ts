@@ -185,6 +185,106 @@ function sendDesktopNative(
   });
 }
 
+let desktopMutationDepth = 0;
+
+async function withDesktopMutation<T>(fn: () => Promise<T>): Promise<T> {
+  desktopMutationDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    desktopMutationDepth = Math.max(0, desktopMutationDepth - 1);
+  }
+}
+
+async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultStateSnapshot> {
+  const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
+  if (!desktopRes.ok || !desktopRes.data?.email) {
+    return state.desktopAccount ? { ...state, desktopAccount: null } : state;
+  }
+
+  const desktopServer = normalizeDesktopServer(desktopRes.data.server);
+  const desktopStatus: 'logged_out' | 'locked' | 'unlocked' =
+    desktopRes.data.status === 'unlocked'
+      ? 'unlocked'
+      : desktopRes.data.status === 'locked'
+        ? 'locked'
+        : 'logged_out';
+  const desktopHint: DesktopAccountHint = {
+    email: String(desktopRes.data.email),
+    name: typeof desktopRes.data.name === 'string' ? desktopRes.data.name : undefined,
+    server: desktopServer,
+    status: desktopStatus,
+    isV2: Boolean(desktopRes.data.isV2),
+  };
+  const desktopId = accountIdentityKey(desktopHint);
+  const extId = accountIdentityKey(state.account);
+  const prevDesktop = await getLastDesktopSync();
+  const syncEnabled = state.settings.syncWithDesktop !== false;
+  const requireBio = Boolean(state.settings.requireBiometricForDesktopSync);
+
+  let nextState = state;
+  if (syncEnabled && desktopId && desktopMutationDepth === 0) {
+    const desktopChangedAccount = prevDesktop !== null && prevDesktop.identity !== desktopId;
+    const desktopJustLocked =
+      prevDesktop !== null &&
+      prevDesktop.identity === desktopId &&
+      prevDesktop.status === 'unlocked' &&
+      desktopStatus !== 'unlocked';
+
+    // 1. Desktop locked the active shared account -> lock Extension too
+    if (desktopJustLocked && extId === desktopId && nextState.status === 'unlocked') {
+      await clearAutoLockState();
+      nextState = await engine.lock();
+    } else {
+      // 2. Desktop explicitly switched to another account that Extension ALSO has -> follow it
+      if (desktopChangedAccount && extId !== desktopId) {
+        const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
+        if (switched.found) {
+          nextState = switched.state;
+        }
+      }
+      // 3. Same account, Desktop is unlocked, Extension is locked, and seamless sync is enabled -> auto-unlock (V1 or V2)
+      if (
+        accountIdentityKey(nextState.account) === desktopId &&
+        nextState.status === 'locked' &&
+        desktopStatus === 'unlocked' &&
+        !requireBio
+      ) {
+        const keyRes = await sendDesktopNative(
+          {
+            action: 'unlock_biometric',
+            email: desktopHint.email,
+            server: {
+              preset: desktopHint.server.preset,
+              ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
+                ? { baseUrl: desktopHint.server.baseUrl }
+                : {}),
+            },
+            requireBiometric: false,
+          },
+          1500
+        );
+        const uk = String(keyRes.data?.userKeyB64 || '');
+        const v2k = String(keyRes.data?.v2KeyB64 || '');
+        if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
+          try {
+            nextState = await engine.unlockWithDesktopKey(desktopHint.email, {
+              userKeyB64: uk,
+              v2KeyB64: v2k,
+            });
+            triggerBackgroundSync(true);
+          } catch {
+            // Keep locked state if local cache key verification rejects
+          }
+        }
+      }
+    }
+  }
+
+  await setLastDesktopSync({ identity: desktopId, status: desktopStatus });
+  return { ...nextState, desktopAccount: desktopHint };
+}
+
 async function syncDesktopAccountState(
   email: string,
   server: ServerConfig,
@@ -204,7 +304,7 @@ async function syncDesktopAccountState(
       ...(keys.userKeyB64 ? { userKeyB64: keys.userKeyB64 } : {}),
       ...(keys.v2KeyB64 ? { v2KeyB64: keys.v2KeyB64 } : {}),
     },
-    1500
+    1000
   );
   if (res.ok && res.data?.found) {
     await setLastDesktopSync({
@@ -993,10 +1093,12 @@ async function handleMessage(
         }
 
         if (loginRes.state.account) {
-          void syncDesktopAccountState(
-            loginRes.state.account.email,
-            loginRes.state.account.server,
-            true
+          await withDesktopMutation(() =>
+            syncDesktopAccountState(
+              loginRes.state.account!.email,
+              loginRes.state.account!.server,
+              true
+            )
           );
         }
 
@@ -1045,92 +1147,19 @@ async function handleMessage(
 
     switch (msg.type) {
       case 'GET_STATE': {
-        let state: VaultStateSnapshot = await engine.getState();
-        const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
-        if (desktopRes.ok && desktopRes.data?.email) {
-          const desktopServer = normalizeDesktopServer(desktopRes.data.server);
-          const desktopStatus: 'logged_out' | 'locked' | 'unlocked' =
-            desktopRes.data.status === 'unlocked'
-              ? 'unlocked'
-              : desktopRes.data.status === 'locked'
-                ? 'locked'
-                : 'logged_out';
-          const desktopHint: DesktopAccountHint = {
-            email: String(desktopRes.data.email),
-            name: typeof desktopRes.data.name === 'string' ? desktopRes.data.name : undefined,
-            server: desktopServer,
-            status: desktopStatus,
-            isV2: Boolean(desktopRes.data.isV2),
-          };
-          const desktopId = accountIdentityKey(desktopHint);
-          const extId = accountIdentityKey(state.account);
-          const prevDesktop = await getLastDesktopSync();
-          const syncEnabled = state.settings.syncWithDesktop !== false;
-          const requireBio = Boolean(state.settings.requireBiometricForDesktopSync);
+        const baseState = await engine.getState(true);
+        const synced = await reconcileDesktopSync(baseState);
+        return { ok: true, data: synced };
+      }
 
-          if (syncEnabled && desktopId) {
-            const desktopChangedAccount =
-              prevDesktop !== null && prevDesktop.identity !== desktopId;
-            const desktopJustLocked =
-              prevDesktop !== null &&
-              prevDesktop.identity === desktopId &&
-              prevDesktop.status === 'unlocked' &&
-              desktopStatus !== 'unlocked';
-
-            // 1. Desktop locked the active shared account -> lock Extension too
-            if (desktopJustLocked && extId === desktopId && state.status === 'unlocked') {
-              await clearAutoLockState();
-              state = await engine.lock();
-            } else {
-              // 2. Desktop explicitly switched to another account that Extension ALSO has -> follow it
-              if (desktopChangedAccount && extId !== desktopId) {
-                const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
-                if (switched.found) {
-                  state = switched.state;
-                }
-              }
-              // 3. Same account, Desktop is unlocked, Extension is locked, and seamless sync is enabled -> auto-unlock (V1 or V2!)
-              if (
-                accountIdentityKey(state.account) === desktopId &&
-                state.status === 'locked' &&
-                desktopStatus === 'unlocked' &&
-                !requireBio
-              ) {
-                const keyRes = await sendDesktopNative(
-                  {
-                    action: 'unlock_biometric',
-                    email: desktopHint.email,
-                    server: {
-                      preset: desktopHint.server.preset,
-                      ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
-                        ? { baseUrl: desktopHint.server.baseUrl }
-                        : {}),
-                    },
-                    requireBiometric: false,
-                  },
-                  1500
-                );
-                const uk = String(keyRes.data?.userKeyB64 || '');
-                const v2k = String(keyRes.data?.v2KeyB64 || '');
-                if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
-                  try {
-                    state = await engine.unlockWithDesktopKey(desktopHint.email, {
-                      userKeyB64: uk,
-                      v2KeyB64: v2k,
-                    });
-                    triggerBackgroundSync(true);
-                  } catch {
-                    // Keep locked state if local cache key verification rejects
-                  }
-                }
-              }
-            }
-          }
-
-          await setLastDesktopSync({ identity: desktopId, status: desktopStatus });
-          state = { ...state, desktopAccount: desktopHint };
+      case 'POLL_DESKTOP_SYNC': {
+        // Non-activity-extending poll so keeping the popup open never breaks auto-lock!
+        const baseState = await engine.getState(false);
+        if (desktopMutationDepth > 0) {
+          return { ok: true, data: baseState };
         }
-        return { ok: true, data: state };
+        const synced = await reconcileDesktopSync(baseState);
+        return { ok: true, data: synced };
       }
 
       case 'SEND_EMAIL_2FA': {
@@ -1212,78 +1241,84 @@ async function handleMessage(
       }
 
       case 'LOGIN': {
-        const res = await engine.login(msg.payload);
-        if (!res.ok) {
-          return {
-            ok: false,
-            error:
-              res.challenge.kind === 'two_factor'
-                ? '需要两步验证 (2FA)'
-                : res.challenge.message,
-            challenge: res.challenge,
-          };
-        }
-        if (res.state.account) {
-          void syncDesktopAccountState(
-            res.state.account.email,
-            res.state.account.server,
-            true
-          );
-        }
-        return { ok: true, data: res.state };
+        return withDesktopMutation(async () => {
+          const res = await engine.login(msg.payload);
+          if (!res.ok) {
+            return {
+              ok: false,
+              error:
+                res.challenge.kind === 'two_factor'
+                  ? '需要两步验证 (2FA)'
+                  : res.challenge.message,
+              challenge: res.challenge,
+            };
+          }
+          if (res.state.account) {
+            await syncDesktopAccountState(
+              res.state.account.email,
+              res.state.account.server,
+              true
+            );
+          }
+          return { ok: true, data: res.state };
+        });
       }
 
       case 'UNLOCK': {
-        const unlocked = await engine.unlock(msg.payload.masterPassword);
-        if (unlocked.account) {
-          void syncDesktopAccountState(unlocked.account.email, unlocked.account.server, true);
-        }
-        triggerBackgroundSync(true);
-        return { ok: true, data: unlocked };
+        return withDesktopMutation(async () => {
+          const unlocked = await engine.unlock(msg.payload.masterPassword);
+          if (unlocked.account) {
+            await syncDesktopAccountState(unlocked.account.email, unlocked.account.server, true);
+          }
+          triggerBackgroundSync(true);
+          return { ok: true, data: unlocked };
+        });
       }
 
       case 'UNLOCK_WITH_DESKTOP': {
-        const curState = await engine.getState(false);
-        const targetAcc = curState.account;
-        const nativeRes = await sendDesktopNative(
-          {
-            action: 'unlock_biometric',
-            ...(targetAcc
-              ? {
-                  email: targetAcc.email,
-                  server: {
-                    preset: targetAcc.server.preset,
-                    ...(targetAcc.server.preset === 'custom' && targetAcc.server.baseUrl
-                      ? { baseUrl: targetAcc.server.baseUrl }
-                      : {}),
-                  },
-                }
-              : {}),
-            requireBiometric: true,
-          },
-          60_000
-        );
-        if (!nativeRes.ok) {
-          return { ok: false, error: nativeRes.error || '桌面端生物识别解锁失败' };
-        }
-        const desktopEmail = String(nativeRes.data?.email || '');
-        const userKeyB64 = String(nativeRes.data?.userKeyB64 || '');
-        const v2KeyB64 = String(nativeRes.data?.v2KeyB64 || '');
-        if (!userKeyB64 && !v2KeyB64) {
-          return { ok: false, error: '桌面端未返回会话密钥，请先更新并重启桌面端' };
-        }
-        const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
-        await engine.switchAccount(desktopEmail, desktopServer);
-        const unlockedState = await engine.unlockWithDesktopKey(desktopEmail, {
-          userKeyB64,
-          v2KeyB64,
+        return withDesktopMutation(async () => {
+          const curState = await engine.getState(false);
+          const targetAcc = curState.account;
+          const nativeRes = await sendDesktopNative(
+            {
+              action: 'unlock_biometric',
+              ...(targetAcc
+                ? {
+                    email: targetAcc.email,
+                    server: {
+                      preset: targetAcc.server.preset,
+                      ...(targetAcc.server.preset === 'custom' && targetAcc.server.baseUrl
+                        ? { baseUrl: targetAcc.server.baseUrl }
+                        : {}),
+                    },
+                  }
+                : {}),
+              requireBiometric: true,
+            },
+            60_000
+          );
+          if (!nativeRes.ok) {
+            return { ok: false, error: nativeRes.error || '桌面端生物识别解锁失败' };
+          }
+          const desktopEmail = String(nativeRes.data?.email || '');
+          const userKeyB64 = String(nativeRes.data?.userKeyB64 || '');
+          const v2KeyB64 = String(nativeRes.data?.v2KeyB64 || '');
+          if (!userKeyB64 && !v2KeyB64) {
+            return { ok: false, error: '桌面端未返回会话密钥，请先更新并重启桌面端' };
+          }
+          const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
+          await engine.switchAccount(desktopEmail, desktopServer);
+          const unlockedState = await engine.unlockWithDesktopKey(desktopEmail, {
+            userKeyB64,
+            v2KeyB64,
+          });
+          await setLastDesktopSync({
+            identity: accountIdentityKey({ email: desktopEmail, server: desktopServer }),
+            status: 'unlocked',
+          });
+          triggerBackgroundSync(true);
+          return { ok: true, data: unlockedState };
         });
-        await setLastDesktopSync({
-          identity: accountIdentityKey({ email: desktopEmail, server: desktopServer }),
-          status: 'unlocked',
-        });
-        triggerBackgroundSync(true);
-        return { ok: true, data: unlockedState };
       }
 
       case 'AUTOFILL_CARD_OR_IDENTITY': {
@@ -1310,12 +1345,14 @@ async function handleMessage(
       }
 
       case 'LOCK': {
-        const beforeLock = await engine.getState(false);
-        await clearAutoLockState();
-        if (clipboardPendingClear) void clearClipboardViaOffscreen();
-        const lockedState = await engine.lock();
-        void syncDesktopLockIfMatching(beforeLock.account);
-        return { ok: true, data: lockedState };
+        return withDesktopMutation(async () => {
+          const beforeLock = await engine.getState(false);
+          await clearAutoLockState();
+          if (clipboardPendingClear) void clearClipboardViaOffscreen();
+          const lockedState = await engine.lock();
+          await syncDesktopLockIfMatching(beforeLock.account);
+          return { ok: true, data: lockedState };
+        });
       }
 
       case 'LOGOUT':
@@ -1324,65 +1361,67 @@ async function handleMessage(
         return { ok: true, data: await engine.logout() };
 
       case 'SWITCH_ACCOUNT': {
-        await clearAutoLockState();
-        const switched = await engine.switchAccount(msg.payload.accountId);
-        let finalState = switched.state;
-        const targetAcc = finalState.account;
-        if (targetAcc) {
-          const settings = await engine.getSettings();
-          if (settings.syncWithDesktop !== false) {
-            // Check if Desktop is already unlocked on the target account so we can seamlessly unlock Extension!
-            const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
-            const desktopServer = normalizeDesktopServer(desktopRes.data?.server);
-            const desktopMatchesTarget =
-              desktopRes.ok &&
-              desktopRes.data?.email &&
-              accountIdentityKey({
-                email: String(desktopRes.data.email),
-                server: desktopServer,
-              }) === accountIdentityKey(targetAcc);
-            if (
-              desktopMatchesTarget &&
-              desktopRes.data?.status === 'unlocked' &&
-              !settings.requireBiometricForDesktopSync
-            ) {
-              const keyRes = await sendDesktopNative(
-                {
-                  action: 'unlock_biometric',
-                  email: targetAcc.email,
-                  server: {
-                    preset: targetAcc.server.preset,
-                    ...(targetAcc.server.preset === 'custom' && targetAcc.server.baseUrl
-                      ? { baseUrl: targetAcc.server.baseUrl }
-                      : {}),
+        return withDesktopMutation(async () => {
+          await clearAutoLockState();
+          const switched = await engine.switchAccount(msg.payload.accountId);
+          let finalState = switched.state;
+          const targetAcc = finalState.account;
+          if (targetAcc) {
+            const settings = await engine.getSettings();
+            if (settings.syncWithDesktop !== false) {
+              // Check if Desktop is already unlocked on the target account so we can seamlessly unlock Extension!
+              const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
+              const desktopServer = normalizeDesktopServer(desktopRes.data?.server);
+              const desktopMatchesTarget =
+                desktopRes.ok &&
+                desktopRes.data?.email &&
+                accountIdentityKey({
+                  email: String(desktopRes.data.email),
+                  server: desktopServer,
+                }) === accountIdentityKey(targetAcc);
+              if (
+                desktopMatchesTarget &&
+                desktopRes.data?.status === 'unlocked' &&
+                !settings.requireBiometricForDesktopSync
+              ) {
+                const keyRes = await sendDesktopNative(
+                  {
+                    action: 'unlock_biometric',
+                    email: targetAcc.email,
+                    server: {
+                      preset: targetAcc.server.preset,
+                      ...(targetAcc.server.preset === 'custom' && targetAcc.server.baseUrl
+                        ? { baseUrl: targetAcc.server.baseUrl }
+                        : {}),
+                    },
+                    requireBiometric: false,
                   },
-                  requireBiometric: false,
-                },
-                1500
-              );
-              const uk = String(keyRes.data?.userKeyB64 || '');
-              const v2k = String(keyRes.data?.v2KeyB64 || '');
-              if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
-                try {
-                  finalState = await engine.unlockWithDesktopKey(targetAcc.email, {
-                    userKeyB64: uk,
-                    v2KeyB64: v2k,
-                  });
-                  await setLastDesktopSync({
-                    identity: accountIdentityKey(targetAcc),
-                    status: 'unlocked',
-                  });
-                  triggerBackgroundSync(true);
-                } catch {
-                  // Fallback to locked state
+                  1500
+                );
+                const uk = String(keyRes.data?.userKeyB64 || '');
+                const v2k = String(keyRes.data?.v2KeyB64 || '');
+                if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
+                  try {
+                    finalState = await engine.unlockWithDesktopKey(targetAcc.email, {
+                      userKeyB64: uk,
+                      v2KeyB64: v2k,
+                    });
+                    await setLastDesktopSync({
+                      identity: accountIdentityKey(targetAcc),
+                      status: 'unlocked',
+                    });
+                    triggerBackgroundSync(true);
+                  } catch {
+                    // Fallback to locked state
+                  }
                 }
+              } else {
+                await syncDesktopAccountState(targetAcc.email, targetAcc.server, false);
               }
-            } else {
-              void syncDesktopAccountState(targetAcc.email, targetAcc.server, false);
             }
           }
-        }
-        return { ok: true, data: finalState };
+          return { ok: true, data: finalState };
+        });
       }
 
       case 'SYNC':

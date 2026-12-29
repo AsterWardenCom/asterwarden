@@ -73,7 +73,8 @@ async function sendRuntime<T>(msg: RuntimeRequest): Promise<RuntimeResponse<T>> 
   try {
     switch (msg.type) {
       case 'GET_STATE':
-        return { ok: true, data: (await engine.getState()) as T };
+      case 'POLL_DESKTOP_SYNC':
+        return { ok: true, data: (await engine.getState(msg.type === 'GET_STATE')) as T };
       case 'LOGIN': {
         const res = await engine.login(msg.payload);
         if (!res.ok) {
@@ -218,6 +219,7 @@ export async function getActiveTabInfo(): Promise<{ url: string; title: string }
 export const vaultClient = {
   isExtension: isChromeExtension,
   getState: () => sendRuntime<VaultStateSnapshot>({ type: 'GET_STATE' }),
+  pollDesktopSync: () => sendRuntime<VaultStateSnapshot>({ type: 'POLL_DESKTOP_SYNC' }),
   login: (payload: {
     server: ServerConfig;
     email: string;

@@ -2188,7 +2188,6 @@ fun SecuritySettingsScreen(
             // Biometric & OTP Toggles Card
             CompactCard {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!isV2) {
                     ToggleRow(
                         label = i18n.l("生物识别解锁", "Biometric Unlock"),
                         checked = bioEnrolled,
@@ -2218,7 +2217,6 @@ fun SecuritySettingsScreen(
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
                     ToggleRow(
                         label = i18n.l("自动填充后复制 OTP", "Auto-copy OTP on Autofill"),
                         checked = prefs.autoCopyOtpOnFill,

@@ -1240,6 +1240,29 @@ app.whenReady().then(async () => {
     },
   );
 
+  ipcMain.handle(
+    'ssh:save-public-key',
+    async (_ev, defaultFilename: string, content: string) => {
+      const safeName = path.basename(String(defaultFilename || 'asterwarden-key.pub'));
+      const sshDir = path.join(os.homedir(), '.ssh');
+      const res = await dialog.showSaveDialog(mainWindow ?? BrowserWindow.getFocusedWindow()!, {
+        title: 'Export SSH Public Key (.pub)',
+        defaultPath: path.join(sshDir, safeName),
+        filters: [
+          { name: 'SSH Public Key (*.pub)', extensions: ['pub'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+      if (res.canceled || !res.filePath) return null;
+      fs.mkdirSync(path.dirname(res.filePath), { recursive: true });
+      fs.writeFileSync(res.filePath, `${String(content || '').trim()}\n`, {
+        encoding: 'utf8',
+        mode: 0o644,
+      });
+      return { path: res.filePath };
+    },
+  );
+
   ipcMain.handle('system:open-external', async (_ev, rawUrl: string) => {
     if (rawUrl.startsWith('https://') || rawUrl.startsWith('http://')) {
       await shell.openExternal(rawUrl);

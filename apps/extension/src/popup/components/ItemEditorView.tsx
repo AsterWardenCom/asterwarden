@@ -18,8 +18,10 @@ import {
   buildInitialTemplateFields,
   findTemplateSpec,
   getTemplateName,
+  isSshAgentEnabledForItem,
   resolveTemplateFieldPresentation,
   resolveTemplateId,
+  SSH_AGENT_FIELD_KEY,
   TEMPLATE_FIELD_KEY,
   type VaultTemplateSpec,
 } from '@asterwarden/shared';
@@ -279,6 +281,9 @@ export function ItemEditorView({
   const [sshPrivate, setSshPrivate] = useState(initialItem?.sshKey?.privateKey || '');
   const [sshPublic, setSshPublic] = useState(initialItem?.sshKey?.publicKey || '');
   const [sshFingerprint, setSshFingerprint] = useState(initialItem?.sshKey?.keyFingerprint || '');
+  const [sshAgentAllowed, setSshAgentAllowed] = useState(() =>
+    isSshAgentEnabledForItem(initialItem?.fields),
+  );
   const [genSshBusy, setGenSshBusy] = useState(false);
   const [sshGenError, setSshGenError] = useState('');
 
@@ -364,7 +369,7 @@ export function ItemEditorView({
   // Track model changes (including generated passwords), not just input events.
   const draft = [
     selectedTemplateId, name, folderId, organizationId, collectionIds, favorite, notes, username, password, totp, uriItems,
-    cardNumber, expMonth, expYear, sshPrivate, sshPublic, sshFingerprint, fields,
+    cardNumber, expMonth, expYear, sshPrivate, sshPublic, sshFingerprint, sshAgentAllowed, fields,
     itemType, cardholderName, brand, cvv, title, firstName, middleName, lastName, idUsername, idEmail,
     phone, company, address1, address2, address3, city, idState, postalCode, country, ssn, passportNumber, licenseNumber
   ];
@@ -392,7 +397,20 @@ export function ItemEditorView({
       notes,
       favorite,
       reprompt: reprompt ? 1 : 0,
-      fields: fields.filter((f) => f.name.trim() || f.value.trim() || f.type === FieldType.Linked),
+      fields: (() => {
+        const cleaned = fields
+          .filter((f) => f.name.toLowerCase() !== SSH_AGENT_FIELD_KEY)
+          .filter((f) => f.name.trim() || f.value.trim() || f.type === FieldType.Linked);
+        if (itemType === CipherType.SshKey && !sshAgentAllowed) {
+          cleaned.push({
+            name: SSH_AGENT_FIELD_KEY,
+            value: 'false',
+            type: FieldType.Text,
+            linkedId: null,
+          });
+        }
+        return cleaned;
+      })(),
       hasCipherKey: initialItem?.hasCipherKey,
     };
 
@@ -1129,6 +1147,25 @@ export function ItemEditorView({
                 className={`${inputCls} font-mono-code text-[11px]`}
               />
             </div>
+            <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                  {L('允许 SSH Agent 使用', 'Allow SSH Agent')}
+                </div>
+                <div className="text-[10.5px] text-slate-400 leading-snug">
+                  {L(
+                    '关闭后桌面端 SSH Agent 将跳过此密钥，避免多密钥超出服务器试探上限',
+                    'Disable to exclude this key from Desktop SSH Agent probes',
+                  )}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={sshAgentAllowed}
+                onChange={(e) => setSshAgentAllowed(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
+              />
+            </label>
           </div>
         )}
 

@@ -180,6 +180,30 @@ pub(crate) struct Session {
     cipher_cache: Mutex<CipherCache>,
 }
 
+fn pad_cose_key_bytes(raw: &[u8]) -> Result<Vec<u8>, VaultError> {
+    const MIN_COSE_LEGACY_LEN: usize = 65;
+    let pad_len = MIN_COSE_LEGACY_LEN.saturating_sub(raw.len()).max(1);
+    if pad_len > 255 {
+        return Err(invalid());
+    }
+    let mut out = Vec::with_capacity(raw.len() + pad_len);
+    out.extend_from_slice(raw);
+    out.resize(raw.len() + pad_len, pad_len as u8);
+    Ok(out)
+}
+
+fn unpad_cose_key_bytes(padded: &[u8]) -> Result<&[u8], VaultError> {
+    let pad_len = *padded.last().ok_or_else(invalid)? as usize;
+    if pad_len == 0 || pad_len > padded.len() {
+        return Err(invalid());
+    }
+    let split = padded.len() - pad_len;
+    if !padded[split..].iter().all(|&b| b as usize == pad_len) {
+        return Err(invalid());
+    }
+    Ok(&padded[..split])
+}
+
 impl Session {
     pub(crate) fn from_cache(
         rec: &crate::db::StoredAccountRecord,
@@ -233,9 +257,22 @@ impl Session {
         {
             return Err(invalid());
         }
-        let b64 = STANDARD.encode(cose_bytes);
-        let user = bitwarden_crypto::SymmetricCryptoKey::try_from(b64)
-            .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?;
+        use zeroize::Zeroize;
+        let user = {
+            let padded_try = pad_cose_key_bytes(cose_bytes).ok().and_then(|mut padded| {
+                let b64 = STANDARD.encode(&padded);
+                padded.zeroize();
+                bitwarden_crypto::SymmetricCryptoKey::try_from(b64).ok()
+            });
+            match padded_try {
+                Some(k) => k,
+                None => {
+                    let b64 = STANDARD.encode(cose_bytes);
+                    bitwarden_crypto::SymmetricCryptoKey::try_from(b64)
+                        .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?
+                }
+            }
+        };
         let store = KeyStore::<KeySlotIds>::default();
         {
             let mut ctx = store.context_mut();
@@ -251,13 +288,16 @@ impl Session {
     }
 
     pub(crate) fn export_user_key_cose(&self) -> Result<Vec<u8>, VaultError> {
+        use zeroize::Zeroize;
         let ctx = self.store.context();
         #[allow(deprecated)]
         let key = ctx.dangerous_get_symmetric_key(Slot::User).checked()?;
-        let b64 = key.to_base64().to_string();
-        STANDARD
-            .decode(b64.as_bytes())
-            .map_err(|_| invalid())
+        let mut b64 = key.to_base64().to_string();
+        let mut decoded = STANDARD.decode(b64.as_bytes()).map_err(|_| invalid())?;
+        b64.zeroize();
+        let raw = unpad_cose_key_bytes(&decoded)?.to_vec();
+        decoded.zeroize();
+        Ok(raw)
     }
 
     #[cfg(test)]
@@ -1147,5 +1187,59 @@ pub(crate) mod tests {
         // Reject invalid base64 or malformed SPKI DER
         assert!(session.approve_auth_request("!!!not-base64!!!").is_err());
         assert!(session.approve_auth_request(&STANDARD.encode(b"bad-der")).is_err());
+    }
+
+    #[test]
+    fn v2_cose_key_export_import_roundtrip() {
+        let (token, wire) = fixture();
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let token = serde_json::from_value(token).unwrap();
+        let mut sync = BitwardenClient::decode_snapshot(wire, true).unwrap();
+        bind_login(&mut sync, &token, EMAIL, &kdf).unwrap();
+
+        let session = Session::open(&sync, &master).unwrap();
+        let raw_cose = session.export_user_key_cose().unwrap();
+        // Raw COSE key must NOT end with bitwarden-crypto's trailing padding byte
+        let padded_cose = pad_cose_key_bytes(&raw_cose).unwrap();
+        assert_eq!(padded_cose.len(), raw_cose.len() + 1);
+        assert_eq!(*padded_cose.last().unwrap(), 1u8);
+        assert_eq!(unpad_cose_key_bytes(&padded_cose).unwrap(), raw_cose.as_slice());
+
+        let server = ServerConfig::default();
+        let rec = crate::db::StoredAccountRecord {
+            id: crate::db::account_id_for(EMAIL, &server),
+            account: AccountMetadata {
+                email: EMAIL.into(),
+                user_id: sync.profile.id.clone(),
+                name: sync.profile.name.clone().unwrap_or_default(),
+                server: server.clone(),
+                kdf: kdf.clone(),
+                device_id: "test-device".into(),
+                last_sync: None,
+                server_version: None,
+                is_demo: false,
+            },
+            protected_user_key: sync.profile.key.clone(),
+            tokens: None,
+            encrypted_sync: sync.clone(),
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            is_active: true,
+        };
+
+        // Reopen from clean unpadded COSE bytes (Extension <-> Desktop canonical format)
+        let restored_raw = Session::from_cache_cose_key(&rec, &raw_cose).unwrap();
+        assert_eq!(restored_raw.export_user_key_cose().unwrap(), raw_cose);
+        let view_raw = restored_raw.read(&sync, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view_raw.items.len(), 1);
+
+        // Also accept legacy bitwarden-crypto padded COSE bytes gracefully
+        let restored_padded = Session::from_cache_cose_key(&rec, &padded_cose).unwrap();
+        assert_eq!(restored_padded.export_user_key_cose().unwrap(), raw_cose);
     }
 }

@@ -154,6 +154,12 @@ const api = {
   pickSaveFile: (options?: { title?: string; defaultPath?: string }): Promise<string | null> =>
     ipcRenderer.invoke('dialog:pick-save', options),
 
+  saveSshPublicKey: (
+    defaultFilename: string,
+    content: string,
+  ): Promise<{ path: string } | null> =>
+    ipcRenderer.invoke('ssh:save-public-key', defaultFilename, content),
+
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('system:open-external', url),
 
   hideQuickAccess: (): Promise<void> => ipcRenderer.invoke('quick-access:hide'),

@@ -2750,6 +2750,47 @@ fun ItemDetailScreen(
                     DetailCopyCard(i18n.l("SSH 公钥 (Public Key)", "SSH Public Key"), s.publicKey, mono = true) {
                         onCopySecret(i18n.l("SSH 公钥", "SSH Public Key"), s.publicKey)
                     }
+                    val itemSshAgentAllowed = VaultTemplates.isSshAgentEnabled(item.fields)
+                    CompactCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    Icons.Default.Terminal,
+                                    null,
+                                    tint = if (itemSshAgentAllowed) AsterEmerald else AsterAmber,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    if (itemSshAgentAllowed) i18n.l("允许桌面端 SSH Agent 托管", "Allowed in SSH Agent")
+                                    else i18n.l("已停用 SSH Agent 托管", "Excluded from SSH Agent"),
+                                    fontSize = 11.5.sp,
+                                    color = if (itemSshAgentAllowed) AsterEmerald else AsterAmber,
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    onCopySecret(
+                                        i18n.l("SSH Config 片段", "SSH Config snippet"),
+                                        VaultTemplates.formatSshConfigSnippet(item.name),
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(i18n.l("复制 SSH Config", "Copy SSH Config"), fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
                 if (s.privateKey.isNotBlank()) {
                     CompactCard {
@@ -3296,6 +3337,9 @@ fun ItemEditorScreen(
     var sshPriv by remember(editKey) { mutableStateOf(initial?.sshKey?.privateKey ?: "") }
     var sshPub by remember(editKey) { mutableStateOf(initial?.sshKey?.publicKey ?: "") }
     var sshFp by remember(editKey) { mutableStateOf(initial?.sshKey?.keyFingerprint ?: "") }
+    var sshAgentAllowed by remember(editKey) {
+        mutableStateOf(VaultTemplates.isSshAgentEnabled(initial?.fields ?: emptyList()))
+    }
     var sshGenBusy by remember { mutableStateOf<String?>(null) }
 
     // Custom Fields state (Text / Hidden / Boolean / Linked) + Smart Templates & Crypto Wallet Generator
@@ -3334,7 +3378,7 @@ fun ItemEditorScreen(
         cipherType, selectedTemplateId, name, folderId, organizationId, selectedCollectionIds, favorite, notes, username, password, totp,
         uriItems, customFields, cardholderName, cardBrand, cardNumber, cardExpMonth, cardExpYear, cardCode,
         idTitle, idFirst, idMiddle, idLast, idCompany, idEmail, idPhone, idUsername, idAddr1, idAddr2,
-        idAddr3, idCity, idState, idPostal, idCountry, idSsn, idPassport, idLicense, sshPriv, sshPub, sshFp,
+        idAddr3, idCity, idState, idPostal, idCountry, idSsn, idPassport, idLicense, sshPriv, sshPub, sshFp, sshAgentAllowed,
     )
     val baseline = remember(editKey) { draft }
     var confirmDiscard by remember(editKey) { mutableStateOf(false) }
@@ -3634,9 +3678,22 @@ fun ItemEditorScreen(
                             val cleanUriItems = uriItems
                                 .map { it.copy(uri = it.uri.trim()) }
                                 .filter { it.uri.isNotBlank() }
-                            val cleanFields = customFields.filter {
-                                it.name.isNotBlank() || it.value.isNotBlank() || it.fieldType == 3
-                            }
+                            val cleanFields = customFields
+                                .filter { !it.name.equals(SSH_AGENT_FIELD_KEY, ignoreCase = true) }
+                                .filter { it.name.isNotBlank() || it.value.isNotBlank() || it.fieldType == 3 }
+                                .let { list ->
+                                    if (cipherType == "SshKey" && !sshAgentAllowed) {
+                                        list + DecryptedField(
+                                            name = SSH_AGENT_FIELD_KEY,
+                                            value = "false",
+                                            hidden = false,
+                                            fieldType = 0,
+                                            linkedId = null,
+                                        )
+                                    } else {
+                                        list
+                                    }
+                                }
                             val built = VaultItem(
                                 id = initial?.id ?: "",
                                 organizationId = if (initial == null) organizationId.ifBlank { null } else initial.organizationId,
@@ -4499,6 +4556,37 @@ fun ItemEditorScreen(
                             onValueChange = { sshFp = it },
                             mono = true,
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { sshAgentAllowed = !sshAgentAllowed }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    i18n.l("允许 SSH Agent 使用", "Allow SSH Agent"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    i18n.l(
+                                        "关闭后桌面端 SSH Agent 将跳过此密钥，避免多密钥超出服务器试探上限",
+                                        "Disable to exclude this key from Desktop SSH Agent probes",
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 14.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = sshAgentAllowed,
+                                onCheckedChange = { sshAgentAllowed = it },
+                            )
+                        }
                     }
                 }
             }

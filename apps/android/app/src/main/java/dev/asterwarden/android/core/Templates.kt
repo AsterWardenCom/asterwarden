@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 const val TEMPLATE_FIELD_KEY = "aw:template"
 const val TEMPLATE_DEF_FIELD_KEY = "aw:template_def"
 const val CUSTOM_TEMPLATE_PREFIX = "custom:"
+const val SSH_AGENT_FIELD_KEY = "aw:ssh_agent"
 
 data class TemplateFieldBlueprint(
     val name: String,
@@ -494,5 +495,38 @@ object VaultTemplates {
         val user = fieldValue(item, "Username", "User").ifBlank { "root" }
         val port = fieldValue(item, "SSH Port", "Port").ifBlank { "22" }
         return if (port == "22") "ssh $user@$host" else "ssh -p $port $user@$host"
+    }
+
+    fun isSshAgentEnabled(fields: List<DecryptedField>): Boolean {
+        val v = fields.firstOrNull { it.name.equals(SSH_AGENT_FIELD_KEY, ignoreCase = true) }
+            ?.value?.trim()?.lowercase() ?: return true
+        return v !in setOf("false", "0", "off", "no")
+    }
+
+    fun formatSshKeySlug(itemName: String): String {
+        val slug = itemName.trim().lowercase()
+            .replace(Regex("[^a-z0-9._-]+"), "-")
+            .trim('-')
+        return slug.ifBlank { "asterwarden-key" }
+    }
+
+    fun formatSshConfigSnippet(itemName: String): String {
+        val slug = formatSshKeySlug(itemName)
+        val lower = itemName.lowercase()
+        val isGitHub = lower.contains("github")
+        val isGitLab = lower.contains("gitlab")
+        val hostName = when {
+            isGitHub -> "github.com"
+            isGitLab -> "gitlab.com"
+            else -> "example.com"
+        }
+        val user = if (isGitHub || isGitLab) "git" else "root"
+        return buildString {
+            appendLine("Host $slug")
+            appendLine("    HostName $hostName")
+            appendLine("    User $user")
+            appendLine("    IdentityFile ~/.ssh/$slug.pub")
+            append("    IdentitiesOnly yes")
+        }
     }
 }

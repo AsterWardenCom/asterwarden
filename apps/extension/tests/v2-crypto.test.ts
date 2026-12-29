@@ -319,4 +319,26 @@ describe('CBOR & XAES-256-GCM (Bitwarden V2 Crypto)', () => {
     expect(opened.name).toBe('Device Login Parity');
     expect(opened.typeData.type === 'login' && opened.typeData.password).toBe('RoundTripPassword!789');
   });
+
+  it('fromSerializedKey accepts both raw unpadded COSE bytes and bitwarden-crypto padded COSE bytes', () => {
+    const session = new V2Session({
+      alg: -70010,
+      keyId: hexToBytes('000102030405060708090a0b0c0d0e0f'),
+      keyBytes: new Uint8Array(32).map((_, i) => i),
+      keyOps: [3, 4, 5, 6],
+    });
+    const raw = session.exportUserKeyCoseBytes();
+
+    // 1. Canonical raw unpadded COSE bytes
+    const fromRaw = V2Session.fromSerializedKey(raw);
+    expect(fromRaw.userKeyIdHex).toBe(session.userKeyIdHex);
+
+    // 2. bitwarden-crypto to_base64() padded COSE bytes (1 trailing 0x01 byte, e.g. 66 -> 67 bytes)
+    const padded = new Uint8Array(raw.length + 1);
+    padded.set(raw, 0);
+    padded[raw.length] = 1;
+    const fromPadded = V2Session.fromSerializedKey(padded);
+    expect(fromPadded.userKeyIdHex).toBe(session.userKeyIdHex);
+    expect(fromPadded.exportUserKeyCoseBytes()).toEqual(raw);
+  });
 });

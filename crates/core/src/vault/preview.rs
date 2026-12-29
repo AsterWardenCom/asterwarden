@@ -661,10 +661,19 @@ pub(super) async fn exercise_login() {
     assert!(svc.delete_item("test-item").await.is_err());
     assert!(svc.set_archived("test-item", true).is_err());
     assert!(svc.create_folder("blocked").await.is_err());
-    assert!(svc.enable_pin("123456").is_err());
+    // V2 local PIN unlock works end-to-end (enable -> lock -> reject wrong PIN -> unlock with right PIN -> disable)
+    svc.enable_pin("123456").unwrap();
+    assert!(svc.has_pin_enabled());
     assert!(crate::outbox::next(&id).unwrap().is_none());
     svc.lock();
     assert!(svc.items.is_empty() && svc.v2_session.is_none());
+    assert!(svc.unlock_with_pin("000000").is_err());
+    svc.unlock_with_pin("123456").unwrap();
+    assert!(svc.is_v2_session());
+    assert_eq!(svc.items[0].name, "synthetic-item");
+    svc.disable_pin().unwrap();
+    assert!(!svc.has_pin_enabled());
+    svc.lock();
     drop(svc);
     let mut svc = VaultService::load();
     assert_eq!(svc.status(), VaultStatus::Locked);

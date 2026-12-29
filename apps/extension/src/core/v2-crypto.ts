@@ -696,7 +696,13 @@ export class V2Session {
   }
 
   static fromSerializedKey(coseKeyBytes: Uint8Array): V2Session {
-    const key = parseSymmetricCoseKey(coseKeyBytes);
+    let key: V2SymmetricKey;
+    try {
+      key = parseSymmetricCoseKey(coseKeyBytes);
+    } catch {
+      // Tolerate bitwarden-crypto PKCS7-like padded COSE keys (>= 65 bytes with trailing pad byte(s))
+      key = parseSymmetricCoseKey(unpadBytes(coseKeyBytes));
+    }
     if (key.alg !== ALG_XAES_256_GCM) throw new Error('Invalid cached V2 user key');
     return new V2Session(key);
   }

@@ -101,6 +101,7 @@ export interface CreateFileSendPayload {
 
 export type RuntimeRequest =
   | { type: 'GET_STATE' }
+  | { type: 'POLL_DESKTOP_SYNC' }
   | {
       type: 'LOGIN';
       payload: {

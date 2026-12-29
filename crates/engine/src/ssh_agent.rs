@@ -240,6 +240,19 @@ async fn serve_agent_connection<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
+fn is_ssh_agent_allowed(item: &asterwarden_core::VaultItem) -> bool {
+    if item.cipher_type != CipherType::SshKey || item.archived_date.is_some() {
+        return false;
+    }
+    !item.fields.iter().any(|f| {
+        f.name.eq_ignore_ascii_case("aw:ssh_agent")
+            && matches!(
+                f.value.trim().to_ascii_lowercase().as_str(),
+                "false" | "0" | "off" | "no"
+            )
+    })
+}
+
 async fn collect_ssh_identities(vault: &Arc<Mutex<VaultService>>) -> Vec<(Vec<u8>, String)> {
     let svc = vault.lock().await;
     if svc.status() != VaultStatus::Unlocked {
@@ -247,7 +260,7 @@ async fn collect_ssh_identities(vault: &Arc<Mutex<VaultService>>) -> Vec<(Vec<u8
     }
     let mut out = Vec::new();
     for item in &svc.items {
-        if item.cipher_type != CipherType::SshKey || item.archived_date.is_some() {
+        if !is_ssh_agent_allowed(item) {
             continue;
         }
         let Some(ssh) = &item.ssh_key else { continue };
@@ -283,7 +296,7 @@ async fn handle_sign_request(
         }
         let mut matched = None;
         for item in &svc.items {
-            if item.cipher_type != CipherType::SshKey || item.archived_date.is_some() {
+            if !is_ssh_agent_allowed(item) {
                 continue;
             }
             let Some(ssh) = &item.ssh_key else { continue };
@@ -347,7 +360,7 @@ async fn handle_sign_request(
             return None;
         }
         let key_still_active = svc.items.iter().any(|item| {
-            if item.cipher_type != CipherType::SshKey || item.archived_date.is_some() {
+            if !is_ssh_agent_allowed(item) {
                 return false;
             }
             let Some(ssh) = &item.ssh_key else { return false };
@@ -395,5 +408,63 @@ async fn handle_sign_request(
             Some(out)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ssh_agent_allowed;
+    use asterwarden_core::{CipherType, DecryptedField, VaultItem};
+
+    fn make_ssh_item(fields: Vec<DecryptedField>, archived: bool) -> VaultItem {
+        VaultItem {
+            id: "ssh-1".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::SshKey,
+            name: "GitHub Key".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: None,
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields,
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: archived.then(|| "2026-01-01T00:00:00Z".into()),
+            local_version: None,
+        }
+    }
+
+    #[test]
+    fn ssh_agent_respects_per_key_field_and_archive() {
+        assert!(is_ssh_agent_allowed(&make_ssh_item(vec![], false)));
+        assert!(is_ssh_agent_allowed(&make_ssh_item(
+            vec![DecryptedField {
+                name: "aw:ssh_agent".into(),
+                value: "true".into(),
+                hidden: false,
+                field_type: 0,
+                linked_id: None,
+            }],
+            false
+        )));
+        assert!(!is_ssh_agent_allowed(&make_ssh_item(
+            vec![DecryptedField {
+                name: "aw:ssh_agent".into(),
+                value: "false".into(),
+                hidden: false,
+                field_type: 0,
+                linked_id: None,
+            }],
+            false
+        )));
+        assert!(!is_ssh_agent_allowed(&make_ssh_item(vec![], true)));
     }
 }

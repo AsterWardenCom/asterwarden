@@ -156,6 +156,51 @@ export function App() {
     }
   }, [showToast, L, commitState]);
 
+  // Live Desktop <-> Extension sync while popup remains open (non-activity-extending so auto-lock still works)
+  useEffect(() => {
+    if (!vaultClient.isExtension || addingAccount !== null) return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = () => {
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      const startEpoch = stateEpochRef.current;
+      vaultClient
+        .pollDesktopSync()
+        .then((res) => {
+          if (cancelled || !res.ok || startEpoch !== stateEpochRef.current) return;
+          const next = res.data;
+          setState((prev) => {
+            if (!prev) return next;
+            const prevDesktop = prev.desktopAccount;
+            const nextDesktop = next.desktopAccount;
+            const unchanged =
+              prev.status === next.status &&
+              prev.account?.userId === next.account?.userId &&
+              prev.account?.email === next.account?.email &&
+              prev.account?.server.preset === next.account?.server.preset &&
+              prev.account?.server.baseUrl === next.account?.server.baseUrl &&
+              (prev.accounts?.length ?? 0) === (next.accounts?.length ?? 0) &&
+              prev.items.length === next.items.length &&
+              prevDesktop?.email === nextDesktop?.email &&
+              prevDesktop?.status === nextDesktop?.status &&
+              prevDesktop?.server.preset === nextDesktop?.server.preset &&
+              prevDesktop?.server.baseUrl === nextDesktop?.server.baseUrl;
+            return unchanged ? prev : next;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(poll, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [addingAccount]);
+
   // Apply Light / Dark / System theme to document root
   const theme = state?.settings.theme ?? DEFAULT_SETTINGS.theme;
   useEffect(() => {

@@ -361,7 +361,14 @@ export const App: React.FC = () => {
     }));
     const unsubEngine = window.asterwarden.onEngineEvent(({ event, data }) => {
       if (event === 'ready' || event === 'vault_updated') {
-        setSnapshot(data as VaultSnapshot);
+        const incoming = data as VaultSnapshot;
+        setSnapshot((prev) => {
+          if (prev.accountId !== incoming.accountId || prev.status !== incoming.status) {
+            setAddingAccount(false);
+            setShowAccountMenu(false);
+          }
+          return incoming;
+        });
       } else if (event === 'sync_status') {
         setSnapshot((prev) => ({
           ...prev,

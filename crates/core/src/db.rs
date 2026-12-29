@@ -700,21 +700,33 @@ pub fn remove_unconfirmed_write(marker_id: &str) -> std::io::Result<()> {
     set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)
 }
 
-// --- Hardware Biometric & PIN UserKey Wrapping ---
+// --- Hardware Biometric & PIN Key Wrapping (V1 64-byte UserKey & V2 COSE Key) ---
+
+pub fn wrap_bytes_for_biometric(raw: &[u8]) -> String {
+    let mut b64 = B64.encode(raw);
+    let wrapped = protect_local_secret(&b64);
+    b64.zeroize();
+    wrapped
+}
+
+pub fn unwrap_bytes_for_biometric(wrapped: &str) -> Option<Vec<u8>> {
+    let mut b64 = unprotect_local_secret(wrapped);
+    let bytes = B64.decode(b64.trim()).ok();
+    b64.zeroize();
+    bytes
+}
 
 pub fn wrap_user_key_for_biometric(user_key: &SymmetricKey) -> String {
     let mut raw = [0u8; 64];
     raw[..32].copy_from_slice(&user_key.enc_key);
     raw[32..].copy_from_slice(&user_key.mac_key);
-    let b64 = B64.encode(raw);
+    let wrapped = wrap_bytes_for_biometric(&raw);
     raw.zeroize();
-    protect_local_secret(&b64)
+    wrapped
 }
 
 pub fn unwrap_user_key_for_biometric(wrapped: &str) -> Option<SymmetricKey> {
-    let mut b64 = unprotect_local_secret(wrapped);
-    let mut bytes = B64.decode(b64.trim()).ok()?;
-    b64.zeroize();
+    let mut bytes = unwrap_bytes_for_biometric(wrapped)?;
     let key = SymmetricKey::from_bytes(&bytes).ok();
     bytes.zeroize();
     key
@@ -729,25 +741,33 @@ fn pin_kdf_config() -> KdfConfig {
     }
 }
 
-pub fn wrap_user_key_with_pin(user_key: &SymmetricKey, pin: &str) -> Result<(String, String), String> {
+pub fn wrap_bytes_with_pin(raw: &[u8], pin: &str) -> Result<(String, String), String> {
     let mut salt = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     let salt_b64 = B64.encode(salt);
     let mk = make_master_key(pin, &salt_b64, &pin_kdf_config()).map_err(|e| e.to_string())?;
     let wrapping_key = stretch_master_key(&mk);
-
-    let mut raw = [0u8; 64];
-    raw[..32].copy_from_slice(&user_key.enc_key);
-    raw[32..].copy_from_slice(&user_key.mac_key);
-    let enc = encrypt_bytes(&raw, &wrapping_key).map_err(|e| e.to_string())?;
-    raw.zeroize();
+    let enc = encrypt_bytes(raw, &wrapping_key).map_err(|e| e.to_string())?;
     Ok((enc, salt_b64))
 }
 
-pub fn unwrap_user_key_with_pin(wrapped: &str, salt_b64: &str, pin: &str) -> Result<SymmetricKey, String> {
+pub fn unwrap_bytes_with_pin(wrapped: &str, salt_b64: &str, pin: &str) -> Result<Vec<u8>, String> {
     let mk = make_master_key(pin, salt_b64, &pin_kdf_config()).map_err(|e| e.to_string())?;
     let wrapping_key = stretch_master_key(&mk);
-    let mut raw = decrypt_bytes(wrapped, &wrapping_key).map_err(|_| "PIN 码错误".to_string())?;
+    decrypt_bytes(wrapped, &wrapping_key).map_err(|_| "PIN 码错误".to_string())
+}
+
+pub fn wrap_user_key_with_pin(user_key: &SymmetricKey, pin: &str) -> Result<(String, String), String> {
+    let mut raw = [0u8; 64];
+    raw[..32].copy_from_slice(&user_key.enc_key);
+    raw[32..].copy_from_slice(&user_key.mac_key);
+    let res = wrap_bytes_with_pin(&raw, pin);
+    raw.zeroize();
+    res
+}
+
+pub fn unwrap_user_key_with_pin(wrapped: &str, salt_b64: &str, pin: &str) -> Result<SymmetricKey, String> {
+    let mut raw = unwrap_bytes_with_pin(wrapped, salt_b64, pin)?;
     let key = SymmetricKey::from_bytes(&raw).map_err(|e| e.to_string())?;
     raw.zeroize();
     Ok(key)
@@ -826,5 +846,27 @@ mod migration_tests {
                 ("id-5".into(), 0, 1),
             ]
         );
+    }
+
+    #[test]
+    fn biometric_and_pin_byte_wrappers_support_v1_and_v2_payloads() {
+        // V1 64-byte SymmetricKey backward compatibility
+        let v1_key = SymmetricKey::from_bytes(&[0x42u8; 64]).unwrap();
+        let (v1_pin_wrapped, v1_salt) = wrap_user_key_with_pin(&v1_key, "2468").unwrap();
+        let v1_unwrapped = unwrap_user_key_with_pin(&v1_pin_wrapped, &v1_salt, "2468").unwrap();
+        assert_eq!(v1_unwrapped.enc_key, v1_key.enc_key);
+        assert_eq!(v1_unwrapped.mac_key, v1_key.mac_key);
+        assert!(unwrap_bytes_with_pin(&v1_pin_wrapped, &v1_salt, "9999").is_err());
+
+        // V2 arbitrary COSE payload with AWV2: prefix
+        let mut v2_payload = b"AWV2:".to_vec();
+        v2_payload.extend(0u8..66u8);
+        let (v2_pin_wrapped, v2_salt) = wrap_bytes_with_pin(&v2_payload, "13579").unwrap();
+        let v2_unwrapped = unwrap_bytes_with_pin(&v2_pin_wrapped, &v2_salt, "13579").unwrap();
+        assert_eq!(v2_unwrapped, v2_payload);
+
+        let bio_wrapped = wrap_bytes_for_biometric(&v2_payload);
+        let bio_unwrapped = unwrap_bytes_for_biometric(&bio_wrapped).unwrap();
+        assert_eq!(bio_unwrapped, v2_payload);
     }
 }

@@ -13,6 +13,7 @@ import { translatePair, type ResolvedLocale } from './i18n';
 export const TEMPLATE_FIELD_KEY = 'aw:template';
 export const TEMPLATE_DEF_FIELD_KEY = 'aw:template_def';
 export const CUSTOM_TEMPLATE_PREFIX = 'custom:';
+export const SSH_AGENT_FIELD_KEY = 'aw:ssh_agent';
 
 export type TemplateIconId =
   | 'wallet'
@@ -367,6 +368,48 @@ export const BUILTIN_TEMPLATES: VaultTemplateSpec[] = [
     ],
   },
 ];
+
+export function isSshAgentEnabledForItem(fields?: TemplateFieldLike[]): boolean {
+  if (!fields) return true;
+  const f = fields.find((x) => x.name.toLowerCase() === SSH_AGENT_FIELD_KEY);
+  if (!f) return true;
+  const v = f.value.trim().toLowerCase();
+  return v !== 'false' && v !== '0' && v !== 'off' && v !== 'no';
+}
+
+export function formatSshKeySlug(itemName: string): string {
+  const slug = itemName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'asterwarden-key';
+}
+
+export function formatSshPubFilename(itemName: string): string {
+  return `${formatSshKeySlug(itemName)}.pub`;
+}
+
+export function formatSshConfigSnippet(itemName: string, identityFilePath?: string): string {
+  const slug = formatSshKeySlug(itemName);
+  const lower = itemName.toLowerCase();
+  const isGitHub = lower.includes('github');
+  const isGitLab = lower.includes('gitlab');
+  const hostName = isGitHub ? 'github.com' : isGitLab ? 'gitlab.com' : 'example.com';
+  const user = isGitHub || isGitLab ? 'git' : 'root';
+  const idPath = identityFilePath?.trim()
+    ? identityFilePath.trim().includes(' ')
+      ? `"${identityFilePath.trim()}"`
+      : identityFilePath.trim()
+    : `~/.ssh/${slug}.pub`;
+  return [
+    `Host ${slug}`,
+    `    HostName ${hostName}`,
+    `    User ${user}`,
+    `    IdentityFile ${idPath}`,
+    `    IdentitiesOnly yes`,
+  ].join('\n');
+}
 
 export function isTemplateDefinitionItem(item: TemplateItemLike): boolean {
   return Boolean(

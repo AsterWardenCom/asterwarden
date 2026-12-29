@@ -40,8 +40,12 @@ import { formatLocalTime } from '../types';
 import { useI18n } from '../i18n';
 import {
   findTemplateSpec,
+  formatSshConfigSnippet,
+  formatSshPubFilename,
   getTemplateName,
+  isSshAgentEnabledForItem,
   resolveTemplateId,
+  SSH_AGENT_FIELD_KEY,
   type VaultTemplateSpec,
 } from '@asterwarden/shared';
 import { ColoredPassword, LargeTypeModal } from './ColoredPassword';
@@ -139,6 +143,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
   const [revealCardNum, setRevealCardNum] = useState(false);
   const [revealCvv, setRevealCvv] = useState(false);
   const [revealSshPriv, setRevealSshPriv] = useState(false);
+  const [exportedPubPath, setExportedPubPath] = useState<string | null>(null);
+  const [togglingSshAgent, setTogglingSshAgent] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [revealedHistoryIdx, setRevealedHistoryIdx] = useState<Set<number>>(new Set());
   const [revealedFields, setRevealedFields] = useState<Set<number>>(new Set());
@@ -170,6 +176,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
     setRevealCardNum(false);
     setRevealCvv(false);
     setRevealSshPriv(false);
+    setExportedPubPath(null);
     setShowHistory(false);
     setMore(false);
     setRevealedHistoryIdx(new Set());
@@ -737,23 +744,77 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         )}
 
         {/* SSH KEY SECTION */}
-        {item.sshKey && (
+        {item.sshKey && (() => {
+          const itemAgentAllowed = isSshAgentEnabledForItem(item.fields);
+          const handleToggleItemSshAgent = async () => {
+            if (!onSaveItem || readOnly || isTrashed || togglingSshAgent) return;
+            setTogglingSshAgent(true);
+            try {
+              const nextAllowed = !itemAgentAllowed;
+              const nextFields = item.fields.filter(
+                (f) => f.name.toLowerCase() !== SSH_AGENT_FIELD_KEY,
+              );
+              if (!nextAllowed) {
+                nextFields.push({
+                  name: SSH_AGENT_FIELD_KEY,
+                  value: 'false',
+                  hidden: false,
+                  fieldType: 0,
+                  linkedId: null,
+                });
+              }
+              await onSaveItem({ ...item, fields: nextFields });
+            } finally {
+              setTogglingSshAgent(false);
+            }
+          };
+          const handleExportPub = async () => {
+            if (!item.sshKey?.publicKey) return;
+            const res = await window.asterwarden.saveSshPublicKey(
+              formatSshPubFilename(item.name),
+              item.sshKey.publicKey,
+            );
+            if (res?.path) {
+              setExportedPubPath(res.path);
+              onCopy(
+                formatSshConfigSnippet(item.name, res.path),
+                L('SSH Config 片段（已导出 .pub）', 'SSH Config snippet (.pub exported)'),
+              );
+            }
+          };
+          return (
           <div className="space-y-3">
             <div
-              className={`px-4 py-3 rounded-2xl border flex items-center justify-between text-xs ${
-                sshAgentEnabled
+              className={`px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
+                sshAgentEnabled && itemAgentAllowed
                   ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  : !itemAgentAllowed
+                    ? 'bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300'
+                    : 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
               }`}
             >
-              <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4" />
+              <div className="flex items-center gap-2 min-w-0">
+                <Terminal className="w-4 h-4 shrink-0" />
                 <span>
-                  {sshAgentEnabled
-                    ? L('此 SSH 密钥已自动托管至本地 SSH Agent（ssh / git 签名时弹窗授权）', 'Managed by built-in SSH Agent (prompts for approval on ssh / git signing)')
-                    : L('可在「设置 → 内置 SSH Agent」开启免剪贴板弹窗签名', 'Enable built-in SSH Agent in Settings for prompt-based signing without clipboard')}
+                  {!itemAgentAllowed
+                    ? L('已对此密钥禁用 SSH Agent（不会参与 ssh 公钥试探）', 'Excluded from SSH Agent (will not be offered during ssh auth probes)')
+                    : sshAgentEnabled
+                      ? L('此 SSH 密钥已自动托管至本地 SSH Agent（ssh / git 签名时弹窗授权）', 'Managed by built-in SSH Agent (prompts for approval on ssh / git signing)')
+                      : L('可在「设置 → 内置 SSH Agent」开启免剪贴板弹窗签名', 'Enable built-in SSH Agent in Settings for prompt-based signing without clipboard')}
                 </span>
               </div>
+              {onSaveItem && !readOnly && !isTrashed && (
+                <button
+                  type="button"
+                  disabled={togglingSshAgent}
+                  onClick={() => void handleToggleItemSshAgent()}
+                  className="px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-current/20 text-[11px] font-semibold shrink-0 hover:opacity-85 transition cursor-pointer disabled:opacity-50"
+                >
+                  {itemAgentAllowed
+                    ? L('停用此密钥', 'Disable for Agent')
+                    : L('启用此密钥', 'Enable for Agent')}
+                </button>
+              )}
             </div>
 
             <div className="rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] divide-y divide-[var(--aw-border)]">
@@ -774,19 +835,49 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 </div>
               )}
               {item.sshKey.publicKey && (
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-400">{L('SSH 公钥 (Public Key)', 'SSH Public Key')}</div>
-                    <div className="font-mono text-xs text-slate-600 dark:text-slate-300 mt-0.5 truncate select-text">
-                      {item.sshKey.publicKey}
+                <div className="px-4 py-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-400">{L('SSH 公钥 (Public Key)', 'SSH Public Key')}</div>
+                      <div className="font-mono text-xs text-slate-600 dark:text-slate-300 mt-0.5 truncate select-text">
+                        {item.sshKey.publicKey}
+                      </div>
                     </div>
+                    <button
+                      onClick={() => onCopy(item.sshKey!.publicKey, L('SSH 公钥', 'SSH Public Key'))}
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                    >
+                      {L('复制公钥', 'Copy Public Key')}
+                    </button>
                   </div>
-                  <button
-                    onClick={() => onCopy(item.sshKey!.publicKey, L('SSH 公钥', 'SSH Public Key'))}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-                  >
-                    {L('复制公钥', 'Copy Public Key')}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleExportPub()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/15 border border-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {L('导出 .pub 公钥', 'Export .pub')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCopy(
+                          formatSshConfigSnippet(item.name, exportedPubPath || undefined),
+                          L('SSH Config 片段', 'SSH Config snippet'),
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {L('复制 SSH Config 片段', 'Copy SSH Config')}
+                    </button>
+                    {exportedPubPath && (
+                      <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400 font-mono truncate max-w-[260px]" title={exportedPubPath}>
+                        {exportedPubPath}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
               {item.sshKey.privateKey && (
@@ -817,7 +908,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* SMART TEMPLATE RICH DETAIL (Crypto Wallet, Database, Server, API Key, Wi-Fi QR, Recovery Codes, Custom) */}
         {templateSpec && (

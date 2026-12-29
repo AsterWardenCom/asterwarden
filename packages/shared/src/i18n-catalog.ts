@@ -9650,5 +9650,101 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "El QR entre dispositivos requiere Bluetooth y ubicación. Si no vuelve automáticamente, toca 'Return to Aster Warden'.",
     "fr": "Le QR inter-appareils nécessite Bluetooth et localisation. S'il ne revient pas, touchez 'Return to Aster Warden'.",
     "de": "Geräteübergreifendes QR benötigt Bluetooth & Standort. Bei fehlender Weiterleitung auf 'Return to Aster Warden' tippen."
+  },
+  "Allow SSH Agent": {
+    "zh-TW": "允許 SSH Agent 使用",
+    "ja": "SSH Agent の使用を許可",
+    "ko": "SSH Agent 사용 허용",
+    "es": "Permitir en SSH Agent",
+    "fr": "Autoriser dans l'agent SSH",
+    "de": "Für SSH-Agent erlauben"
+  },
+  "Disable to exclude this key from SSH Agent probes and avoid hitting server MaxAuthTries limits": {
+    "zh-TW": "關閉後此金鑰將不會暴露給 ssh 用戶端試探，適合管理多把金鑰避免超出伺服器試探上限",
+    "ja": "オフにすると ssh クライアントの公開鍵試行から除外され、複数鍵による MaxAuthTries 上限到達を防ぎます",
+    "ko": "끄면 ssh 클라이언트의 공개 키 시도에서 제외되어 여러 키로 인한 MaxAuthTries 초과를 방지합니다",
+    "es": "Desactívalo para excluir esta clave de los intentos de SSH Agent y evitar límites de MaxAuthTries",
+    "fr": "Désactivez pour exclure cette clé des essais de l'agent SSH et éviter la limite MaxAuthTries",
+    "de": "Deaktivieren, um diesen Schlüssel von SSH-Agent-Prüfungen auszuschließen und MaxAuthTries-Limits zu vermeiden"
+  },
+  "Disable to exclude this key from Desktop SSH Agent probes": {
+    "zh-TW": "關閉後桌面端 SSH Agent 將略過此金鑰，避免多金鑰超出伺服器試探上限",
+    "ja": "オフにするとデスクトップ SSH Agent はこの鍵をスキップします",
+    "ko": "끄면 데스크톱 SSH Agent가 이 키를 건너뜁니다",
+    "es": "Desactívalo para excluir esta clave del SSH Agent de escritorio",
+    "fr": "Désactivez pour exclure cette clé de l'agent SSH de bureau",
+    "de": "Deaktivieren, um diesen Schlüssel vom Desktop-SSH-Agent auszuschließen"
+  },
+  "Excluded from SSH Agent (will not be offered during ssh auth probes)": {
+    "zh-TW": "已對此金鑰停用 SSH Agent（不會參與 ssh 公鑰試探）",
+    "ja": "この鍵は SSH Agent から除外されています（ssh 認証試行には使用されません）",
+    "ko": "이 키는 SSH Agent에서 제외되었습니다 (ssh 인증 시도에 포함되지 않음)",
+    "es": "Excluida de SSH Agent (no se ofrecerá durante intentos de autenticación ssh)",
+    "fr": "Exclue de l'agent SSH (ne sera pas proposée lors des tentatives ssh)",
+    "de": "Vom SSH-Agent ausgeschlossen (wird bei ssh-Anmeldeversuchen nicht angeboten)"
+  },
+  "Disable for Agent": {
+    "zh-TW": "停用此金鑰",
+    "ja": "Agent から除外",
+    "ko": "Agent에서 제외",
+    "es": "Desactivar en Agent",
+    "fr": "Exclure de l'agent",
+    "de": "Für Agent deaktivieren"
+  },
+  "Enable for Agent": {
+    "zh-TW": "啟用此金鑰",
+    "ja": "Agent で有効化",
+    "ko": "Agent에서 허용",
+    "es": "Activar en Agent",
+    "fr": "Activer pour l'agent",
+    "de": "Für Agent aktivieren"
+  },
+  "Export .pub": {
+    "zh-TW": "匯出 .pub 公鑰",
+    "ja": ".pub を書き出し",
+    "ko": ".pub 내보내기",
+    "es": "Exportar .pub",
+    "fr": "Exporter .pub",
+    "de": ".pub exportieren"
+  },
+  "Copy SSH Config": {
+    "zh-TW": "複製 SSH Config 片段",
+    "ja": "SSH Config をコピー",
+    "ko": "SSH Config 복사",
+    "es": "Copiar SSH Config",
+    "fr": "Copier SSH Config",
+    "de": "SSH-Config kopieren"
+  },
+  "SSH Config snippet": {
+    "zh-TW": "SSH Config 片段",
+    "ja": "SSH Config スニペット",
+    "ko": "SSH Config 스니펫",
+    "es": "Fragmento SSH Config",
+    "fr": "Extrait SSH Config",
+    "de": "SSH-Config-Ausschnitt"
+  },
+  "SSH Config snippet (.pub exported)": {
+    "zh-TW": "SSH Config 片段（已匯出 .pub）",
+    "ja": "SSH Config スニペット（.pub 書き出し済み）",
+    "ko": "SSH Config 스니펫 (.pub 내보내기 완료)",
+    "es": "Fragmento SSH Config (.pub exportado)",
+    "fr": "Extrait SSH Config (.pub exporté)",
+    "de": "SSH-Config-Ausschnitt (.pub exportiert)"
+  },
+  "Allowed in SSH Agent": {
+    "zh-TW": "允許桌面端 SSH Agent 託管",
+    "ja": "SSH Agent で使用許可",
+    "ko": "SSH Agent 사용 허용됨",
+    "es": "Permitida en SSH Agent",
+    "fr": "Autorisée dans l'agent SSH",
+    "de": "Im SSH-Agent erlaubt"
+  },
+  "Excluded from SSH Agent": {
+    "zh-TW": "已停用 SSH Agent 託管",
+    "ja": "SSH Agent から除外中",
+    "ko": "SSH Agent에서 제외됨",
+    "es": "Excluida de SSH Agent",
+    "fr": "Exclue de l'agent SSH",
+    "de": "Vom SSH-Agent ausgeschlossen"
   }
 };

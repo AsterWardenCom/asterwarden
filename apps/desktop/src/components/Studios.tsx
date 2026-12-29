@@ -1772,7 +1772,7 @@ export const SettingsStudio: React.FC<{
             </div>
           );
         })()}
-        {!snapshot.readOnly && <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
+        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
             <Fingerprint className="w-4 h-4 text-blue-500" />
             <span>{L('生物识别与 PIN 码快速解锁', 'Biometric & PIN Quick Unlock')}</span>
@@ -1833,7 +1833,7 @@ export const SettingsStudio: React.FC<{
               </button>
             )}
           </div>
-        </div>}
+        </div>
 
         {/* 3. System Tray, OS Lock & Global Quick Access */}
         <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
@@ -2005,7 +2005,7 @@ export const SettingsStudio: React.FC<{
         </div>
 
         {/* 5. Chrome Extension Native Messaging Pairing */}
-        {!snapshot.readOnly && <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
+        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
             <Chrome className="w-4 h-4 text-blue-500" />
             <span>{L('Chrome / Edge 插件生物识别联动 (Native Messaging)', 'Chrome / Edge Biometric Pairing (Native Messaging)')}</span>
@@ -2030,7 +2030,7 @@ export const SettingsStudio: React.FC<{
               {L('一键配对注册', 'Pair Extension')}
             </button>
           </div>
-        </div>}
+        </div>
 
         {/* 6. Export & Import (Icons fixed: Upload = Export OUT, Download = Import IN) */}
         <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">

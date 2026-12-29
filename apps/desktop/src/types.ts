@@ -443,6 +443,7 @@ declare global {
         filters?: { name: string; extensions: string[] }[];
       }) => Promise<string | null>;
       pickSaveFile: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
+      saveSshPublicKey: (defaultFilename: string, content: string) => Promise<{ path: string } | null>;
       openExternal: (url: string) => Promise<void>;
       hideQuickAccess: () => Promise<void>;
       showMainWindow: (selectItemId?: string) => Promise<void>;

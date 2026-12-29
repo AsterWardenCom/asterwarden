@@ -490,9 +490,14 @@ async fn dispatch_async(
 
         "export_user_key_for_biometric" => {
             let v = vault.lock().await;
-            let key = v
-                .export_session_user_key_b64()
-                .ok_or_else(|| "Vault is locked".to_string())?;
+            let key = if v.is_v2_session() {
+                v.export_session_v2_key_b64()
+                    .map(|k| format!("v2:{k}"))
+                    .ok_or_else(|| "Vault is locked".to_string())?
+            } else {
+                v.export_session_user_key_b64()
+                    .ok_or_else(|| "Vault is locked".to_string())?
+            };
             Ok(json!({ "userKeyB64": key }))
         }
 

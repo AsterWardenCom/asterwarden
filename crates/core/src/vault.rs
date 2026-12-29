@@ -34,8 +34,8 @@ use crate::db::{
     account_id_for, count_pending_ops, delete_account, delete_app_setting,
     get_app_setting, load_account_by_id, load_active_account,
     mark_pending_op_error, set_active_account,
-    set_app_setting, unwrap_user_key_for_biometric, unwrap_user_key_with_pin, upsert_account,
-    wrap_user_key_for_biometric, wrap_user_key_with_pin, StoredAccountRecord,
+    set_app_setting, unwrap_bytes_for_biometric, unwrap_bytes_with_pin, upsert_account,
+    wrap_bytes_for_biometric, wrap_bytes_with_pin, StoredAccountRecord,
 };
 use crate::mapper::{
     decrypt_cipher, decrypt_sync_vault, encrypt_cipher_request, DecryptedVaultBundle, KeyRing,
@@ -1289,18 +1289,23 @@ impl VaultService {
     }
 
     /// Unlock directly using an OS hardware-protected UserKey (Android Keystore BiometricPrompt / iOS Secure Enclave).
+    /// Supports both V1 raw 64-byte base64 keys and V2 COSE keys prefixed with `"v2:"`.
     pub fn unlock_with_key_b64(&mut self, user_key_b64: &str) -> Result<(), VaultError> {
+        let trimmed = user_key_b64.trim();
+        if let Some(v2_b64) = trimmed.strip_prefix("v2:") {
+            return self.unlock_with_v2_key_b64(v2_b64);
+        }
         self.require_v1()?;
         if self.status() == VaultStatus::LoggedOut {
             return Err(VaultError::LoggedOut);
         }
-        use base64::Engine;
-        use base64::engine::general_purpose::STANDARD as B64;
-        let bytes = B64
-            .decode(user_key_b64.trim())
+        let mut bytes = B64
+            .decode(trimmed)
             .map_err(|_| VaultError::Custom("无效的硬件解封密钥".into()))?;
-        let user_key = crate::crypto::SymmetricKey::from_bytes(&bytes)
-            .map_err(|_| VaultError::Custom("硬件解封密钥长度无效".into()))?;
+        let user_key_res = crate::crypto::SymmetricKey::from_bytes(&bytes)
+            .map_err(|_| VaultError::Custom("硬件解封密钥长度无效".into()));
+        bytes.zeroize();
+        let user_key = user_key_res?;
         let web_base = self.web_vault_base();
         let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
         let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
@@ -1308,50 +1313,83 @@ impl VaultService {
         Ok(())
     }
 
-    /// Unlock a cached V2 account directly using a verified COSE UserKey handed over authenticated local IPC.
-    pub fn unlock_with_v2_key_b64(&mut self, v2_key_b64: &str) -> Result<(), VaultError> {
+    fn unlock_with_v2_cose_bytes(&mut self, cose_bytes: &[u8]) -> Result<(), VaultError> {
         #[cfg(feature = "v2-preview")]
         {
             if self.status() == VaultStatus::LoggedOut {
                 return Err(VaultError::LoggedOut);
             }
-            let mut bytes = B64
-                .decode(v2_key_b64.trim())
-                .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?;
             let web_base = self.web_vault_base();
             let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
-            let res = (|| {
-                let session = crate::v2::Session::from_cache_cose_key(rec, &bytes)?;
-                let view = session.read(&rec.encrypted_sync, &web_base)?;
-                Ok::<_, VaultError>((session, view))
-            })();
-            bytes.zeroize();
-            let (session, view) = res?;
+            let session = crate::v2::Session::from_cache_cose_key(rec, cose_bytes)?;
+            let view = session.read(&rec.encrypted_sync, &web_base)?;
             self.publish_v2(std::sync::Arc::new(session), view, false);
             self.last_sync_error = None;
             return Ok(());
         }
         #[cfg(not(feature = "v2-preview"))]
         {
-            let _ = v2_key_b64;
+            let _ = cose_bytes;
             Err(VaultError::Custom("当前版本未启用 V2 支持".into()))
         }
     }
 
-    // --- Hardware Biometric (Windows Hello) & PIN Unlock ---
+    /// Unlock a cached V2 account directly using a verified COSE UserKey handed over authenticated local IPC.
+    pub fn unlock_with_v2_key_b64(&mut self, v2_key_b64: &str) -> Result<(), VaultError> {
+        let mut bytes = B64
+            .decode(v2_key_b64.trim())
+            .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?;
+        let res = self.unlock_with_v2_cose_bytes(&bytes);
+        bytes.zeroize();
+        res
+    }
+
+    // --- Hardware Biometric (Windows Hello / Touch ID) & PIN Unlock (V1 & V2) ---
+
+    fn export_active_key_bytes_for_wrapping(&self) -> Result<Vec<u8>, VaultError> {
+        #[cfg(feature = "v2-preview")]
+        if let Some(session) = self.v2_session.as_ref() {
+            const V2_PREFIX: &[u8] = b"AWV2:";
+            let mut cose = session.export_user_key_cose()?;
+            let mut out = Vec::with_capacity(V2_PREFIX.len() + cose.len());
+            out.extend_from_slice(V2_PREFIX);
+            out.extend_from_slice(&cose);
+            cose.zeroize();
+            return Ok(out);
+        }
+        let user_key = &self.key_ring.as_ref().ok_or(VaultError::Locked)?.user_key;
+        let mut raw = vec![0u8; 64];
+        raw[..32].copy_from_slice(&user_key.enc_key);
+        raw[32..].copy_from_slice(&user_key.mac_key);
+        Ok(raw)
+    }
+
+    fn unlock_from_unwrapped_key_bytes(&mut self, raw: &[u8]) -> Result<(), VaultError> {
+        const V2_PREFIX: &[u8] = b"AWV2:";
+        if let Some(cose_bytes) = raw.strip_prefix(V2_PREFIX) {
+            return self.unlock_with_v2_cose_bytes(cose_bytes);
+        }
+        let user_key = SymmetricKey::from_bytes(raw)
+            .map_err(|_| VaultError::Custom("无法解密本地解封密钥，请使用主密码解锁".into()))?;
+        let web_base = self.web_vault_base();
+        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
+        self.apply_bundle(bundle);
+        Ok(())
+    }
 
     pub async fn enable_biometric(&mut self) -> Result<(), VaultError> {
-        self.require_v1()?;
-        let user_key = self
-            .key_ring
-            .as_ref()
-            .ok_or(VaultError::Locked)?
-            .user_key
-            .clone();
-        biometric::verify_user("验证您的身份以启用 Aster Warden 生物识别快速解锁")
-            .await
-            .map_err(VaultError::Custom)?;
-        let wrapped = wrap_user_key_for_biometric(&user_key);
+        let mut key_bytes = self.export_active_key_bytes_for_wrapping()?;
+        let verify_res =
+            biometric::verify_user("验证您的身份以启用 Aster Warden 生物识别快速解锁")
+                .await
+                .map_err(VaultError::Custom);
+        if let Err(e) = verify_res {
+            key_bytes.zeroize();
+            return Err(e);
+        }
+        let wrapped = wrap_bytes_for_biometric(&key_bytes);
+        key_bytes.zeroize();
         if let Some(rec) = self.active_record.as_mut() {
             rec.biometric_wrapped_key = Some(wrapped);
             upsert_account(rec)?;
@@ -1368,7 +1406,6 @@ impl VaultService {
     }
 
     pub async fn unlock_with_biometric(&mut self) -> Result<(), VaultError> {
-        self.require_v1()?;
         if self.status() == VaultStatus::LoggedOut {
             return Err(VaultError::LoggedOut);
         }
@@ -1384,28 +1421,21 @@ impl VaultService {
             .await
             .map_err(VaultError::Custom)?;
 
-        let user_key = unwrap_user_key_for_biometric(&wrapped)
+        let mut raw = unwrap_bytes_for_biometric(&wrapped)
             .ok_or_else(|| VaultError::Custom("无法解密本地生物识别密钥，请使用主密码解锁".into()))?;
-        let web_base = self.web_vault_base();
-        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
-        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
-        self.apply_bundle(bundle);
-        Ok(())
+        let res = self.unlock_from_unwrapped_key_bytes(&raw);
+        raw.zeroize();
+        res
     }
 
     pub fn enable_pin(&mut self, pin: &str) -> Result<(), VaultError> {
-        self.require_v1()?;
         if pin.trim().len() < 4 {
             return Err(VaultError::Custom("PIN 码至少需要 4 位".into()));
         }
-        let user_key = self
-            .key_ring
-            .as_ref()
-            .ok_or(VaultError::Locked)?
-            .user_key
-            .clone();
-        let (wrapped, salt) =
-            wrap_user_key_with_pin(&user_key, pin.trim()).map_err(VaultError::Custom)?;
+        let mut key_bytes = self.export_active_key_bytes_for_wrapping()?;
+        let wrap_res = wrap_bytes_with_pin(&key_bytes, pin.trim()).map_err(VaultError::Custom);
+        key_bytes.zeroize();
+        let (wrapped, salt) = wrap_res?;
         if let Some(rec) = self.active_record.as_mut() {
             rec.pin_wrapped_key = Some(wrapped);
             rec.pin_salt = Some(salt);
@@ -1424,25 +1454,26 @@ impl VaultService {
     }
 
     pub fn unlock_with_pin(&mut self, pin: &str) -> Result<(), VaultError> {
-        self.require_v1()?;
         if self.status() == VaultStatus::LoggedOut {
             return Err(VaultError::LoggedOut);
         }
-        let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
-        let wrapped = rec
-            .pin_wrapped_key
-            .as_deref()
-            .ok_or_else(|| VaultError::Custom("尚未设置本地 PIN 码".into()))?;
-        let salt = rec
-            .pin_salt
-            .as_deref()
-            .ok_or_else(|| VaultError::Custom("PIN 盐值缺失".into()))?;
-        let user_key = unwrap_user_key_with_pin(wrapped, salt, pin.trim())
-            .map_err(VaultError::Custom)?;
-        let web_base = self.web_vault_base();
-        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, &web_base);
-        self.apply_bundle(bundle);
-        Ok(())
+        let (wrapped, salt) = {
+            let rec = self.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
+            let wrapped = rec
+                .pin_wrapped_key
+                .clone()
+                .ok_or_else(|| VaultError::Custom("尚未设置本地 PIN 码".into()))?;
+            let salt = rec
+                .pin_salt
+                .clone()
+                .ok_or_else(|| VaultError::Custom("PIN 盐值缺失".into()))?;
+            (wrapped, salt)
+        };
+        let mut raw =
+            unwrap_bytes_with_pin(&wrapped, &salt, pin.trim()).map_err(VaultError::Custom)?;
+        let res = self.unlock_from_unwrapped_key_bytes(&raw);
+        raw.zeroize();
+        res
     }
 
     pub fn id_changes(&self) -> &std::collections::HashMap<String, String> {
