@@ -155,6 +155,21 @@ enum Commands {
     },
     /// 锁定桌面端密码库
     Lock,
+    /// 解锁桌面端密码库（支持主密码 / --pin / --biometric；支持 --password-stdin / --pin-stdin）
+    Unlock {
+        /// 使用本地 PIN 码解锁（交互式隐藏输入）
+        #[arg(long)]
+        pin: bool,
+        /// 从标准输入读取本地 PIN 码
+        #[arg(long)]
+        pin_stdin: bool,
+        /// 从标准输入读取主密码
+        #[arg(long)]
+        password_stdin: bool,
+        /// 使用系统生物识别解锁（Windows Hello / Touch ID）
+        #[arg(long)]
+        biometric: bool,
+    },
     /// 创建新登录条目（支持桌面端 IPC 实时联动）
     Create {
         #[arg(short, long)]
@@ -460,6 +475,44 @@ fn read_secret_from_stdin() -> Result<String> {
         }
     }
     Ok(buf)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnlockMethod {
+    PasswordPrompt,
+    PasswordStdin,
+    PinPrompt,
+    PinStdin,
+    Biometric,
+}
+
+fn resolve_unlock_method(
+    pin: bool,
+    pin_stdin: bool,
+    password_stdin: bool,
+    biometric: bool,
+) -> Result<UnlockMethod> {
+    let uses_pin = pin || pin_stdin;
+    if biometric && (uses_pin || password_stdin) {
+        bail!("`--biometric` 不能与 `--pin` / `--pin-stdin` / `--password-stdin` 同时使用");
+    }
+    if uses_pin && password_stdin {
+        bail!("不能同时使用 PIN 解锁参数与 `--password-stdin`");
+    }
+    if pin && pin_stdin {
+        bail!("不能同时使用 `--pin` 和 `--pin-stdin`");
+    }
+    if biometric {
+        Ok(UnlockMethod::Biometric)
+    } else if pin_stdin {
+        Ok(UnlockMethod::PinStdin)
+    } else if pin {
+        Ok(UnlockMethod::PinPrompt)
+    } else if password_stdin {
+        Ok(UnlockMethod::PasswordStdin)
+    } else {
+        Ok(UnlockMethod::PasswordPrompt)
+    }
 }
 
 fn validate_stdin_conflict(
@@ -1036,6 +1089,191 @@ async fn main() -> Result<()> {
                             "桌面端未运行（独立 CLI 退出后内存密钥已自动清零）。",
                             "Desktop is not running (standalone CLI zeroizes keys automatically on exit)."
                         )
+                    );
+                }
+            }
+        }
+
+        Commands::Unlock {
+            pin,
+            pin_stdin,
+            password_stdin,
+            biometric,
+        } => {
+            let method = resolve_unlock_method(pin, pin_stdin, password_stdin, biometric)?;
+            match try_send_ipc(IpcCommand::Status).await? {
+                Some(IpcResponse::Ok { data }) => {
+                    let status = data["status"].as_str().unwrap_or("");
+                    let email = data["email"].as_str().unwrap_or("");
+                    if status == "logged_out" {
+                        bail!(
+                            "{}",
+                            tr(
+                                en,
+                                "桌面端尚未登录，请先运行 `aw login --email <you>` 或在桌面端登录",
+                                "Desktop is not signed in. Run `aw login --email <you>` or sign in via Desktop first."
+                            )
+                        );
+                    }
+                    if status == "unlocked" {
+                        println!(
+                            "{}",
+                            if en {
+                                format!("🔓 Aster Warden desktop vault is already unlocked ({email}).")
+                            } else {
+                                format!("🔓 Aster Warden 桌面端密码库已处于解锁状态（{email}）。")
+                            }
+                        );
+                        return Ok(());
+                    }
+
+                    let ipc_cmd = match method {
+                        UnlockMethod::Biometric => IpcCommand::UnlockBiometric {
+                            email: None,
+                            server: None,
+                            require_biometric: Some(true),
+                        },
+                        UnlockMethod::PinStdin => {
+                            let val = Zeroizing::new(read_secret_from_stdin()?);
+                            if val.trim().is_empty() {
+                                bail!("{}", tr(en, "PIN 码不能为空", "PIN cannot be empty"));
+                            }
+                            IpcCommand::UnlockPin {
+                                pin: val.to_string(),
+                            }
+                        }
+                        UnlockMethod::PinPrompt => {
+                            let prompt = if en {
+                                format!("Local PIN ({email}): ")
+                            } else {
+                                format!("本地 PIN 码 ({email}): ")
+                            };
+                            let val = Zeroizing::new(rpassword::prompt_password(prompt)?);
+                            if val.trim().is_empty() {
+                                bail!("{}", tr(en, "PIN 码不能为空", "PIN cannot be empty"));
+                            }
+                            IpcCommand::UnlockPin {
+                                pin: val.to_string(),
+                            }
+                        }
+                        UnlockMethod::PasswordStdin => {
+                            let val = Zeroizing::new(read_secret_from_stdin()?);
+                            if val.is_empty() {
+                                bail!(
+                                    "{}",
+                                    tr(en, "主密码不能为空", "Master password cannot be empty")
+                                );
+                            }
+                            IpcCommand::UnlockPassword {
+                                password: val.to_string(),
+                            }
+                        }
+                        UnlockMethod::PasswordPrompt => {
+                            let prompt = if en {
+                                format!("Master Password ({email}): ")
+                            } else {
+                                format!("主密码 ({email}): ")
+                            };
+                            let val = Zeroizing::new(rpassword::prompt_password(prompt)?);
+                            if val.is_empty() {
+                                bail!(
+                                    "{}",
+                                    tr(en, "主密码不能为空", "Master password cannot be empty")
+                                );
+                            }
+                            IpcCommand::UnlockPassword {
+                                password: val.to_string(),
+                            }
+                        }
+                    };
+
+                    match try_send_ipc(ipc_cmd).await? {
+                        Some(IpcResponse::Ok { data }) => {
+                            let unlocked_email = data["email"].as_str().unwrap_or(email);
+                            let count = data["itemCount"].as_u64().unwrap_or(0);
+                            println!(
+                                "{}",
+                                if en {
+                                    format!("🔓 Aster Warden desktop vault unlocked ({unlocked_email}, {count} items).")
+                                } else {
+                                    format!("🔓 已解锁 Aster Warden 桌面端密码库（{unlocked_email}，共 {count} 个条目）。")
+                                }
+                            );
+                        }
+                        Some(IpcResponse::Err { message }) => bail!(message),
+                        None => bail!(
+                            "{}",
+                            tr(
+                                en,
+                                "桌面端连接已断开，请重试。",
+                                "Lost connection to Aster Warden Desktop. Please retry."
+                            )
+                        ),
+                    }
+                }
+                Some(IpcResponse::Err { message }) => bail!(message),
+                None => {
+                    // Standalone fallback: verify credentials locally and inform the user that
+                    // standalone CLI does not keep keys resident in memory after exit.
+                    let mut svc = VaultService::load();
+                    if svc.status() == VaultStatus::LoggedOut {
+                        bail!(
+                            "{}",
+                            tr(
+                                en,
+                                "尚未登录，请先运行 `aw login --email <you>` 或启动 Aster Warden 桌面端",
+                                "Not signed in. Run `aw login --email <you>` or launch Aster Warden Desktop first."
+                            )
+                        );
+                    }
+                    let email = svc
+                        .account()
+                        .map(|a| a.email.clone())
+                        .unwrap_or_default();
+                    match method {
+                        UnlockMethod::Biometric => {
+                            svc.unlock_with_biometric().await?;
+                        }
+                        UnlockMethod::PinStdin => {
+                            let val = Zeroizing::new(read_secret_from_stdin()?);
+                            svc.unlock_with_pin(&val)?;
+                        }
+                        UnlockMethod::PinPrompt => {
+                            let prompt = if en {
+                                format!("Local PIN ({email}): ")
+                            } else {
+                                format!("本地 PIN 码 ({email}): ")
+                            };
+                            let val = Zeroizing::new(rpassword::prompt_password(prompt)?);
+                            svc.unlock_with_pin(&val)?;
+                        }
+                        UnlockMethod::PasswordStdin => {
+                            let val = Zeroizing::new(read_secret_from_stdin()?);
+                            svc.unlock(&val)?;
+                        }
+                        UnlockMethod::PasswordPrompt => {
+                            let prompt = if en {
+                                format!("Master Password ({email}): ")
+                            } else {
+                                format!("主密码 ({email}): ")
+                            };
+                            let val = Zeroizing::new(rpassword::prompt_password(prompt)?);
+                            svc.unlock(&val)?;
+                        }
+                    }
+                    println!(
+                        "{}",
+                        if en {
+                            format!(
+                                "✅ Credentials verified ({email}, {} items). Desktop is not running, so standalone CLI zeroizes keys on exit; launch Aster Warden Desktop to keep the vault unlocked across commands.",
+                                svc.items.len()
+                            )
+                        } else {
+                            format!(
+                                "✅ 凭据验证通过（{email}，共 {} 个条目）。当前桌面端未运行，独立 CLI 退出后会自动清零内存密钥；启动 Aster Warden 桌面端后再执行 `aw unlock` 即可跨命令保持解锁状态。",
+                                svc.items.len()
+                            )
+                        }
                     );
                 }
             }
@@ -2442,5 +2680,47 @@ mod tests {
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_unlock_supports_password_pin_biometric_and_rejects_cleartext_secret_args() {
+        // Valid invocations (no cleartext secret args!)
+        assert!(Cli::try_parse_from(["aw", "unlock"]).is_ok());
+        assert!(Cli::try_parse_from(["aw", "unlock", "--password-stdin"]).is_ok());
+        assert!(Cli::try_parse_from(["aw", "unlock", "--pin"]).is_ok());
+        assert!(Cli::try_parse_from(["aw", "unlock", "--pin-stdin"]).is_ok());
+        assert!(Cli::try_parse_from(["aw", "unlock", "--biometric"]).is_ok());
+
+        // AW-138-H19: Cleartext --password <val> or positional secret MUST be rejected
+        assert!(Cli::try_parse_from(["aw", "unlock", "--password", "secret"]).is_err());
+        assert!(Cli::try_parse_from(["aw", "unlock", "my-secret-password"]).is_err());
+        assert!(Cli::try_parse_from(["aw", "unlock", "--pin", "123456"]).is_err());
+
+        // Method resolution & conflict guards
+        assert_eq!(
+            resolve_unlock_method(false, false, false, false).unwrap(),
+            UnlockMethod::PasswordPrompt
+        );
+        assert_eq!(
+            resolve_unlock_method(false, false, true, false).unwrap(),
+            UnlockMethod::PasswordStdin
+        );
+        assert_eq!(
+            resolve_unlock_method(true, false, false, false).unwrap(),
+            UnlockMethod::PinPrompt
+        );
+        assert_eq!(
+            resolve_unlock_method(false, true, false, false).unwrap(),
+            UnlockMethod::PinStdin
+        );
+        assert_eq!(
+            resolve_unlock_method(false, false, false, true).unwrap(),
+            UnlockMethod::Biometric
+        );
+        assert!(resolve_unlock_method(true, true, false, false).is_err());
+        assert!(resolve_unlock_method(true, false, true, false).is_err());
+        assert!(resolve_unlock_method(false, true, true, false).is_err());
+        assert!(resolve_unlock_method(true, false, false, true).is_err());
+        assert!(resolve_unlock_method(false, false, true, true).is_err());
     }
 }

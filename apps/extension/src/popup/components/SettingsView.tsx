@@ -13,6 +13,7 @@ import {
   ClipboardCheck,
   ExternalLink,
   FolderPlus,
+  KeyRound,
   Keyboard,
   Lock,
   LogOut,
@@ -54,6 +55,7 @@ export function SettingsView({
   accounts = [],
   desktopAccount = null,
   isV2 = false,
+  pinEnabled = false,
   folders = [],
   settings,
   syncing,
@@ -64,6 +66,8 @@ export function SettingsView({
   onSwitchAccount,
   onAddAccount,
   onUpdateSettings,
+  onEnablePin,
+  onDisablePin,
   onSync,
   onCreateFolder,
   onRenameFolder,
@@ -76,6 +80,7 @@ export function SettingsView({
   accounts?: StoredAccountSummary[];
   desktopAccount?: DesktopAccountHint | null;
   isV2?: boolean;
+  pinEnabled?: boolean;
   folders?: VaultFolder[];
   settings: UserSettings;
   syncing: boolean;
@@ -86,6 +91,8 @@ export function SettingsView({
   onSwitchAccount?: (accountId: string) => Promise<void>;
   onAddAccount?: (prefill?: { email?: string; server?: ServerConfig }) => void;
   onUpdateSettings: (partial: Partial<UserSettings>) => void;
+  onEnablePin?: (pin: string) => Promise<{ ok: boolean; error?: string }>;
+  onDisablePin?: () => Promise<{ ok: boolean; error?: string }>;
   onSync: () => void;
   onCreateFolder: (name: string) => Promise<void>;
   onRenameFolder?: (id: string, name: string) => Promise<void>;
@@ -103,6 +110,10 @@ export function SettingsView({
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
   const [detectedOs, setDetectedOs] = useState<ExtensionOs>(() => detectOsFromNavigator());
+  const [editingPin, setEditingPin] = useState(false);
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinConfirm, setPinConfirm] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo) {
@@ -394,12 +405,12 @@ export function SettingsView({
                       <div className="text-[10px] text-slate-400 leading-snug">
                         {bioLabel
                           ? L(
-                              `从桌面端同步会话密钥至扩展时始终需要 ${bioLabel} 验证，不支持静默免验证导出`,
-                              `Handing off session keys from Desktop always requires ${bioLabel} verification`,
+                              `桌面端解锁后会通过一次性内存凭据自动联动解锁扩展；手动从扩展发起生物识别同步时始终需要 ${bioLabel} 验证`,
+                              `Unlocking Desktop syncs to Extension via a single-use RAM handoff; manual biometric unlock always requires ${bioLabel} verification`,
                             )
                           : L(
-                              'Linux 支持同步账号切换与锁定状态（不支持生物识别免密导出）；Snap / Flatpak 沙箱版浏览器会拦截 Native Messaging，建议使用官方 .deb / APT 版浏览器。',
-                              'Linux syncs account switches and lock state (desktop biometric handoff is unavailable). Snap / Flatpak browsers block Native Messaging; use the official .deb / APT package.',
+                              '支持与桌面端双向同步账号切换、锁定与解锁状态（也可在「安全与自动填充」中设置本地 PIN 码快速解锁）。Snap / Flatpak 沙箱版浏览器会拦截 Native Messaging，建议使用官方 .deb / APT 版浏览器。',
+                              'Bidirectionally syncs account switches, lock, and unlock state with Desktop (you can also enable Local PIN Unlock in Security & Autofill). Snap / Flatpak browsers block Native Messaging; use the official .deb / APT package.',
                             )}
                       </div>
                     </div>
@@ -694,6 +705,140 @@ export function SettingsView({
               );
             })}
           </div>
+
+          {/* Local PIN Unlock Card (Argon2id + 5-attempt auto-wipe) */}
+          {(onEnablePin || onDisablePin) && (
+            <div className="p-3.5 rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <KeyRound className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    {L('本地 PIN 码快速解锁', 'Local PIN Unlock')}
+                  </span>
+                </div>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
+                    pinEnabled
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {pinEnabled ? L('已启用', 'Enabled') : L('未设置', 'Off')}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                {L(
+                  '使用 Argon2id 加密保护本地会话密钥，支持跨平台（含 Linux）免输长主密码解锁；连续输错 5 次自动擦除 PIN。',
+                  'Protects your local session key with Argon2id for fast cross-platform unlock (including Linux). Automatically wiped after 5 failed attempts.',
+                )}
+              </p>
+
+              {editingPin ? (
+                <form
+                  className="space-y-2 pt-0.5"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!onEnablePin) return;
+                    const p1 = pinDraft.trim();
+                    const p2 = pinConfirm.trim();
+                    if (p1.length < 4) {
+                      onToast?.(L('PIN 码至少需要 4 位', 'PIN must be at least 4 characters'), 'err');
+                      return;
+                    }
+                    if (p1 !== p2) {
+                      onToast?.(L('两次输入的 PIN 码不一致', 'PINs do not match'), 'err');
+                      return;
+                    }
+                    setPinSaving(true);
+                    const res = await onEnablePin(p1);
+                    setPinSaving(false);
+                    if (res.ok) {
+                      setPinDraft('');
+                      setPinConfirm('');
+                      setEditingPin(false);
+                      onToast?.(L('本地 PIN 码已保存', 'Local PIN saved'));
+                    } else {
+                      onToast?.(res.error || L('设置 PIN 码失败', 'Failed to set PIN'), 'err');
+                    }
+                  }}
+                >
+                  <input
+                    type="password"
+                    autoFocus
+                    autoComplete="off"
+                    value={pinDraft}
+                    onChange={(e) => setPinDraft(e.target.value)}
+                    placeholder={L('输入新 PIN 码（至少 4 位）', 'Enter new PIN (min 4 chars)')}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={pinConfirm}
+                    onChange={(e) => setPinConfirm(e.target.value)}
+                    placeholder={L('再次输入确认 PIN 码', 'Confirm PIN')}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={pinSaving || pinDraft.trim().length < 4}
+                      className="flex-1 py-1.5 rounded-xl bg-[#0A66FF] hover:bg-blue-600 text-white text-xs font-semibold disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {pinSaving ? L('正在加密保存…', 'Encrypting…') : L('保存 PIN 码', 'Save PIN')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pinSaving}
+                      onClick={() => {
+                        setEditingPin(false);
+                        setPinDraft('');
+                        setPinConfirm('');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                    >
+                      {L('取消', 'Cancel')}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-center gap-2">
+                  {onEnablePin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPinDraft('');
+                        setPinConfirm('');
+                        setEditingPin(true);
+                      }}
+                      className="flex-1 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-xs font-semibold text-blue-600 dark:text-blue-400 transition cursor-pointer"
+                    >
+                      {pinEnabled ? L('修改 PIN 码', 'Change PIN') : L('设置本地 PIN 码', 'Set Local PIN')}
+                    </button>
+                  )}
+                  {pinEnabled && onDisablePin && (
+                    <button
+                      type="button"
+                      disabled={pinSaving}
+                      onClick={async () => {
+                        setPinSaving(true);
+                        const res = await onDisablePin();
+                        setPinSaving(false);
+                        if (res.ok) {
+                          onToast?.(L('已移除本地 PIN 码', 'Local PIN removed'));
+                        } else {
+                          onToast?.(res.error || L('移除 PIN 码失败', 'Failed to remove PIN'), 'err');
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/15 text-xs font-semibold text-rose-600 dark:text-rose-400 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {L('移除', 'Remove')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Shortcuts */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 space-y-1.5">

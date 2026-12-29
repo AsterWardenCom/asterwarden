@@ -108,6 +108,12 @@ async function sendRuntime<T>(msg: RuntimeRequest): Promise<RuntimeResponse<T>> 
       }
       case 'UNLOCK':
         return { ok: true, data: (await engine.unlock(msg.payload.masterPassword)) as T };
+      case 'UNLOCK_PIN':
+        return { ok: true, data: (await engine.unlockWithPin(msg.payload.pin)) as T };
+      case 'ENABLE_PIN':
+        return { ok: true, data: (await engine.enablePin(msg.payload.pin)) as T };
+      case 'DISABLE_PIN':
+        return { ok: true, data: (await engine.disablePin()) as T };
       case 'SEND_EMAIL_2FA':
         await engine.sendEmail2fa(msg.payload);
         return { ok: true, data: true as T };
@@ -282,6 +288,11 @@ export const vaultClient = {
   }) => sendRuntime<{ started: boolean }>({ type: 'START_WEBAUTHN_2FA', payload }),
   unlock: (masterPassword: string) =>
     sendRuntime<VaultStateSnapshot>({ type: 'UNLOCK', payload: { masterPassword } }),
+  unlockPin: (pin: string) =>
+    sendRuntime<VaultStateSnapshot>({ type: 'UNLOCK_PIN', payload: { pin } }),
+  enablePin: (pin: string) =>
+    sendRuntime<VaultStateSnapshot>({ type: 'ENABLE_PIN', payload: { pin } }),
+  disablePin: () => sendRuntime<VaultStateSnapshot>({ type: 'DISABLE_PIN' }),
   unlockWithDesktop: () => sendRuntime<VaultStateSnapshot>({ type: 'UNLOCK_WITH_DESKTOP' }),
   autofillCardOrIdentity: (itemId: string) =>
     sendRuntime<boolean>({ type: 'AUTOFILL_CARD_OR_IDENTITY', payload: { itemId } }),

@@ -434,6 +434,7 @@ export function App() {
       account={state.account}
       accounts={state.accounts || []}
       desktopAccount={state.desktopAccount || null}
+      pinEnabled={Boolean(state.pinEnabled)}
       prefillAccount={addingAccount || undefined}
       onCancelAddAccount={addingAccount !== null ? () => setAddingAccount(null) : undefined}
       onStartAddAccount={(prefill) => setAddingAccount(prefill || {})}
@@ -470,6 +471,14 @@ export function App() {
       }}
       onUnlock={async (masterPassword) => {
         const res = await vaultClient.unlock(masterPassword);
+        if (res.ok) {
+          commitState(res.data);
+          return { ok: true };
+        }
+        return { ok: false, error: res.error };
+      }}
+      onUnlockPin={async (pin) => {
+        const res = await vaultClient.unlockPin(pin);
         if (res.ok) {
           commitState(res.data);
           return { ok: true };
@@ -792,6 +801,7 @@ export function App() {
               accounts={state.accounts || []}
               desktopAccount={state.desktopAccount || null}
               isV2={Boolean(state.isV2)}
+              pinEnabled={Boolean(state.pinEnabled)}
               folders={state.folders}
               settings={state.settings}
               syncing={syncing}
@@ -814,6 +824,22 @@ export function App() {
               onUpdateSettings={async (partial) => {
                 const res = await vaultClient.updateSettings(partial);
                 if (res.ok) setState(res.data);
+              }}
+              onEnablePin={async (pin) => {
+                const res = await vaultClient.enablePin(pin);
+                if (res.ok) {
+                  commitState(res.data);
+                  return { ok: true };
+                }
+                return { ok: false, error: res.error };
+              }}
+              onDisablePin={async () => {
+                const res = await vaultClient.disablePin();
+                if (res.ok) {
+                  commitState(res.data);
+                  return { ok: true };
+                }
+                return { ok: false, error: res.error };
               }}
               onSync={handleSync}
               onCreateFolder={async (name) => {

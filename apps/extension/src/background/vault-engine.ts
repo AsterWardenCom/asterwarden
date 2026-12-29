@@ -74,6 +74,8 @@ import {
   rsaOaepSha1Encrypt,
   stretchMasterKey,
   toBase64,
+  unwrapBytesWithPin,
+  wrapBytesWithPin,
   zeroize,
 } from '../core/crypto';
 import {
@@ -148,9 +150,19 @@ const KEYS = {
   SETTINGS: 'aw_settings',
   DEVICE_ID: 'aw_device_id',
   TWO_FACTOR_TOKENS: 'aw_two_factor_tokens',
+  PIN_CONFIGS: 'aw_pin_configs',
   SESSION_USER_KEY: 'aw_session_user_key_b64',
   SESSION_V2_KEY: 'aw_session_v2_key_b64',
 } as const;
+
+const MAX_PIN_ATTEMPTS = 5;
+
+interface StoredPinConfig {
+  wrappedKey: string;
+  salt: string;
+  failedAttempts: number;
+  isV2: boolean;
+}
 
 const REPROMPT_AUTH_TTL_MS = 5 * 60_000;
 
@@ -934,6 +946,7 @@ export class VaultEngine {
     const accounts = await this.listStoredAccounts();
     const settings = await this.getSettings();
     const unconfirmedOps = await this.getUnconfirmedOps(activeAccountKey);
+    const pinEnabled = activeAccountKey ? await this.hasPinEnabledForKey(activeAccountKey) : false;
     const isV2 = Boolean(account?.isV2 || this.v2Session);
     const hasPremium = Boolean(
       this.encryptedSync?.profile?.premium ||
@@ -964,6 +977,7 @@ export class VaultEngine {
         settings,
         iconBaseUrl,
         hasPremium: false,
+        pinEnabled: false,
         isV2: false,
         encryptionVersion: 1,
         serverVersion: null,
@@ -989,6 +1003,7 @@ export class VaultEngine {
         settings,
         iconBaseUrl,
         hasPremium,
+        pinEnabled,
         isV2,
         encryptionVersion: isV2 ? 2 : 1,
         serverVersion: account.serverVersion ?? null,
@@ -1018,6 +1033,7 @@ export class VaultEngine {
       settings,
       iconBaseUrl,
       hasPremium,
+      pinEnabled,
       isV2,
       encryptionVersion: isV2 ? 2 : 1,
       serverVersion: account.serverVersion ?? null,
@@ -1493,6 +1509,133 @@ export class VaultEngine {
     }
   }
 
+  private async loadPinConfigs(): Promise<Record<string, StoredPinConfig>> {
+    const raw = await this.storage.localGet<Record<string, StoredPinConfig>>(KEYS.PIN_CONFIGS);
+    return raw && typeof raw === 'object' ? { ...raw } : {};
+  }
+
+  private async hasPinEnabledForKey(accountKey: string): Promise<boolean> {
+    if (!accountKey) return false;
+    const configs = await this.loadPinConfigs();
+    const cfg = configs[accountKey];
+    return Boolean(cfg && cfg.wrappedKey && cfg.salt);
+  }
+
+  async enablePin(pin: string): Promise<VaultStateSnapshot> {
+    await this.ensureHydrated();
+    if (!this.isUnlocked()) {
+      throw new Error('请先解锁密码库后再设置本地 PIN 码');
+    }
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) {
+      throw new Error('未登录账号');
+    }
+    const normalizedPin = pin.trim();
+    if (normalizedPin.length < 4) {
+      throw new Error('PIN 码至少需要 4 位');
+    }
+
+    const isV2 = Boolean(this.v2Session);
+    const rawKey = this.v2Session
+      ? this.v2Session.serializeKey()
+      : this.userKey
+        ? this.userKey.raw.slice()
+        : null;
+    if (!rawKey) {
+      throw new Error('当前会话密钥不可用');
+    }
+
+    try {
+      const { wrappedKey, salt } = await wrapBytesWithPin(rawKey, normalizedPin);
+      const accountKey = this.accountProfileKey(account.server, account.email);
+      const configs = await this.loadPinConfigs();
+      configs[accountKey] = {
+        wrappedKey,
+        salt,
+        failedAttempts: 0,
+        isV2,
+      };
+      await this.storage.localSet(KEYS.PIN_CONFIGS, configs);
+      this.notifyVaultStateChanged();
+      return this.getState();
+    } finally {
+      zeroize(rawKey);
+    }
+  }
+
+  async disablePin(): Promise<VaultStateSnapshot> {
+    await this.ensureHydrated();
+    if (!this.isUnlocked()) {
+      throw new Error('密码库已锁定，请先解锁后再移除 PIN 码');
+    }
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) {
+      throw new Error('未登录账号');
+    }
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    const configs = await this.loadPinConfigs();
+    if (accountKey in configs) {
+      delete configs[accountKey];
+      await this.storage.localSet(KEYS.PIN_CONFIGS, configs);
+    }
+    this.notifyVaultStateChanged();
+    return this.getState();
+  }
+
+  async unlockWithPin(pin: string): Promise<VaultStateSnapshot> {
+    await this.ensureHydrated();
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    const encSync = await this.storage.localGet<SyncResponse>(KEYS.ENCRYPTED_SYNC);
+    if (!account || !encSync) {
+      throw new Error('未找到本地加密库，请重新登录');
+    }
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    const configs = await this.loadPinConfigs();
+    const cfg = configs[accountKey];
+    if (!cfg || !cfg.wrappedKey || !cfg.salt) {
+      throw new Error('尚未设置本地 PIN 码');
+    }
+
+    // Increment and persist attempt count BEFORE Argon2id derivation (mirrors Desktop AW-138-H08)
+    const attempts = (Number.isFinite(cfg.failedAttempts) ? cfg.failedAttempts : 0) + 1;
+    if (attempts > MAX_PIN_ATTEMPTS) {
+      delete configs[accountKey];
+      await this.storage.localSet(KEYS.PIN_CONFIGS, configs);
+      this.notifyVaultStateChanged();
+      throw new Error('PIN_WIPED: 连续 5 次 PIN 验证失败，本地 PIN 已自动清除，请使用主密码解锁');
+    }
+    configs[accountKey] = { ...cfg, failedAttempts: attempts };
+    await this.storage.localSet(KEYS.PIN_CONFIGS, configs);
+
+    let rawKey: Uint8Array | null = null;
+    try {
+      rawKey = await unwrapBytesWithPin(cfg.wrappedKey, cfg.salt, pin);
+      const keyInput = cfg.isV2 || account.isV2 || isV2SyncResponse(encSync)
+        ? { v2KeyB64: toBase64(rawKey) }
+        : { userKeyB64: toBase64(rawKey) };
+      const state = await this.unlockWithDesktopKey(account.email, keyInput);
+
+      // Reset failedAttempts upon verified unlock
+      const latestConfigs = await this.loadPinConfigs();
+      if (latestConfigs[accountKey]) {
+        latestConfigs[accountKey] = { ...latestConfigs[accountKey], failedAttempts: 0 };
+        await this.storage.localSet(KEYS.PIN_CONFIGS, latestConfigs);
+      }
+      return state;
+    } catch {
+      if (attempts >= MAX_PIN_ATTEMPTS) {
+        const latestConfigs = await this.loadPinConfigs();
+        delete latestConfigs[accountKey];
+        await this.storage.localSet(KEYS.PIN_CONFIGS, latestConfigs);
+        this.notifyVaultStateChanged();
+        throw new Error('PIN_WIPED: 连续 5 次 PIN 验证失败，本地 PIN 已自动清除，请使用主密码解锁');
+      }
+      throw new Error(`PIN 码错误（剩余 ${MAX_PIN_ATTEMPTS - attempts} 次尝试机会）`);
+    } finally {
+      zeroize(rawKey);
+    }
+  }
+
   /**
    * Export the currently unlocked RAM session key (V1 UserKey or V2 COSE key)
    * for authenticated Desktop Native Messaging bidirectional sync (never persisted to disk).
@@ -1672,6 +1815,11 @@ export class VaultEngine {
       const filteredOps = ops.filter((o) => o.accountKey !== activeKey);
       if (filteredOps.length !== ops.length) {
         await this.saveUnconfirmedOps(filteredOps);
+      }
+      const pinConfigs = await this.loadPinConfigs();
+      if (activeKey in pinConfigs) {
+        delete pinConfigs[activeKey];
+        await this.storage.localSet(KEYS.PIN_CONFIGS, pinConfigs);
       }
     }
     const remaining = Object.values(profiles);

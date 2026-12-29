@@ -63,6 +63,7 @@ export function AuthView({
   account,
   accounts = [],
   desktopAccount = null,
+  pinEnabled = false,
   prefillAccount,
   onCancelAddAccount,
   onStartAddAccount,
@@ -71,6 +72,7 @@ export function AuthView({
   onStartWebAuthn2fa,
   onSendEmail2fa,
   onUnlock,
+  onUnlockPin,
   onUnlockWithDesktop,
   onLogout,
 }: {
@@ -78,6 +80,7 @@ export function AuthView({
   account: AccountInfo | null;
   accounts?: StoredAccountSummary[];
   desktopAccount?: DesktopAccountHint | null;
+  pinEnabled?: boolean;
   prefillAccount?: { email?: string; server?: ServerConfig };
   onCancelAddAccount?: () => void;
   onStartAddAccount?: (prefill?: { email?: string; server?: ServerConfig }) => void;
@@ -106,6 +109,7 @@ export function AuthView({
     masterPassword: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onUnlock: (masterPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  onUnlockPin?: (pin: string) => Promise<{ ok: boolean; error?: string }>;
   onUnlockWithDesktop?: () => Promise<{ ok: boolean; error?: string }>;
   onLogout: () => Promise<void>;
 }) {
@@ -129,7 +133,22 @@ export function AuthView({
   const webVault = webVaultAddress(preset, customUrl);
   const [email, setEmail] = useState(prefillAccount?.email || '');
   const [masterPassword, setMasterPassword] = useState('');
+  const [pinCode, setPinCode] = useState('');
+  const [unlockMode, setUnlockMode] = useState<'pin' | 'password'>(() => {
+    const pref = typeof localStorage !== 'undefined' ? localStorage.getItem('aw_ext_unlock_method') : null;
+    if (pinEnabled && pref !== 'password') return 'pin';
+    return 'password';
+  });
   const [detectedOs, setDetectedOs] = useState<ExtensionOs>(() => detectOsFromNavigator());
+
+  useEffect(() => {
+    if (!pinEnabled) {
+      setUnlockMode('password');
+      setPinCode('');
+    } else if (typeof localStorage !== 'undefined' && localStorage.getItem('aw_ext_unlock_method') !== 'password') {
+      setUnlockMode('pin');
+    }
+  }, [pinEnabled]);
 
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo) {
@@ -160,8 +179,33 @@ export function AuthView({
   const [confirmLogout, setConfirmLogout] = useState(false);
 
   if (mode === 'locked' && account) {
+    const usingPin = pinEnabled && unlockMode === 'pin' && Boolean(onUnlockPin);
+
     const handleUnlockSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (usingPin) {
+        if (!pinCode.trim() || !onUnlockPin) return;
+        setLoading(true);
+        setError(null);
+        const res = await onUnlockPin(pinCode.trim());
+        setLoading(false);
+        if (!res.ok) {
+          setError(res.error || L('PIN 码解锁失败', 'PIN unlock failed'));
+          if (res.error?.includes('PIN_WIPED')) {
+            setUnlockMode('password');
+            setPinCode('');
+          }
+        } else {
+          setPinCode('');
+          try {
+            localStorage.setItem('aw_ext_unlock_method', 'pin');
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
       if (!masterPassword) return;
       setLoading(true);
       setError(null);
@@ -171,6 +215,11 @@ export function AuthView({
         setError(res.error || L('解锁失败', 'Unlock failed'));
       } else {
         setMasterPassword('');
+        try {
+          localStorage.setItem('aw_ext_unlock_method', 'password');
+        } catch {
+          // ignore
+        }
       }
     };
 
@@ -251,6 +300,39 @@ export function AuthView({
           </div>
 
           <div className="space-y-3">
+            {pinEnabled && onUnlockPin && (
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockMode('pin');
+                    setError(null);
+                  }}
+                  className={`py-1.5 rounded-lg transition cursor-pointer ${
+                    usingPin
+                      ? 'bg-white dark:bg-[#171d29] text-blue-600 dark:text-blue-400 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {L('PIN 码解锁', 'PIN Unlock')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockMode('password');
+                    setError(null);
+                  }}
+                  className={`py-1.5 rounded-lg transition cursor-pointer ${
+                    !usingPin
+                      ? 'bg-white dark:bg-[#171d29] text-blue-600 dark:text-blue-400 shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {L('主密码', 'Master Password')}
+                </button>
+              </div>
+            )}
+
             <form onSubmit={handleUnlockSubmit} className="space-y-2.5">
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -258,9 +340,15 @@ export function AuthView({
                   type={showPassword ? 'text' : 'password'}
                   autoFocus
                   autoComplete="off"
-                  value={masterPassword}
-                  onChange={(e) => setMasterPassword(e.target.value)}
-                  placeholder={t('masterPasswordPlaceholder')}
+                  value={usingPin ? pinCode : masterPassword}
+                  onChange={(e) =>
+                    usingPin ? setPinCode(e.target.value) : setMasterPassword(e.target.value)
+                  }
+                  placeholder={
+                    usingPin
+                      ? L('输入本地 PIN 码...', 'Enter local PIN...')
+                      : t('masterPasswordPlaceholder')
+                  }
                   className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl bg-white dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition"
                 />
                 <button
@@ -281,7 +369,7 @@ export function AuthView({
 
               <button
                 type="submit"
-                disabled={loading || !masterPassword}
+                disabled={loading || (usingPin ? !pinCode.trim() : !masterPassword)}
                 className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#0A66FF] hover:bg-blue-600 disabled:opacity-50 text-white text-sm font-semibold shadow-md shadow-blue-600/20 transition cursor-pointer"
               >
                 {loading ? (
@@ -289,7 +377,7 @@ export function AuthView({
                 ) : (
                   <>
                     <Lock className="w-4 h-4" />
-                    <span>{t('unlockVault')}</span>
+                    <span>{usingPin ? L('使用 PIN 解锁', 'Unlock with PIN') : t('unlockVault')}</span>
                   </>
                 )}
               </button>

@@ -158,6 +158,7 @@ pub struct VaultService {
     cipher_local_versions: std::collections::HashMap<String, u64>,
     session_epoch: u64,
     lock_epoch: u64,
+    pending_extension_handoff: Option<(String, u64)>,
     pub sync_in_flight: bool,
     pub realtime_connected: bool,
     pub last_sync_error: Option<String>,
@@ -186,6 +187,7 @@ impl VaultService {
             cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
+            pending_extension_handoff: None,
             sync_in_flight: false,
             realtime_connected: false,
             last_sync_error: None,
@@ -444,6 +446,7 @@ impl VaultService {
     }
 
     fn clear_unlocked_memory(&mut self) {
+        self.pending_extension_handoff = None;
         self.id_changes.clear();
         self.cipher_local_versions.clear();
         self.key_ring = None;
@@ -1777,6 +1780,67 @@ impl VaultService {
         self.session_epoch += 1;
         self.lock_epoch += 1;
         self.clear_unlocked_memory();
+    }
+
+    /// Arm a single-use, RAM-only unlock handoff slot bound to the active account
+    /// and current `lock_epoch` after an explicit user-authenticated desktop unlock.
+    /// Consumed atomically by the paired browser extension on first claim and
+    /// immediately wiped on lock, account switch, or logout.
+    pub fn arm_extension_unlock_handoff(&mut self) {
+        if self.status() != VaultStatus::Unlocked {
+            self.pending_extension_handoff = None;
+            return;
+        }
+        if let Some(id) = self.active_account_id() {
+            self.pending_extension_handoff = Some((id.to_string(), self.lock_epoch));
+        }
+    }
+
+    pub fn has_extension_unlock_handoff(&self) -> bool {
+        if self.status() != VaultStatus::Unlocked {
+            return false;
+        }
+        match (&self.pending_extension_handoff, self.active_account_id()) {
+            (Some((armed_id, armed_epoch)), Some(active_id)) => {
+                armed_id == active_id && *armed_epoch == self.lock_epoch
+            }
+            _ => false,
+        }
+    }
+
+    pub fn take_extension_unlock_handoff(
+        &mut self,
+        expected_account_id: Option<&str>,
+    ) -> Option<(Option<Zeroizing<String>>, Option<Zeroizing<String>>)> {
+        if self.status() != VaultStatus::Unlocked {
+            self.pending_extension_handoff = None;
+            return None;
+        }
+        let active_id = self.active_account_id()?.to_string();
+        if let Some(expected) = expected_account_id {
+            if expected != active_id {
+                return None;
+            }
+        }
+        let (armed_id, armed_epoch) = self.pending_extension_handoff.as_ref()?;
+        if armed_id != &active_id || *armed_epoch != self.lock_epoch {
+            self.pending_extension_handoff = None;
+            return None;
+        }
+        // Single-use atomic consume
+        self.pending_extension_handoff = None;
+        let user_key = self
+            .export_session_user_key_b64()
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new);
+        let v2_key = self
+            .export_session_v2_key_b64()
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new);
+        if user_key.is_none() && v2_key.is_none() {
+            return None;
+        }
+        Some((user_key, v2_key))
     }
 
     // Invalidate offline unlock without deleting encrypted edits awaiting upload.
@@ -4744,6 +4808,7 @@ mod origin_match_tests {
             cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
+            pending_extension_handoff: None,
             sync_in_flight: false,
             realtime_connected: false,
             last_sync_error: None,

@@ -156,6 +156,9 @@ export type RuntimeRequest =
       };
     }
   | { type: 'UNLOCK'; payload: { masterPassword: string } }
+  | { type: 'UNLOCK_PIN'; payload: { pin: string } }
+  | { type: 'ENABLE_PIN'; payload: { pin: string } }
+  | { type: 'DISABLE_PIN' }
   | { type: 'UNLOCK_WITH_DESKTOP' }
   | { type: 'AUTOFILL_CARD_OR_IDENTITY'; payload: { itemId: string } }
   | { type: 'LOCK' }

@@ -599,6 +599,7 @@ export interface VaultStateSnapshot {
   settings: UserSettings;
   iconBaseUrl: string;
   hasPremium?: boolean;
+  pinEnabled?: boolean;
   isV2?: boolean;
   encryptionVersion?: 1 | 2;
   serverVersion?: string | null;

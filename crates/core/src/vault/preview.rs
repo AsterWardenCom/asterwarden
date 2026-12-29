@@ -810,6 +810,7 @@ mod lock_epoch_tests {
             cipher_local_versions: Default::default(),
             session_epoch: 0,
             lock_epoch: 0,
+            pending_extension_handoff: None,
             sync_in_flight: false,
             realtime_connected: false,
             last_sync_error: None,

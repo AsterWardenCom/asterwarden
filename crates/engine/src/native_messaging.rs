@@ -89,6 +89,16 @@ async fn dispatch_native_request(req: &Value) -> Value {
     match action {
         "ping" | "status" => forward_ipc(IpcCommand::Status).await,
         "unlock_biometric" => forward_ipc(build_unlock_biometric_command(req)).await,
+        "claim_unlock_handoff" => {
+            let email = req
+                .get("email")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let server = req
+                .get("server")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            forward_ipc(IpcCommand::ClaimUnlockHandoff { email, server }).await
+        }
         "get_snapshot" => {
             json!({ "ok": false, "error": "get_snapshot 已禁用，请通过生物识别授权的 unlock_biometric 同步" })
         }

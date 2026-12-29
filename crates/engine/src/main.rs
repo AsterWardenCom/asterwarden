@@ -1063,6 +1063,7 @@ async fn dispatch_rpc(
             };
             match outcome {
                 VaultLoginOutcome::Unlocked => {
+                    engine.vault.lock().await.arm_extension_unlock_handoff();
                     engine.reprompt_auth.clear();
                     let _ = engine.vault.lock().await.refresh_server_version().await;
                     engine.restart_realtime().await;
@@ -1088,6 +1089,7 @@ async fn dispatch_rpc(
                 .login_with_api_key(server, &client_id, &client_secret, &password)
                 .await
                 .map_err(|e| e.to_string())?;
+            engine.vault.lock().await.arm_extension_unlock_handoff();
             engine.reprompt_auth.clear();
             let _ = engine.vault.lock().await.refresh_server_version().await;
             engine.restart_realtime().await;
@@ -1154,6 +1156,7 @@ async fn dispatch_rpc(
             };
             match outcome {
                 DevicePollOutcome::Approved => {
+                    engine.vault.lock().await.arm_extension_unlock_handoff();
                     engine.reprompt_auth.clear();
                     engine.restart_realtime().await;
                     Ok(json!({ "status": "approved", "snapshot": engine.snapshot().await }))
@@ -1254,7 +1257,9 @@ async fn dispatch_rpc(
             let vault_ref = Arc::clone(&engine.vault);
             tokio::task::spawn_blocking(move || {
                 let mut svc = vault_ref.blocking_lock();
-                svc.unlock(&password)
+                svc.unlock(&password)?;
+                svc.arm_extension_unlock_handoff();
+                Ok::<(), asterwarden_core::VaultError>(())
             })
             .await
             .map_err(|e| e.to_string())?
@@ -1307,13 +1312,13 @@ async fn dispatch_rpc(
         }
 
         "unlock_biometric" => {
-            engine
-                .vault
-                .lock()
-                .await
-                .unlock_with_biometric()
-                .await
-                .map_err(|e| e.to_string())?;
+            {
+                let mut svc = engine.vault.lock().await;
+                svc.unlock_with_biometric()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                svc.arm_extension_unlock_handoff();
+            }
             engine.reprompt_auth.clear();
             engine.restart_realtime().await;
             engine.flush_notify.notify_one();
@@ -1347,7 +1352,9 @@ async fn dispatch_rpc(
             let vault_ref = Arc::clone(&engine.vault);
             tokio::task::spawn_blocking(move || {
                 let mut svc = vault_ref.blocking_lock();
-                svc.unlock_with_pin(&pin)
+                svc.unlock_with_pin(&pin)?;
+                svc.arm_extension_unlock_handoff();
+                Ok::<(), asterwarden_core::VaultError>(())
             })
             .await
             .map_err(|e| e.to_string())?

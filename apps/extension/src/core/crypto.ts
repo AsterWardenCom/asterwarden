@@ -358,6 +358,83 @@ export async function encryptString(
   return encryptBytes(textEncoder.encode(plaintext), key);
 }
 
+const PIN_ARGON2_MEMORY_KIB = 19_456; // 19 MiB (OWASP Argon2id standard)
+const PIN_ARGON2_ITERATIONS = 2;
+const PIN_ARGON2_PARALLELISM = 1;
+
+/**
+ * Wrap raw V1 (64B) or V2 COSE session key bytes with a user-chosen local PIN
+ * using Argon2id + HKDF-Expand + Type 2 AES-256-CBC/HMAC-SHA256.
+ */
+export async function wrapBytesWithPin(
+  rawKey: Uint8Array,
+  pin: string
+): Promise<{ wrappedKey: string; salt: string }> {
+  const normalizedPin = pin.trim();
+  if (normalizedPin.length < 4) {
+    throw new Error('PIN 码至少需要 4 位');
+  }
+  const saltBytes = randomBytes(16);
+  const pinBytes = textEncoder.encode(normalizedPin);
+  let derived: Uint8Array | null = null;
+  let stretched: SymmetricCryptoKey | null = null;
+  try {
+    derived = argon2id(pinBytes, saltBytes, {
+      m: PIN_ARGON2_MEMORY_KIB,
+      t: PIN_ARGON2_ITERATIONS,
+      p: PIN_ARGON2_PARALLELISM,
+      dkLen: 32,
+    });
+    stretched = await stretchMasterKey(derived);
+    const wrappedKey = await encryptBytes(rawKey, stretched);
+    return { wrappedKey, salt: toBase64(saltBytes) };
+  } finally {
+    zeroize(pinBytes);
+    zeroize(derived);
+    if (stretched) {
+      zeroize(stretched.encKey);
+      zeroize(stretched.macKey);
+      zeroize(stretched.raw);
+    }
+  }
+}
+
+/**
+ * Unwrap raw session key bytes protected by `wrapBytesWithPin`.
+ */
+export async function unwrapBytesWithPin(
+  wrappedKey: string,
+  saltB64: string,
+  pin: string
+): Promise<Uint8Array> {
+  const normalizedPin = pin.trim();
+  if (!normalizedPin || !wrappedKey.startsWith('2.')) {
+    throw new Error('PIN 码无效');
+  }
+  const saltBytes = fromBase64(saltB64);
+  const pinBytes = textEncoder.encode(normalizedPin);
+  let derived: Uint8Array | null = null;
+  let stretched: SymmetricCryptoKey | null = null;
+  try {
+    derived = argon2id(pinBytes, saltBytes, {
+      m: PIN_ARGON2_MEMORY_KIB,
+      t: PIN_ARGON2_ITERATIONS,
+      p: PIN_ARGON2_PARALLELISM,
+      dkLen: 32,
+    });
+    stretched = await stretchMasterKey(derived);
+    return await decryptToBytesAuthenticated(wrappedKey, stretched);
+  } finally {
+    zeroize(pinBytes);
+    zeroize(derived);
+    if (stretched) {
+      zeroize(stretched.encKey);
+      zeroize(stretched.macKey);
+      zeroize(stretched.raw);
+    }
+  }
+}
+
 export async function decryptToBytes(
   encString: string,
   key: SymmetricCryptoKey

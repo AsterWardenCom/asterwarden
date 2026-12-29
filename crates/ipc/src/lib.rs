@@ -72,6 +72,18 @@ pub enum IpcCommand {
     SendList,
     Sync,
     Lock,
+    UnlockPassword {
+        password: String,
+    },
+    UnlockPin {
+        pin: String,
+    },
+    ClaimUnlockHandoff {
+        #[serde(default)]
+        email: Option<String>,
+        #[serde(default)]
+        server: Option<ServerConfig>,
+    },
     UnlockBiometric {
         #[serde(default)]
         email: Option<String>,
@@ -478,6 +490,8 @@ where
                     "itemCount": svc.items.len(),
                     "sendCount": svc.sends.len(),
                     "biometricEnabled": svc.has_biometric_enabled(),
+                    "pinEnabled": svc.has_pin_enabled(),
+                    "unlockHandoffAvailable": svc.has_extension_unlock_handoff(),
                     "syncStatus": svc.sync_status(),
                 }),
             }
@@ -569,6 +583,129 @@ where
                     "activeAccountId": svc.active_account_id(),
                     "activeEmail": svc.account().map(|a| a.email.clone()),
                     "server": svc.account().map(|a| a.server.clone()),
+                }),
+            }
+        }
+        IpcCommand::UnlockPassword { password } => {
+            let password = Zeroizing::new(password);
+            let mut svc = vault.lock().await;
+            match svc.status() {
+                VaultStatus::LoggedOut => {
+                    return IpcResponse::Err {
+                        message: "桌面端尚未登录任何账号，请先登录".into(),
+                    };
+                }
+                VaultStatus::Unlocked => {
+                    return IpcResponse::Ok {
+                        data: serde_json::json!({
+                            "unlocked": true,
+                            "alreadyUnlocked": true,
+                            "email": svc.account().map(|a| a.email.clone()),
+                            "itemCount": svc.items.len(),
+                        }),
+                    };
+                }
+                VaultStatus::Locked => {}
+            }
+            if let Err(e) = svc.unlock(&password) {
+                return IpcResponse::Err {
+                    message: e.to_string(),
+                };
+            }
+            svc.arm_extension_unlock_handoff();
+            if let Some(cb) = on_change {
+                cb();
+            }
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "unlocked": true,
+                    "alreadyUnlocked": false,
+                    "email": svc.account().map(|a| a.email.clone()),
+                    "itemCount": svc.items.len(),
+                }),
+            }
+        }
+        IpcCommand::UnlockPin { pin } => {
+            let pin = Zeroizing::new(pin);
+            let mut svc = vault.lock().await;
+            match svc.status() {
+                VaultStatus::LoggedOut => {
+                    return IpcResponse::Err {
+                        message: "桌面端尚未登录任何账号，请先登录".into(),
+                    };
+                }
+                VaultStatus::Unlocked => {
+                    return IpcResponse::Ok {
+                        data: serde_json::json!({
+                            "unlocked": true,
+                            "alreadyUnlocked": true,
+                            "email": svc.account().map(|a| a.email.clone()),
+                            "itemCount": svc.items.len(),
+                        }),
+                    };
+                }
+                VaultStatus::Locked => {}
+            }
+            if let Err(e) = svc.unlock_with_pin(&pin) {
+                return IpcResponse::Err {
+                    message: e.to_string(),
+                };
+            }
+            svc.arm_extension_unlock_handoff();
+            if let Some(cb) = on_change {
+                cb();
+            }
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "unlocked": true,
+                    "alreadyUnlocked": false,
+                    "email": svc.account().map(|a| a.email.clone()),
+                    "itemCount": svc.items.len(),
+                }),
+            }
+        }
+        IpcCommand::ClaimUnlockHandoff { email, server } => {
+            let mut svc = vault.lock().await;
+            if svc.status() != VaultStatus::Unlocked {
+                return IpcResponse::Err {
+                    message: "桌面端密码库未处于解锁状态".into(),
+                };
+            }
+            let Some(active_acc) = svc.account().cloned() else {
+                return IpcResponse::Err {
+                    message: "桌面端尚未登录账号".into(),
+                };
+            };
+            let Some(active_id) = svc.active_account_id().map(str::to_string) else {
+                return IpcResponse::Err {
+                    message: "桌面端尚未登录账号".into(),
+                };
+            };
+            if let Some(em) = email.as_deref().filter(|s| !s.trim().is_empty()) {
+                let expected_id = if let Some(srv) = server.as_ref() {
+                    account_id_for(em, srv)
+                } else {
+                    account_id_for(em, &active_acc.server)
+                };
+                if expected_id != active_id {
+                    return IpcResponse::Err {
+                        message: "桌面端当前账号与请求同步的账号不一致".into(),
+                    };
+                }
+            }
+            let Some((user_key, v2_key)) = svc.take_extension_unlock_handoff(Some(&active_id)) else {
+                return IpcResponse::Err {
+                    message: "桌面端暂无待同步的一次性解锁凭据".into(),
+                };
+            };
+            IpcResponse::Ok {
+                data: serde_json::json!({
+                    "unlocked": true,
+                    "email": active_acc.email,
+                    "server": active_acc.server,
+                    "isV2": svc.is_v2_session(),
+                    "userKeyB64": user_key.as_deref(),
+                    "v2KeyB64": v2_key.as_deref(),
                 }),
             }
         }
@@ -2077,6 +2214,144 @@ mod tests {
 
         drop(dummy_listener);
         clear_ipc_descriptor();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn ipc_unlock_password_pin_and_single_use_handoff() {
+        let _guard = TEST_DIR_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "aw-ipc-unlock-handoff-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+
+        let mut svc = VaultService::load();
+        svc.start_demo().unwrap();
+        svc.enable_pin("246810").unwrap();
+        let demo_email = svc.account().unwrap().email.clone();
+        let demo_server = svc.account().unwrap().server.clone();
+        svc.lock();
+        let shared = Arc::new(Mutex::new(svc));
+
+        // 1. Locked status has unlockHandoffAvailable = false
+        let st_locked = execute_command(IpcCommand::Status, Arc::clone(&shared), None).await;
+        match st_locked {
+            IpcResponse::Ok { data } => {
+                assert_eq!(data["status"], "locked");
+                assert_eq!(data["pinEnabled"], true);
+                assert_eq!(data["unlockHandoffAvailable"], false);
+            }
+            IpcResponse::Err { message } => panic!("unexpected err: {message}"),
+        }
+
+        // 2. Claim while locked fails
+        assert!(matches!(
+            execute_command(
+                IpcCommand::ClaimUnlockHandoff {
+                    email: Some(demo_email.clone()),
+                    server: Some(demo_server.clone()),
+                },
+                Arc::clone(&shared),
+                None,
+            )
+            .await,
+            IpcResponse::Err { .. }
+        ));
+
+        // 3. UnlockPin unlocks vault and arms single-use handoff
+        let pin_res = execute_command(
+            IpcCommand::UnlockPin {
+                pin: "246810".into(),
+            },
+            Arc::clone(&shared),
+            None,
+        )
+        .await;
+        match pin_res {
+            IpcResponse::Ok { data } => {
+                assert_eq!(data["unlocked"], true);
+                assert_eq!(data["alreadyUnlocked"], false);
+            }
+            IpcResponse::Err { message } => panic!("unexpected err: {message}"),
+        }
+
+        // Status now reports unlockHandoffAvailable = true
+        let st_armed = execute_command(IpcCommand::Status, Arc::clone(&shared), None).await;
+        match st_armed {
+            IpcResponse::Ok { data } => {
+                assert_eq!(data["status"], "unlocked");
+                assert_eq!(data["unlockHandoffAvailable"], true);
+            }
+            IpcResponse::Err { message } => panic!("unexpected err: {message}"),
+        }
+
+        // Mismatched email claim fails WITHOUT consuming the armed handoff
+        assert!(matches!(
+            execute_command(
+                IpcCommand::ClaimUnlockHandoff {
+                    email: Some("wrong@example.com".into()),
+                    server: Some(demo_server.clone()),
+                },
+                Arc::clone(&shared),
+                None,
+            )
+            .await,
+            IpcResponse::Err { .. }
+        ));
+
+        // Matching claim succeeds ONCE and returns userKeyB64
+        let claimed = execute_command(
+            IpcCommand::ClaimUnlockHandoff {
+                email: Some(demo_email.clone()),
+                server: Some(demo_server.clone()),
+            },
+            Arc::clone(&shared),
+            None,
+        )
+        .await;
+        match claimed {
+            IpcResponse::Ok { data } => {
+                assert_eq!(data["unlocked"], true);
+                assert!(data["userKeyB64"].as_str().is_some_and(|s| !s.is_empty()));
+            }
+            IpcResponse::Err { message } => panic!("unexpected err: {message}"),
+        }
+
+        // Replay claim MUST fail closed (single-use consumed!)
+        assert!(matches!(
+            execute_command(
+                IpcCommand::ClaimUnlockHandoff {
+                    email: Some(demo_email.clone()),
+                    server: Some(demo_server.clone()),
+                },
+                Arc::clone(&shared),
+                None,
+            )
+            .await,
+            IpcResponse::Err { .. }
+        ));
+
+        // 4. Lock clears handoff; UnlockPassword unlocks and re-arms handoff; Lock wipes it
+        let _ = execute_command(IpcCommand::Lock, Arc::clone(&shared), None).await;
+        let pwd_res = execute_command(
+            IpcCommand::UnlockPassword {
+                password: asterwarden_core::store::DEMO_PASSWORD.into(),
+            },
+            Arc::clone(&shared),
+            None,
+        )
+        .await;
+        assert!(matches!(pwd_res, IpcResponse::Ok { .. }));
+        assert!(shared.lock().await.has_extension_unlock_handoff());
+
+        let _ = execute_command(IpcCommand::Lock, Arc::clone(&shared), None).await;
+        assert!(!shared.lock().await.has_extension_unlock_handoff());
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

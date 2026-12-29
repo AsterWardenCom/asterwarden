@@ -270,6 +270,45 @@ async function withDesktopMutation<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+async function tryClaimDesktopUnlockHandoff(
+  desktopHint: DesktopAccountHint,
+  autoLockMinutes: number
+): Promise<VaultStateSnapshot | null> {
+  const claimRes = await sendDesktopNative(
+    {
+      action: 'claim_unlock_handoff',
+      email: desktopHint.email,
+      server: {
+        preset: desktopHint.server.preset,
+        ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
+          ? { baseUrl: desktopHint.server.baseUrl }
+          : {}),
+      },
+    },
+    1500
+  );
+  if (!claimRes.ok || !claimRes.data) return null;
+  const userKeyB64 = String(claimRes.data.userKeyB64 || '');
+  const v2KeyB64 = String(claimRes.data.v2KeyB64 || '');
+  if (!userKeyB64 && !v2KeyB64) return null;
+  const claimEmail = String(claimRes.data.email || desktopHint.email);
+  const claimServer = normalizeDesktopServer(claimRes.data.server ?? desktopHint.server);
+  if (
+    accountIdentityKey({ email: claimEmail, server: claimServer }) !==
+    accountIdentityKey(desktopHint)
+  ) {
+    return null;
+  }
+  try {
+    const unlocked = await engine.unlockWithDesktopKey(claimEmail, { userKeyB64, v2KeyB64 });
+    await scheduleAutoLock(autoLockMinutes);
+    triggerBackgroundSync(false);
+    return unlocked;
+  } catch {
+    return null;
+  }
+}
+
 async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultStateSnapshot> {
   const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
   if (!desktopRes.ok || !desktopRes.data?.email) {
@@ -283,6 +322,7 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
       : desktopRes.data.status === 'locked'
         ? 'locked'
         : 'logged_out';
+  const desktopHandoffAvailable = Boolean(desktopRes.data.unlockHandoffAvailable);
   const desktopHint: DesktopAccountHint = {
     email: String(desktopRes.data.email),
     name: typeof desktopRes.data.name === 'string' ? desktopRes.data.name : undefined,
@@ -291,7 +331,7 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
     isV2: Boolean(desktopRes.data.isV2),
   };
   const desktopId = accountIdentityKey(desktopHint);
-  const extId = accountIdentityKey(state.account);
+  let extId = accountIdentityKey(state.account);
   const prevDesktop = await getLastDesktopSync();
   const syncEnabled = state.settings.syncWithDesktop !== false;
 
@@ -310,10 +350,26 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
       nextState = await engine.lock();
     } else if (desktopChangedAccount && extId !== desktopId) {
       // 2. Desktop explicitly switched to another account that Extension ALSO has -> follow it
-      // (Never silently export/unlock keys without explicit biometric verification)
       const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
       if (switched.found) {
         nextState = switched.state;
+        extId = accountIdentityKey(nextState.account);
+      }
+    }
+
+    // 3. Desktop armed a single-use handoff after explicit desktop unlock -> unlock shared account once
+    if (
+      desktopStatus === 'unlocked' &&
+      desktopHandoffAvailable &&
+      extId === desktopId &&
+      nextState.status === 'locked'
+    ) {
+      const unlocked = await tryClaimDesktopUnlockHandoff(
+        desktopHint,
+        nextState.settings.autoLockMinutes
+      );
+      if (unlocked) {
+        nextState = unlocked;
       }
     }
   }
@@ -344,6 +400,7 @@ async function reconcileDesktopSyncStatus(
       : desktopRes.data.status === 'locked'
         ? 'locked'
         : 'logged_out';
+  const desktopHandoffAvailable = Boolean(desktopRes.data.unlockHandoffAvailable);
   const desktopHint: DesktopAccountHint = {
     email: String(desktopRes.data.email),
     name: typeof desktopRes.data.name === 'string' ? desktopRes.data.name : undefined,
@@ -372,6 +429,21 @@ async function reconcileDesktopSyncStatus(
     } else if (desktopChangedAccount && currentStatus.activeAccountKey !== desktopId) {
       const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
       if (switched.found) {
+        currentStatus = await engine.getPopupSyncStatus();
+      }
+    }
+
+    if (
+      desktopStatus === 'unlocked' &&
+      desktopHandoffAvailable &&
+      currentStatus.activeAccountKey === desktopId &&
+      currentStatus.status === 'locked'
+    ) {
+      const unlocked = await tryClaimDesktopUnlockHandoff(
+        desktopHint,
+        settings.autoLockMinutes
+      );
+      if (unlocked) {
         currentStatus = await engine.getPopupSyncStatus();
       }
     }
@@ -1553,6 +1625,25 @@ async function handleMessage(
           triggerBackgroundSync(true);
           return { ok: true, data: unlocked };
         });
+      }
+
+      case 'UNLOCK_PIN': {
+        return withDesktopMutation(async () => {
+          const unlocked = await engine.unlockWithPin(msg.payload.pin);
+          if (unlocked.account) {
+            await syncDesktopAccountState(unlocked.account.email, unlocked.account.server, true);
+          }
+          triggerBackgroundSync(true);
+          return { ok: true, data: unlocked };
+        });
+      }
+
+      case 'ENABLE_PIN': {
+        return { ok: true, data: await engine.enablePin(msg.payload.pin) };
+      }
+
+      case 'DISABLE_PIN': {
+        return { ok: true, data: await engine.disablePin() };
       }
 
       case 'UNLOCK_WITH_DESKTOP': {
