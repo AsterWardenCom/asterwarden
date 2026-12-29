@@ -1977,7 +1977,9 @@ export const App: React.FC = () => {
       {/* MINIMAL FRAMELESS TITLEBAR (macOS keeps traffic lights clean without overlapping logo/title; Linux renders window controls) */}
       <div
         onDoubleClick={() => {
-          if (window.asterwarden?.platform === 'linux') {
+          const updating =
+            updateState?.status === 'downloading' || updateState?.status === 'verifying';
+          if (window.asterwarden?.platform === 'linux' && !updating) {
             void window.asterwarden.windowToggleMaximize?.();
           }
         }}
@@ -1991,7 +1993,9 @@ export const App: React.FC = () => {
             </span>
           </>
         )}
-        <WindowControls />
+        <WindowControls
+          disabled={updateState?.status === 'downloading' || updateState?.status === 'verifying'}
+        />
       </div>
       {readOnly && (
         <div role="status" className="flex items-center justify-center gap-3 px-4 py-2 text-xs bg-blue-500/10 text-blue-800 dark:text-blue-200 border-b border-[var(--aw-border)]">
@@ -3689,7 +3693,7 @@ export const App: React.FC = () => {
       {/* Software Update Modal (Plan A: SHA-256 Verified Installer / Release Page) */}
       {showUpdateModal && updateState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 app-no-drag flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
           onClick={() => {
             if (updateState.status !== 'downloading' && updateState.status !== 'verifying') {
               setShowUpdateModal(false);

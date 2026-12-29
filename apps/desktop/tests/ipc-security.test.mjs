@@ -537,3 +537,98 @@ test('DSK-L05: installer.nsh and main.ts preserve REG_EXPAND_SZ (ExpandString) f
     assert.equal(/SetEnvironmentVariable/i.test(ps), false);
   }
 });
+
+test('Windows updater spawns installer detached (survives Electron exit) and locks/restores window controls during update', async () => {
+  const { electronMock } = createMockElectron();
+  const {
+    launchWindowsInstallerDetached,
+    applyUpdateWindowLock,
+    titleBarOverlayForTheme,
+  } = loadElectronModuleWithMock('electron/main.ts', electronMock);
+
+  // 1. launchWindowsInstallerDetached passes detached: true, stdio: 'ignore', shell: false, and unrefs child
+  let capturedCall = null;
+  let unrefCalled = false;
+  await launchWindowsInstallerDetached('C:\\Users\\test\\updates\\setup.exe', (cmd, args, opts) => {
+    capturedCall = { cmd, args, opts };
+    const fakeChild = {
+      once(event, cb) {
+        if (event === 'spawn') {
+          queueMicrotask(() => cb());
+        }
+        return fakeChild;
+      },
+      unref() {
+        unrefCalled = true;
+      },
+    };
+    return fakeChild;
+  });
+
+  assert.deepEqual(capturedCall, {
+    cmd: 'C:\\Users\\test\\updates\\setup.exe',
+    args: [],
+    opts: {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      shell: false,
+    },
+  });
+  assert.equal(unrefCalled, true);
+
+  await assert.rejects(
+    launchWindowsInstallerDetached('C:\\Users\\test\\updates\\missing.exe', () => {
+      const fakeChild = {
+        once(event, cb) {
+          if (event === 'error') {
+            queueMicrotask(() => cb(new Error('ENOENT')));
+          }
+          return fakeChild;
+        },
+        unref() {},
+      };
+      return fakeChild;
+    }),
+    /ENOENT/,
+  );
+
+  // 2. applyUpdateWindowLock disables/restores Minimize/Maximize/Close and dims Windows titleBarOverlay
+  const calls = [];
+  const fakeWin = {
+    isDestroyed: () => false,
+    setMinimizable: (v) => calls.push(['min', v]),
+    setMaximizable: (v) => calls.push(['max', v]),
+    setClosable: (v) => calls.push(['close', v]),
+    setTitleBarOverlay: (o) => calls.push(['overlay', o]),
+  };
+
+  assert.equal(applyUpdateWindowLock(fakeWin, true, false, 'win32'), true);
+  assert.deepEqual(calls, [
+    ['min', false],
+    ['max', false],
+    ['close', false],
+    ['overlay', titleBarOverlayForTheme(false, true)],
+  ]);
+  assert.notEqual(titleBarOverlayForTheme(false, true).color, titleBarOverlayForTheme(false, false).color);
+  assert.notEqual(titleBarOverlayForTheme(true, true).color, titleBarOverlayForTheme(true, false).color);
+
+  calls.length = 0;
+  assert.equal(applyUpdateWindowLock(fakeWin, false, true, 'win32'), true);
+  assert.deepEqual(calls, [
+    ['min', true],
+    ['max', true],
+    ['close', true],
+    ['overlay', titleBarOverlayForTheme(true, false)],
+  ]);
+
+  assert.equal(applyUpdateWindowLock(null, true, false, 'win32'), false);
+  assert.equal(applyUpdateWindowLock({ isDestroyed: () => true }, true, false, 'win32'), false);
+
+  // 3. Static checks on main.ts wiring
+  const mainSrc = fs.readFileSync(path.join(desktopRoot, 'electron/main.ts'), 'utf8');
+  assert.match(mainSrc, /await launchWindowsInstallerDetached\(verifiedPath\)/);
+  assert.equal(/execFile\(verifiedPath/.test(mainSrc), false);
+  assert.match(mainSrc, /if\s*\(!isQuitting\s*&&\s*updateWindowLocked\)\s*\{\s*event\.preventDefault\(\)/);
+  assert.match(mainSrc, /function quitAppCleanly\(\)[\s\S]*mainWindow\.setClosable\(true\)[\s\S]*app\.quit\(\)/);
+});

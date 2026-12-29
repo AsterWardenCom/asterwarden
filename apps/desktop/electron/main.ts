@@ -198,7 +198,90 @@ const FOREGROUND_UPDATE_THROTTLE_MS = 10 * 60 * 1000;
 let updateState: DesktopUpdateState = createInitialUpdateState(app.getVersion() || '1.1.0');
 let lastVerifiedManifest: UpdateManifest | null = null;
 let updateBusy = false;
+let updateWindowLocked = false;
 let lastAutoUpdateCheckAt = 0;
+
+export interface LockableDesktopWindow {
+  isDestroyed(): boolean;
+  setMinimizable?(minimizable: boolean): void;
+  setMaximizable?(maximizable: boolean): void;
+  setClosable?(closable: boolean): void;
+  setTitleBarOverlay?(options: { color: string; symbolColor: string; height: number }): void;
+}
+
+export function applyUpdateWindowLock(
+  win: LockableDesktopWindow | null | undefined,
+  locked: boolean,
+  isDark: boolean,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!win || win.isDestroyed()) return false;
+  const enabled = !locked;
+  try {
+    win.setMinimizable?.(enabled);
+  } catch {
+    // ignore on unsupported platforms/WMs
+  }
+  try {
+    win.setMaximizable?.(enabled);
+  } catch {
+    // ignore
+  }
+  try {
+    win.setClosable?.(enabled);
+  } catch {
+    // ignore
+  }
+  if (platform === 'win32') {
+    try {
+      win.setTitleBarOverlay?.(titleBarOverlayForTheme(isDark, locked));
+    } catch {
+      // ignore
+    }
+  }
+  return true;
+}
+
+function setUpdateWindowLocked(locked: boolean) {
+  updateWindowLocked = locked;
+  applyUpdateWindowLock(mainWindow, locked, nativeTheme.shouldUseDarkColors, process.platform);
+}
+
+function quitAppCleanly() {
+  isQuitting = true;
+  updateWindowLocked = false;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.setClosable(true);
+    } catch {
+      // ignore
+    }
+  }
+  app.quit();
+}
+
+export async function launchWindowsInstallerDetached(
+  installerPath: string,
+  spawnFn: typeof spawn = spawn,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    // Must use `detached: true` + `stdio: 'ignore'` + `shell: false`:
+    // On Windows, libuv assigns every non-detached child (including all `execFile`
+    // children) to `uv_global_job_handle_` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+    // so quitting Electron would immediately terminate the NSIS installer window too.
+    const child = spawnFn(installerPath, [], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      shell: false,
+    });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
 
 function resolveActiveManifestPublicKeys(): Record<string, string> {
   if (app.isPackaged) {
@@ -367,6 +450,8 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
   const targetUrl = verifiedAsset.url;
   const targetSha256 = verifiedAsset.sha256;
   updateBusy = true;
+  let quittingForUpdate = false;
+  setUpdateWindowLocked(true);
   updateState = {
     ...updateState,
     status: 'downloading',
@@ -436,17 +521,11 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
     broadcastUpdateState();
 
     if (process.platform === 'win32') {
-      await new Promise<void>((resolve, reject) => {
-        const child = execFile(verifiedPath, [], { windowsHide: false }, () => {});
-        child.once('error', reject);
-        child.once('spawn', () => {
-          child.unref();
-          resolve();
-        });
-      });
+      await launchWindowsInstallerDetached(verifiedPath);
+      quittingForUpdate = true;
+      app.releaseSingleInstanceLock();
       setTimeout(() => {
-        isQuitting = true;
-        app.quit();
+        quitAppCleanly();
       }, 900);
     } else if (process.platform === 'darwin') {
       const openErr = await shell.openPath(verifiedPath);
@@ -466,7 +545,7 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
         if (currentAppImage) {
           const swap = replaceLinuxAppImage(verifiedPath, currentAppImage);
           if (swap.replaced) {
-            isQuitting = true;
+            quittingForUpdate = true;
             app.releaseSingleInstanceLock();
             await new Promise<void>((resolve, reject) => {
               const child = spawn(swap.targetPath, [], { detached: true, stdio: 'ignore' });
@@ -477,7 +556,7 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
               });
             });
             setTimeout(() => {
-              app.quit();
+              quitAppCleanly();
             }, 300);
           } else {
             shell.showItemInFolder(verifiedPath);
@@ -509,6 +588,9 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
     return { ok: false, state: updateState, error: msg };
   } finally {
     updateBusy = false;
+    if (!quittingForUpdate) {
+      setUpdateWindowLocked(false);
+    }
   }
 }
 
@@ -1206,7 +1288,7 @@ function applyThemePreference(mode: 'system' | 'dark' | 'light'): boolean {
   nativeTheme.themeSource = mode;
   const isDark = nativeTheme.shouldUseDarkColors;
   if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
-    mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark));
+    mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark, updateWindowLocked));
   }
   return isDark;
 }
@@ -1224,7 +1306,16 @@ function broadcastThemeSync(
   }
 }
 
-function titleBarOverlayForTheme(isDark: boolean) {
+export function titleBarOverlayForTheme(isDark: boolean, dimmed = false) {
+  if (dimmed) {
+    return {
+      // Match the dimmed modal backdrop (`bg-black/55`) over `--aw-sidebar` so
+      // Windows DWM caption controls blend in while disabled during updates.
+      color: isDark ? '#05070A' : '#6D6E6F',
+      symbolColor: isDark ? '#475569' : '#4B5563',
+      height: 35,
+    };
+  }
   return {
     // Opaque color matching `--aw-sidebar` so Windows DWM renders native hover
     // highlights on Minimize & Maximize (transparent `#00000000` hides their hover).
@@ -1355,6 +1446,10 @@ function createMainWindow(showWhenReady = true) {
   });
 
   mainWindow.on('close', (event) => {
+    if (!isQuitting && updateWindowLocked) {
+      event.preventDefault();
+      return;
+    }
     if (!isQuitting && appPrefs.closeToTray) {
       event.preventDefault();
       if (appPrefs.autoLockMins === -1) {
@@ -1479,8 +1574,7 @@ function refreshTrayMenu() {
     {
       label: tCommon(loc, 'trayQuit'),
       click: () => {
-        isQuitting = true;
-        app.quit();
+        quitAppCleanly();
       },
     },
   ]);
@@ -1784,7 +1878,7 @@ app.whenReady().then(async () => {
   nativeTheme.on('updated', () => {
     const isDark = nativeTheme.shouldUseDarkColors;
     if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
-      mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark));
+      mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark, updateWindowLocked));
     }
     // Only notify renderers of OS dark-mode changes while following system so
     // manual 'dark' / 'light' overrides never pollute renderer `systemDark`.
@@ -2035,6 +2129,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('window:minimize', (ev) => {
     assertTrustedIpcSender(ev);
+    if (updateWindowLocked) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.minimize();
     }
@@ -2042,6 +2137,9 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('window:toggle-maximize', (ev) => {
     assertTrustedIpcSender(ev);
+    if (updateWindowLocked) {
+      return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized());
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMaximized()) {
         mainWindow.unmaximize();
@@ -2055,6 +2153,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('window:close', (ev) => {
     assertTrustedIpcSender(ev);
+    if (updateWindowLocked) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.close();
     }

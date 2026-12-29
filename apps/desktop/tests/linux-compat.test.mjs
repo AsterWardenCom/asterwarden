@@ -154,8 +154,8 @@ test('Linux main window exposes Minimize/Maximize/Close controls via trusted IPC
   assert.match(controlsSrc, /windowClose/);
   assert.match(controlsSrc, /if \(!isLinux\) return null/);
 
-  assert.match(appSrc, /<WindowControls \/>/);
-  assert.match(authSrc, /<WindowControls \/>/);
+  assert.match(appSrc, /<WindowControls\b/);
+  assert.match(authSrc, /<WindowControls\b/);
 
   for (const ch of ['window:minimize', 'window:toggle-maximize', 'window:close', 'window:is-maximized']) {
     assert.match(preloadSrc, new RegExp(ch.replace(':', '\\:')));
