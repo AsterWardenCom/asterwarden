@@ -18,10 +18,124 @@ pub struct BiometricAvailability {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::BiometricAvailability;
-    use windows::core::HSTRING;
+    use windows::core::{factory, w, HSTRING};
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
+        DispatchMessageW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+        PeekMessageW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes,
+        SetWindowPos, ShowWindow, TranslateMessage, ASFW_ANY, HWND_TOPMOST, LWA_ALPHA, MSG,
+        PM_REMOVE, SWP_SHOWWINDOW, SW_SHOW, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    unsafe extern "system" fn helper_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    struct HelperWindow {
+        hwnd: HWND,
+        prev_fg: HWND,
+    }
+
+    impl HelperWindow {
+        /// Creates a 1x1 completely transparent `WS_EX_TOPMOST` owner window inside the
+        /// engine's own process, centered over the current foreground app (Electron Desktop
+        /// or Chrome/Edge). `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`
+        /// requires an HWND belonging to the calling process; without one it fails or opens
+        /// behind the foreground app.
+        unsafe fn create_over_foreground() -> Option<Self> {
+            unsafe {
+                let prev_fg = GetForegroundWindow();
+                let (cx, cy) = {
+                    let mut rect = RECT::default();
+                    if !prev_fg.is_invalid() && GetWindowRect(prev_fg, &mut rect).is_ok() {
+                        (
+                            rect.left + (rect.right - rect.left) / 2,
+                            rect.top + (rect.bottom - rect.top) / 2,
+                        )
+                    } else {
+                        (400, 300)
+                    }
+                };
+
+                let hinstance = GetModuleHandleW(None).ok()?;
+                let class_name = w!("AsterWardenHelloOwner");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(helper_wnd_proc),
+                    hInstance: hinstance.into(),
+                    lpszClassName: class_name,
+                    ..Default::default()
+                };
+                // Safe to call repeatedly; returns 0 if already registered
+                let _ = RegisterClassW(&wc);
+
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                    class_name,
+                    w!("Aster Warden"),
+                    WS_POPUP,
+                    cx,
+                    cy,
+                    1,
+                    1,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+                .ok()?;
+
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), cx, cy, 1, 1, SWP_SHOWWINDOW);
+                let _ = ShowWindow(hwnd, SW_SHOW);
+
+                // Briefly attach thread input to the active foreground window's thread so
+                // Windows allows our helper HWND to take foreground focus and hand it off
+                // directly to Windows Security (CredentialUIBroker.exe).
+                let fg_tid = if !prev_fg.is_invalid() {
+                    GetWindowThreadProcessId(prev_fg, None)
+                } else {
+                    0
+                };
+                let cur_tid = GetCurrentThreadId();
+                let attached = fg_tid != 0
+                    && fg_tid != cur_tid
+                    && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                let _ = SetForegroundWindow(hwnd);
+                let _ = BringWindowToTop(hwnd);
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+
+                Some(Self { hwnd, prev_fg })
+            }
+        }
+    }
+
+    impl Drop for HelperWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+                if !self.prev_fg.is_invalid() {
+                    let _ = SetForegroundWindow(self.prev_fg);
+                }
+            }
+        }
+    }
 
     pub async fn check_availability() -> BiometricAvailability {
         tokio::task::spawn_blocking(|| {
@@ -80,38 +194,93 @@ mod imp {
 
     pub async fn verify_user(reason: &str) -> Result<(), String> {
         let msg = reason.to_string();
-        tokio::task::spawn_blocking(move || {
-            let hmsg = HSTRING::from(msg);
-            let op = UserConsentVerifier::RequestVerificationAsync(&hmsg)
-                .map_err(|e| format!("无法拉起 Windows Hello 验证窗口: {e}"))?;
-            let result = op
-                .join()
-                .map_err(|e| format!("Windows Hello 验证调用失败: {e}"))?;
-            match result {
-                UserConsentVerificationResult::Verified => Ok(()),
-                UserConsentVerificationResult::Canceled => {
-                    Err("已取消 Windows Hello 验证".into())
-                }
-                UserConsentVerificationResult::DeviceNotPresent => {
-                    Err("未检测到 Windows Hello 设备".into())
-                }
-                UserConsentVerificationResult::NotConfiguredForUser => {
-                    Err("请先在 Windows 设置中配置 Windows Hello".into())
-                }
-                UserConsentVerificationResult::DisabledByPolicy => {
-                    Err("Windows Hello 已被组策略禁用".into())
-                }
-                UserConsentVerificationResult::DeviceBusy => {
-                    Err("生物识别设备正忙，请稍后重试".into())
-                }
-                UserConsentVerificationResult::RetriesExhausted => {
-                    Err("验证失败次数过多，请改用主密码解锁".into())
-                }
-                other => Err(format!("Windows Hello 验证未通过 ({other:?})")),
-            }
-        })
-        .await
-        .map_err(|e| format!("生物识别线程异常: {e}"))?
+        // Run on a fresh dedicated STA thread with an owned invisible TOPMOST HWND and
+        // live Win32 message pump so CredentialUIBroker attaches strictly on top of Electron / Chrome.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("aw-win-hello".into())
+            .spawn(move || {
+                let outcome = (|| -> Result<(), String> {
+                    let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+                    let hmsg = HSTRING::from(msg);
+                    let helper = unsafe { HelperWindow::create_over_foreground() };
+
+                    let op = unsafe {
+                        if let Some(ref h) = helper {
+                            if let Ok(interop) =
+                                factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
+                            {
+                                interop
+                                    .RequestVerificationForWindowAsync(h.hwnd, &hmsg)
+                                    .or_else(|_| {
+                                        UserConsentVerifier::RequestVerificationAsync(&hmsg)
+                                    })
+                                    .map_err(|e| format!("无法拉起 Windows Hello 验证窗口: {e}"))?
+                            } else {
+                                UserConsentVerifier::RequestVerificationAsync(&hmsg)
+                                    .map_err(|e| format!("无法拉起 Windows Hello 验证窗口: {e}"))?
+                            }
+                        } else {
+                            UserConsentVerifier::RequestVerificationAsync(&hmsg)
+                                .map_err(|e| format!("无法拉起 Windows Hello 验证窗口: {e}"))?
+                        }
+                    };
+
+                    // Pump Win32 messages on the owner STA thread while waiting for Windows Hello
+                    let mut wm = MSG::default();
+                    loop {
+                        while unsafe { PeekMessageW(&mut wm, None, 0, 0, PM_REMOVE).as_bool() } {
+                            unsafe {
+                                let _ = TranslateMessage(&wm);
+                                DispatchMessageW(&wm);
+                            }
+                        }
+                        match op.Status() {
+                            Ok(st) if st.0 == 0 => {
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                            }
+                            _ => break,
+                        }
+                    }
+
+                    let result = op
+                        .GetResults()
+                        .map_err(|e| format!("Windows Hello 验证调用失败: {e}"))?;
+
+                    drop(helper);
+                    if com_init {
+                        unsafe { CoUninitialize() };
+                    }
+
+                    match result {
+                        UserConsentVerificationResult::Verified => Ok(()),
+                        UserConsentVerificationResult::Canceled => {
+                            Err("已取消 Windows Hello 验证".into())
+                        }
+                        UserConsentVerificationResult::DeviceNotPresent => {
+                            Err("未检测到 Windows Hello 设备".into())
+                        }
+                        UserConsentVerificationResult::NotConfiguredForUser => {
+                            Err("请先在 Windows 设置中配置 Windows Hello".into())
+                        }
+                        UserConsentVerificationResult::DisabledByPolicy => {
+                            Err("Windows Hello 已被组策略禁用".into())
+                        }
+                        UserConsentVerificationResult::DeviceBusy => {
+                            Err("生物识别设备正忙，请稍后重试".into())
+                        }
+                        UserConsentVerificationResult::RetriesExhausted => {
+                            Err("验证失败次数过多，请改用主密码解锁".into())
+                        }
+                        other => Err(format!("Windows Hello 验证未通过 ({other:?})")),
+                    }
+                })();
+                let _ = tx.send(outcome);
+            })
+            .map_err(|e| format!("生物识别线程启动失败: {e}"))?;
+
+        rx.await
+            .map_err(|e| format!("生物识别线程异常: {e}"))?
     }
 }
 

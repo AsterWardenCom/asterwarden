@@ -352,13 +352,14 @@ function resolveEngineBinary(): string {
   // Packaged clients must use their bundled engine. In a checkout npm run
   // build produces a debug engine, even when an older release binary exists.
   if (app.isPackaged) return path.join(process.resourcesPath, exeName);
-  const candidates = ['debug', 'release'].map(profile =>
-    path.resolve(__dirname, '..', '..', '..', 'target', profile, exeName),
-  );
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+  const candidates = ['debug', 'release']
+    .map(profile => path.resolve(__dirname, '..', '..', '..', 'target', profile, exeName))
+    .filter(c => fs.existsSync(c));
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    return candidates[0];
   }
-  return candidates[candidates.length - 1];
+  return path.resolve(__dirname, '..', '..', '..', 'target', 'release', exeName);
 }
 
 function resolveCliBinary(): string {
@@ -730,8 +731,10 @@ function callEngine<T = unknown>(method: string, params: Record<string, unknown>
 
 function titleBarOverlayForTheme(isDark: boolean) {
   return {
-    color: '#00000000',
-    symbolColor: isDark ? '#94A3B8' : '#475569',
+    // Opaque color matching `--aw-sidebar` so Windows DWM renders native hover
+    // highlights on Minimize & Maximize (transparent `#00000000` hides their hover).
+    color: isDark ? '#0B0F17' : '#F3F4F6',
+    symbolColor: isDark ? '#CBD5E1' : '#334155',
     height: 35,
   };
 }

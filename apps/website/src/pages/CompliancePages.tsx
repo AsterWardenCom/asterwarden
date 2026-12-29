@@ -96,7 +96,7 @@ const EditorialDocLayout: React.FC<{
 };
 
 export const PrivacyPage: React.FC = () => {
-  const { isZh } = useI18n();
+  const { L } = useI18n();
 
   return (
     <EditorialDocLayout
@@ -108,137 +108,152 @@ export const PrivacyPage: React.FC = () => {
       metaZh="生效日期：2026 年 12 月 27 日 · 适用范围：浏览器扩展、Android、桌面端与 CLI"
       metaEn="Effective: December 27, 2026 · Applies to: Browser Extension, Android, Desktop & CLI"
     >
-      {isZh ? (
-        <>
-          <p>
-            Aster Warden 是一款开源、兼容 Bitwarden 云端与自托管 Vaultwarden 协议的密码与通行密钥管理器。本政策说明各端应用处理的数据范围、加密与隔离保护方式，以及各平台权限的具体用途。
-          </p>
+      <p>
+        {L(
+          'Aster Warden 是一款开源、兼容 Bitwarden 云端与自托管 Vaultwarden 协议的密码与通行密钥管理器。本政策说明各端应用处理的数据范围、加密与隔离保护方式，以及各平台权限的具体用途。',
+          'Aster Warden is an open-source password and passkey manager compatible with Bitwarden Cloud and self-hosted Vaultwarden. This policy details what data the clients handle, how local encryption and isolation protect it, and why each platform permission is requested.',
+        )}
+      </p>
 
-          <h2>1. 本地加解密与数据边界</h2>
-          <ul>
-            <li><strong>仅在本地加解密：</strong>所有密码库条目（登录凭据、Passkeys、TOTP 密钥、支付卡、身份信息、安全笔记、SSH 密钥、扩展模板、自定义字段、组织集合与文件附件）均仅在本地设备通过 Bitwarden V1 或 V2 协议完成加解密。</li>
-            <li><strong>开发者无法访问明文：</strong>Aster Warden 不运营中心化用户数据服务器，无法接收、存储或解密你的主密码、加密密钥或任何明文内容。</li>
-            <li><strong>无统计与广告 SDK：</strong>各端应用不含广告 SDK、行为分析埋点或第三方崩溃追踪器。</li>
-          </ul>
+      <h2>{L('1. 本地加解密与数据边界', '1. Local Cryptography & Data Boundaries')}</h2>
+      <ul>
+        <li>
+          <strong>{L('仅在本地加解密：', 'Local Encryption Only: ')}</strong>
+          {L(
+            '所有密码库条目（登录凭据、Passkeys、TOTP 密钥、支付卡、身份信息、安全笔记、SSH 密钥、扩展模板、自定义字段、组织集合与文件附件）均仅在本地设备通过 Bitwarden V1 或 V2 协议完成加解密。',
+            'All vault records—logins, passkeys (FIDO2/WebAuthn), TOTP secrets, cards, identities, secure notes, SSH keys, templates, custom fields, organization collections, and attachments—are encrypted and decrypted strictly on your device using Bitwarden V1 or V2 cryptography.',
+          )}
+        </li>
+        <li>
+          <strong>{L('开发者无法访问明文：', 'No Access to Secrets: ')}</strong>
+          {L(
+            'Aster Warden 不运营中心化用户数据服务器，无法接收、存储或解密你的主密码、加密密钥或任何明文内容。',
+            'Aster Warden hosts no central vault servers and never receives, stores, or can decrypt your Master Password, keys, or plaintext items.',
+          )}
+        </li>
+        <li>
+          <strong>{L('无统计与广告 SDK：', 'No Analytics or Ad SDKs: ')}</strong>
+          {L(
+            '各端应用不含广告 SDK、行为分析埋点或第三方崩溃追踪器。',
+            'Applications contain no advertising SDKs, behavioral analytics, or third-party crash trackers.',
+          )}
+        </li>
+      </ul>
 
-          <h2>2. 数据处理与本地存储</h2>
-          <ul>
-            <li><strong>服务端直连同步：</strong>客户端仅直接与你选择的 Bitwarden Cloud（<code>bitwarden.com</code> / <code>bitwarden.eu</code>）或自托管 Vaultwarden 服务器通信，传输账号认证令牌与端到端加密密文。</li>
-            <li><strong>密文缓存与内存清零：</strong>本地仅保存认证密文与非敏感偏好设置；解锁后的密钥仅驻留易失内存（<code>chrome.storage.session</code> 或独立 Rust 进程内存），锁定或退出立即清零。</li>
-            <li><strong>自动填充与网站图标：</strong>域名或应用包名匹配仅在本地内存执行，绝不记录浏览历史或按键内容；如开启“显示网站图标”，会向图标服务请求站点图标，可随时关闭。</li>
-            <li><strong>生物识别：</strong>Windows Hello、macOS Touch ID、Linux Polkit 与 Android BiometricPrompt 均由操作系统安全模块完成，应用不接触原始生物特征数据。</li>
-          </ul>
+      <h2>{L('2. 数据处理与本地存储', '2. Data Handling & Local Storage')}</h2>
+      <ul>
+        <li>
+          <strong>{L('服务端直连同步：', 'Direct Server Sync: ')}</strong>
+          {L(
+            '客户端仅直接与你选择的 Bitwarden Cloud（bitwarden.com / bitwarden.eu）或自托管 Vaultwarden 服务器通信，传输账号认证令牌与端到端加密密文。',
+            'Clients connect directly to Bitwarden Cloud (bitwarden.com / bitwarden.eu) or your self-hosted Vaultwarden server to sync authentication tokens and end-to-end encrypted ciphertext.',
+          )}
+        </li>
+        <li>
+          <strong>{L('密文缓存与内存清零：', 'Ciphertext Cache & RAM Hygiene: ')}</strong>
+          {L(
+            '本地仅保存认证密文与非敏感偏好设置；解锁后的密钥仅驻留易失内存（chrome.storage.session 或独立 Rust 进程内存），锁定或退出立即清零。',
+            'Only authenticated ciphertext and non-sensitive preferences touch disk; unlocked keys stay in volatile RAM (chrome.storage.session or the isolated Rust engine) and are wiped immediately on lock or exit.',
+          )}
+        </li>
+        <li>
+          <strong>{L('自动填充与网站图标：', 'Autofill & Icons: ')}</strong>
+          {L(
+            '域名或应用包名匹配仅在本地内存执行，绝不记录浏览历史或按键内容；如开启“显示网站图标”，会向图标服务请求站点图标，可随时关闭。',
+            'URL and app package matching runs locally in memory. Browsing history and keystrokes are never recorded or uploaded. Optional website favicons can be turned off anytime in Settings.',
+          )}
+        </li>
+        <li>
+          <strong>{L('生物识别：', 'Biometrics: ')}</strong>
+          {L(
+            'Windows Hello、macOS Touch ID、Linux Polkit 与 Android BiometricPrompt 均由操作系统安全模块完成，应用不接触原始生物特征数据。',
+            'Windows Hello, Touch ID, Polkit, and Android BiometricPrompt execute inside your OS security subsystem; raw biometric data is never accessed.',
+          )}
+        </li>
+      </ul>
 
-          <h2>3. 平台权限清单</h2>
-          <h3>3.1 浏览器扩展（Manifest V3）</h3>
-          <div className="overflow-x-auto border border-white/10 bg-[#050912]">
-            <table className="w-full border-collapse text-left text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03] text-white">
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">权限</th>
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">用途说明</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.08]">
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>storage</code> / <code>alarms</code></td><td className="px-4 py-3">保存本地密文缓存与偏好设置，在易失内存保管会话密钥，执行自动锁定与剪贴板定时清理。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>activeTab</code> / <code>tabs</code> / <code>scripting</code></td><td className="px-4 py-3">匹配当前标签页网址、执行用户触发的自动填充，以及处理 Passkey 创建/登录与 2FA 流程。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>clipboardWrite</code> / <code>offscreen</code></td><td className="px-4 py-3">按用户指令复制密码或验证码，并在设定超时后于后台自动清空剪贴板。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>contextMenus</code></td><td className="px-4 py-3">提供右键快捷填充与域名排除菜单。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>nativeMessaging</code></td><td className="px-4 py-3">可选的本地 IPC 桥接，用于联动桌面端实现系统生物识别解锁与账号切换同步。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap">主机与可选主机权限</td><td className="px-4 py-3">与 Bitwarden 云端或用户自定义服务器同步密文；内容脚本仅在本地检测登录与 Passkey 交互。</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <h2>{L('3. 平台权限清单', '3. Platform Permissions')}</h2>
+      <h3>{L('3.1 浏览器扩展（Manifest V3）', '3.1 Browser Extension (Manifest V3)')}</h3>
+      <div className="overflow-x-auto border border-white/10 bg-[#050912]">
+        <table className="w-full border-collapse text-left text-xs sm:text-sm">
+          <thead>
+            <tr className="border-b border-white/10 bg-white/[0.03] text-white">
+              <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">{L('权限', 'Permission')}</th>
+              <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">{L('用途说明', 'Purpose')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/[0.08]">
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>storage</code> / <code>alarms</code></td>
+              <td className="px-4 py-3">{L('保存本地密文缓存与偏好设置，在易失内存保管会话密钥，执行自动锁定与剪贴板定时清理。', 'Store encrypted vault cache & preferences, keep session keys in RAM (storage.session), and run auto-lock and clipboard-clear timers.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>activeTab</code> / <code>tabs</code> / <code>scripting</code></td>
+              <td className="px-4 py-3">{L('匹配当前标签页网址、执行用户触发的自动填充，以及处理 Passkey 创建/登录与 2FA 流程。', 'Match active tab URLs for credentials, execute user-initiated autofill, and handle Passkey creation/sign-in & 2FA flows.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>clipboardWrite</code> / <code>offscreen</code></td>
+              <td className="px-4 py-3">{L('按用户指令复制密码或验证码，并在设定超时后于后台自动清空剪贴板。', 'Copy secrets/TOTP on user action and clear the clipboard in the background after the configured timeout.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>contextMenus</code></td>
+              <td className="px-4 py-3">{L('提供右键快捷填充与域名排除菜单。', 'Provide right-click shortcuts for autofill and per-domain exclusion.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>nativeMessaging</code></td>
+              <td className="px-4 py-3">{L('可选的本地 IPC 桥接，用于联动桌面端实现系统生物识别解锁与账号切换同步。', 'Optional local IPC bridge with Aster Warden Desktop for OS biometric unlock and active account sync.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap">{L('主机与可选主机权限', 'Host & Optional Host Permissions')}</td>
+              <td className="px-4 py-3">{L('与 Bitwarden 云端或用户自定义服务器同步密文；内容脚本仅在本地检测登录与 Passkey 交互。', 'Sync encrypted vault data with Bitwarden Cloud or a user-configured server; content scripts detect login and passkey fields locally.')}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-          <h3>3.2 Android 客户端</h3>
-          <div className="overflow-x-auto border border-white/10 bg-[#050912]">
-            <table className="w-full border-collapse text-left text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03] text-white">
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">权限 / 服务</th>
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">用途说明</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.08]">
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code></td><td className="px-4 py-3">与你选定的 Bitwarden 或 Vaultwarden 服务器直接同步加密数据。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>USE_BIOMETRIC</code></td><td className="px-4 py-3">通过 Android Keystore 与系统生物识别解锁密码库。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap">自动填充服务与 Credential Manager</td><td className="px-4 py-3">在你主动选择后，为其他应用与浏览器填充账号密码及 Passkey。</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>POST_NOTIFICATIONS</code>（可选）</td><td className="px-4 py-3">推送设备登录审批请求与自动复制两步验证码通知。</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <h3>{L('3.2 Android 客户端', '3.2 Android Application')}</h3>
+      <div className="overflow-x-auto border border-white/10 bg-[#050912]">
+        <table className="w-full border-collapse text-left text-xs sm:text-sm">
+          <thead>
+            <tr className="border-b border-white/10 bg-white/[0.03] text-white">
+              <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">{L('权限 / 服务', 'Permission / Service')}</th>
+              <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">{L('用途说明', 'Purpose')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/[0.08]">
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code></td>
+              <td className="px-4 py-3">{L('与你选定的 Bitwarden 或 Vaultwarden 服务器直接同步加密数据。', 'Sync encrypted vault data directly with your chosen Bitwarden or Vaultwarden server.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>USE_BIOMETRIC</code></td>
+              <td className="px-4 py-3">{L('通过 Android Keystore 与系统生物识别解锁密码库。', 'Unlock your vault via Android Keystore and BiometricPrompt.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap">{L('自动填充服务与 Credential Manager', 'Autofill Service & Credential Manager')}</td>
+              <td className="px-4 py-3">{L('在你主动选择后，为其他应用与浏览器填充账号密码及 Passkey。', 'Fill saved credentials and authenticate with Passkeys upon user selection.')}</td>
+            </tr>
+            <tr>
+              <td className="px-4 py-3 whitespace-nowrap"><code>POST_NOTIFICATIONS</code> {L('（可选）', '(Optional)')}</td>
+              <td className="px-4 py-3">{L('推送设备登录审批请求与自动复制两步验证码通知。', 'Deliver Login-with-Device approval alerts and auto-copied 2FA code notices.')}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-          <h2>4. 数据共享、留存与联系</h2>
-          <p>
-            Aster Warden 绝不向任何第三方出售、出租或转移用户数据。退出登录或卸载应用即可立即清除本地全部密文与密钥，详见 <a href="/data-deletion/" className="text-cyan-400 underline underline-offset-4">账号与数据删除指引</a>。如有隐私疑问，可 <ContactReveal labelZh="点击显示联系邮箱" labelEn="reveal contact email" />。
-          </p>
-        </>
-      ) : (
-        <>
-          <p>
-            Aster Warden is an open-source password and passkey manager compatible with Bitwarden Cloud and self-hosted Vaultwarden. This policy details what data the clients handle, how local encryption and isolation protect it, and why each platform permission is requested.
-          </p>
-
-          <h2>1. Local Cryptography &amp; Data Boundaries</h2>
-          <ul>
-            <li><strong>Local Encryption Only:</strong> All vault records—logins, passkeys (FIDO2/WebAuthn), TOTP secrets, cards, identities, secure notes, SSH keys, templates, custom fields, organization collections, and attachments—are encrypted and decrypted strictly on your device using Bitwarden V1 or V2 cryptography.</li>
-            <li><strong>No Access to Secrets:</strong> Aster Warden hosts no central vault servers and never receives, stores, or can decrypt your Master Password, keys, or plaintext items.</li>
-            <li><strong>No Analytics or Ad SDKs:</strong> Applications contain no advertising SDKs, behavioral analytics, or third-party crash trackers.</li>
-          </ul>
-
-          <h2>2. Data Handling &amp; Local Storage</h2>
-          <ul>
-            <li><strong>Direct Server Sync:</strong> Clients connect directly to Bitwarden Cloud (<code>bitwarden.com</code> / <code>bitwarden.eu</code>) or your self-hosted Vaultwarden server to sync authentication tokens and end-to-end encrypted ciphertext.</li>
-            <li><strong>Ciphertext Cache &amp; RAM Hygiene:</strong> Only authenticated ciphertext and non-sensitive preferences touch disk; unlocked keys stay in volatile RAM (<code>chrome.storage.session</code> or the isolated Rust engine) and are wiped immediately on lock or exit.</li>
-            <li><strong>Autofill &amp; Icons:</strong> URL and app package matching runs locally in memory. Browsing history and keystrokes are never recorded or uploaded. Optional website favicons can be turned off anytime in Settings.</li>
-            <li><strong>Biometrics:</strong> Windows Hello, Touch ID, Polkit, and Android BiometricPrompt execute inside your OS security subsystem; raw biometric data is never accessed.</li>
-          </ul>
-
-          <h2>3. Platform Permissions</h2>
-          <h3>3.1 Browser Extension (Manifest V3)</h3>
-          <div className="overflow-x-auto border border-white/10 bg-[#050912]">
-            <table className="w-full border-collapse text-left text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03] text-white">
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">Permission</th>
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">Purpose</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.08]">
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>storage</code> &amp; <code>alarms</code></td><td className="px-4 py-3">Store encrypted vault cache &amp; preferences, keep session keys in RAM (<code>storage.session</code>), and run auto-lock and clipboard-clear timers.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>activeTab</code>, <code>tabs</code>, <code>scripting</code></td><td className="px-4 py-3">Match active tab URLs for credentials, execute user-initiated autofill, and handle Passkey creation/sign-in &amp; 2FA flows.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>clipboardWrite</code> &amp; <code>offscreen</code></td><td className="px-4 py-3">Copy secrets/TOTP on user action and clear the clipboard in the background after the configured timeout.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>contextMenus</code></td><td className="px-4 py-3">Provide right-click shortcuts for autofill and per-domain exclusion.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>nativeMessaging</code></td><td className="px-4 py-3">Optional local IPC bridge with Aster Warden Desktop for OS biometric unlock and active account sync.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap">Host &amp; Optional Host Permissions</td><td className="px-4 py-3">Sync encrypted vault data with Bitwarden Cloud or a user-configured server; content scripts detect login and passkey fields locally.</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <h3>3.2 Android Application</h3>
-          <div className="overflow-x-auto border border-white/10 bg-[#050912]">
-            <table className="w-full border-collapse text-left text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-white/10 bg-white/[0.03] text-white">
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">Permission / Service</th>
-                  <th scope="col" className="px-4 py-3 font-mono text-xs uppercase">Purpose</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.08]">
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code></td><td className="px-4 py-3">Sync encrypted vault data directly with your chosen Bitwarden or Vaultwarden server.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>USE_BIOMETRIC</code></td><td className="px-4 py-3">Unlock your vault via Android Keystore and BiometricPrompt.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap">Autofill Service &amp; Credential Manager</td><td className="px-4 py-3">Fill saved credentials and authenticate with Passkeys upon user selection.</td></tr>
-                <tr><td className="px-4 py-3 whitespace-nowrap"><code>POST_NOTIFICATIONS</code> (Optional)</td><td className="px-4 py-3">Deliver Login-with-Device approval alerts and auto-copied 2FA code notices.</td></tr>
-              </tbody>
-            </table>
-          </div>
-
-          <h2>4. Data Sharing, Retention &amp; Contact</h2>
-          <p>
-            Aster Warden never sells, rents, or transfers user data to third parties. Signing out or uninstalling immediately clears all local encrypted data; see <a href="/data-deletion/" className="text-cyan-400 underline underline-offset-4">Account &amp; Data Deletion</a>. For privacy inquiries, <ContactReveal labelZh="点击显示联系邮箱" labelEn="contact our privacy desk" />.
-          </p>
-        </>
-      )}
+      <h2>{L('4. 零数据收集、本地留存与联系', '4. Zero Data Collection, Local Retention & Contact')}</h2>
+      <p>
+        {L(
+          'Aster Warden 不收集、不上传也不持有任何用户数据，你的密码库数据仅存在于你的设备与你自主选择的同步服务器之间。退出登录或卸载应用即可立即清除本机全部密文与密钥，详见 ',
+          'Aster Warden collects, uploads, and holds zero user data—your vault data exists strictly between your device and the sync server you choose. Signing out or uninstalling immediately clears all local encrypted data and keys; see ',
+        )}
+        <a href="/data-deletion/" className="text-cyan-400 underline underline-offset-4">
+          {L('账号与数据删除指引', 'Account & Data Deletion')}
+        </a>
+        {L('。如有隐私疑问，可 ', '. For privacy inquiries, ')}
+        <ContactReveal labelZh="点击显示联系邮箱" labelEn="contact our privacy desk" />
+        {L('。', '.')}
+      </p>
     </EditorialDocLayout>
   );
 };

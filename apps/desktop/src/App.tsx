@@ -82,7 +82,7 @@ import type {
   VaultSnapshot,
 } from './types';
 import { formatLocalTime, itemSubtitle, MOD_SHORT } from './types';
-import { playApprovalSound } from './lib/sound';
+import { playApprovalSound, warmupApprovalAudio } from './lib/sound';
 import { AuthScreen } from './components/AuthScreen';
 import { AsterLogo, ItemAvatar, resolveIconBaseUrl } from './components/BrandMark';
 import { AsterSelect } from './components/AsterSelect';
@@ -281,9 +281,18 @@ export const App: React.FC = () => {
     const offSound = window.asterwarden.onApprovalSoundChange?.((preset) => {
       approvalSoundRef.current = preset;
     });
+    const onFirstGesture = () => {
+      warmupApprovalAudio();
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true });
     return () => {
       off?.();
       offSound?.();
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
     };
   }, []);
 

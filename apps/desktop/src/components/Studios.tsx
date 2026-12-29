@@ -7,12 +7,15 @@ import {
   CheckCircle2,
   Chrome,
   Copy,
+  Database,
   Dices,
   Download,
   Edit3,
   ExternalLink,
   FileUp,
   Fingerprint,
+  Globe,
+  Info,
   KeyRound,
   Keyboard,
   Loader2,
@@ -24,10 +27,12 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Terminal,
   Trash2,
   Upload,
+  User,
   Volume2,
 } from 'lucide-react';
 import { getLanguageOptions, webVaultAddress, type LanguagePreference } from '@asterwarden/shared';
@@ -1373,6 +1378,8 @@ export const SettingsStudio: React.FC<{
   const [exportPwd, setExportPwd] = useState('');
   const [importPwd, setImportPwd] = useState('');
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
+  type SettingsSection = 'account' | 'general' | 'security' | 'integrations' | 'data' | 'about';
+  const [activeSection, setActiveSection] = useState<SettingsSection>('account');
 
   useEffect(() => {
     window.asterwarden
@@ -1588,791 +1595,949 @@ export const SettingsStudio: React.FC<{
         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
     }`;
 
+  const sections: Array<{
+    id: SettingsSection;
+    label: string;
+    subtitle: string;
+    icon: React.FC<{ className?: string }>;
+    badgeDot?: boolean;
+  }> = [
+    {
+      id: 'account',
+      label: L('账号', 'Account'),
+      subtitle: L('当前账号、服务器信息与会话操作', 'Current account, server info & session actions'),
+      icon: User,
+    },
+    {
+      id: 'general',
+      label: L('通用', 'General'),
+      subtitle: L('界面语言、外观主题、系统托盘与提示音', 'Display language, theme, system tray & chimes'),
+      icon: SlidersHorizontal,
+    },
+    {
+      id: 'security',
+      label: L('安全与解锁', 'Security & Unlock'),
+      subtitle: L('生物识别、PIN 码、自动锁定与剪贴板安全', 'Biometrics, PIN, auto-lock & clipboard protection'),
+      icon: Fingerprint,
+    },
+    {
+      id: 'integrations',
+      label: L('集成与开发', 'Integrations'),
+      subtitle: L('浏览器插件联动、内置 SSH Agent 与命令行工具', 'Browser extension pairing, SSH Agent & aw CLI'),
+      icon: Terminal,
+    },
+    {
+      id: 'data',
+      label: L('数据与备份', 'Data & Backup'),
+      subtitle: L('加密备份导出与多格式密码库导入', 'Encrypted backup export & multi-format vault import'),
+      icon: Database,
+    },
+    {
+      id: 'about',
+      label: L('关于', 'About'),
+      subtitle: L('版本更新与零知识独立进程安全架构', 'Software updates & zero-knowledge security architecture'),
+      icon: Info,
+      badgeDot: Boolean(updateState?.hasUpdate),
+    },
+  ];
+  const currentSection = sections.find((s) => s.id === activeSection) || sections[0];
+  const CurrentSectionIcon = currentSection.icon;
+
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
+      initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2 }}
-      className="flex-1 h-full overflow-y-auto bg-[var(--aw-detail)] p-8"
+      transition={{ duration: 0.18 }}
+      className="flex-1 h-full flex overflow-hidden bg-[var(--aw-detail)]"
     >
-      <div className="max-w-2xl mx-auto space-y-5 pb-12">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-blue-600/12 flex items-center justify-center">
-            <Settings className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+      {/* Left 2nd-Level Settings Sub-Navigation */}
+      <nav className="w-52 shrink-0 h-full border-r border-[var(--aw-border)] bg-[var(--aw-list)]/70 p-4 flex flex-col">
+        <div className="flex items-center gap-2.5 px-2.5 pt-1 pb-4 mb-2 border-b border-[var(--aw-border)]/70">
+          <div className="w-8 h-8 rounded-xl bg-blue-600/12 flex items-center justify-center shrink-0">
+            <Settings className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t('settings')}</h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {L('外观、生物识别、SSH Agent 与存储设置', 'Appearance, biometrics, SSH Agent & storage')}
-              </p>
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">{t('settings')}</h2>
           </div>
         </div>
-
-        {/* 0. Current Account, Server Version & Encryption Version */}
-        {snapshot.account && (() => {
-          const acc = snapshot.account;
-          const srvLabel =
-            acc.server.preset === 'us'
-              ? 'Bitwarden Cloud (US)'
-              : acc.server.preset === 'eu'
-                ? 'Bitwarden Cloud (EU)'
-                : acc.server.baseUrl || L('自托管服务器', 'Self-Hosted');
-          const srvVer = snapshot.serverVersion || acc.serverVersion || L('未知', 'Unknown');
-          const encVer = snapshot.encryptionVersion === 2 || snapshot.readOnly ? 2 : 1;
-          const lastSyncText = acc.lastSync
-            ? new Date(acc.lastSync > 1_000_000_000_000 ? acc.lastSync : acc.lastSync * 1000).toLocaleString()
-            : '—';
-          return (
-            <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white font-bold flex items-center justify-center shadow-xs shrink-0">
-                  {(acc.name || acc.email).slice(0, 1).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {acc.name || acc.email}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {acc.email}
-                  </div>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
-                    encVer === 2
-                      ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {encVer === 2 ? 'V2 · XAES-256-GCM' : 'V1 · AES-256-CBC'}
-                </span>
-              </div>
-              <div className="pt-3 border-t border-[var(--aw-border)] space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500">{L('服务器', 'Server')}</span>
-                  <span className="font-medium text-slate-800 dark:text-slate-200 truncate">{srvLabel}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500">{L('服务器版本', 'Server Version')}</span>
-                  <span className="font-medium font-mono text-[11.5px] text-slate-800 dark:text-slate-200">{srvVer}</span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500">{L('加密版本', 'Encryption Version')}</span>
-                  <span className={`font-semibold ${encVer === 2 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-800 dark:text-slate-200'}`}>
-                    {encVer === 2
-                      ? L('版本 2 (XAES-256-GCM)', 'Version 2 (XAES-256-GCM)')
-                      : L('版本 1 (AES-256-CBC)', 'Version 1 (AES-256-CBC)')}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-slate-500">{L('上次同步', 'Last Sync')}</span>
-                  <span className="text-slate-600 dark:text-slate-300">{lastSyncText}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* 1. Appearance, Language & Lock Policy (Native Select for >2 options) */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
-          <div className="text-sm font-bold text-slate-900 dark:text-white">
-            {L('语言、外观与自动锁定', 'Language, Appearance & Auto-Lock')}
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-slate-500">
-              {L('界面语言', 'Display Language')}
-            </span>
-            <AsterSelect
-              value={languagePref}
-              onChange={(v) => void setLanguagePref(v as LanguagePreference)}
-              options={getLanguageOptions(t('languageAuto'))}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-slate-500">
-              {L('外观主题', 'Theme')}
-            </span>
-            <AsterSelect
-              value={themePref}
-              onChange={(v) => onChangeTheme(v as ThemePreference)}
-              options={[
-                { value: 'system', label: t('themeSystem') },
-                { value: 'dark', label: t('themeDark') },
-                { value: 'light', label: t('themeLight') },
-              ]}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-slate-500">{L('剪贴板自动清空', 'Clear Clipboard After')}</span>
-            <AsterSelect
-              value={String(clipboardClearSecs)}
-              onChange={(v) => onChangeClipboardSecs(Number(v))}
-              options={[
-                { value: '15', label: L('15 秒', '15s') },
-                { value: '30', label: L('30 秒', '30s') },
-                { value: '60', label: L('60 秒', '60s') },
-                { value: '0', label: L('不清除', 'Never') },
-              ]}
-            />
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-slate-500">{L('空闲自动锁定', 'Auto-Lock Timeout')}</span>
-            <AsterSelect
-              value={String(autoLockMins)}
-              onChange={(v) => onChangeAutoLockMins(Number(v))}
-              options={[
-                { value: '-1', label: L('立即（关闭窗口时）', 'Immediately (on close)') },
-                { value: '5', label: L('5 分钟', '5 min') },
-                { value: '15', label: L('15 分钟', '15 min') },
-                { value: '30', label: L('30 分钟', '30 min') },
-                { value: '60', label: L('1 小时', '1 hour') },
-                { value: '120', label: L('2 小时', '2 hours') },
-                { value: '240', label: L('4 小时', '4 hours') },
-                { value: '0', label: L('永不按时间锁定', 'Never (no timer)') },
-              ]}
-            />
-          </div>
-          {autoLockMins === 0 && !shellPrefs.lockOnSleep && (
-            <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-              <span>
-                {L(
-                  '已同时关闭定时锁定与系统锁屏锁定，密码库将保持解锁直至手动锁定或退出应用。',
-                  'Both idle timer and OS lock-screen auto-lock are disabled. Your vault will stay unlocked until you lock or quit manually.',
+        <div className="space-y-1 flex-1 overflow-y-auto">
+          {sections.map((sec) => {
+            const Icon = sec.icon;
+            const active = activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setActiveSection(sec.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
+                  active
+                    ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate flex-1">{sec.label}</span>
+                {sec.badgeDot && (
+                  <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
                 )}
-              </span>
-            </div>
-          )}
+              </button>
+            );
+          })}
         </div>
+      </nav>
 
-        {/* 2. Biometric & PIN Unlock */}
-        {snapshot.readOnly && snapshot.account && (() => {
-          const url = webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '');
-          if (!url) return null;
-          return (
-            <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] flex items-center justify-between gap-4">
-              <div>
-                <div className="text-sm font-bold text-slate-900 dark:text-white">
-                  {L('网页保险库', 'Web Vault')}
+      {/* Right Settings Content Pane */}
+      <div className="flex-1 h-full overflow-y-auto p-8">
+        <div className="max-w-2xl mx-auto space-y-5 pb-12">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-2xl bg-blue-600/12 flex items-center justify-center shrink-0">
+              <CurrentSectionIcon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {currentSection.label}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {currentSection.subtitle}
+              </p>
+            </div>
+          </div>
+
+          {/* 1. ACCOUNT SECTION */}
+          {activeSection === 'account' && (
+            <>
+              {snapshot.account && (() => {
+                const acc = snapshot.account;
+                const srvLabel =
+                  acc.server.preset === 'us'
+                    ? 'Bitwarden Cloud (US)'
+                    : acc.server.preset === 'eu'
+                      ? 'Bitwarden Cloud (EU)'
+                      : acc.server.baseUrl || L('自托管服务器', 'Self-Hosted');
+                const srvVer = snapshot.serverVersion || acc.serverVersion || L('未知', 'Unknown');
+                const encVer = snapshot.encryptionVersion === 2 || snapshot.readOnly ? 2 : 1;
+                const lastSyncText = acc.lastSync
+                  ? new Date(acc.lastSync > 1_000_000_000_000 ? acc.lastSync : acc.lastSync * 1000).toLocaleString()
+                  : '—';
+                return (
+                  <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white font-bold flex items-center justify-center shadow-xs shrink-0">
+                        {(acc.name || acc.email).slice(0, 1).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {acc.name || acc.email}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {acc.email}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-[var(--aw-border)] space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-slate-500">{L('服务器', 'Server')}</span>
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">{srvLabel}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-slate-500">{L('服务器版本', 'Server Version')}</span>
+                        <span className="font-medium font-mono text-[11.5px] text-slate-800 dark:text-slate-200">{srvVer}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-slate-500">{L('加密版本', 'Encryption Version')}</span>
+                        <span className={`font-semibold ${encVer === 2 ? 'text-blue-600 dark:text-blue-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                          {encVer === 2
+                            ? L('版本 2 (XAES-256-GCM)', 'Version 2 (XAES-256-GCM)')
+                            : L('版本 1 (AES-256-CBC)', 'Version 1 (AES-256-CBC)')}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-4">
+                        <span className="text-slate-500">{L('上次同步', 'Last Sync')}</span>
+                        <span className="text-slate-600 dark:text-slate-300">{lastSyncText}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {snapshot.readOnly && snapshot.account && (() => {
+                const url = webVaultAddress(snapshot.account.server.preset, snapshot.account.server.baseUrl ?? '');
+                if (!url) return null;
+                return (
+                  <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                        {L('网页保险库', 'Web Vault')}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {L(
+                          '加密附件与账号加密版本迁移可在服务器网页保险库中管理。',
+                          'Use the web vault for encrypted attachments or account encryption migration.',
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void window.asterwarden.openExternal(url)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {L('打开网页保险库', 'Open Web Vault')}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] flex flex-wrap items-center justify-between gap-2">
+                <button
+                  onClick={() => setConfirmAction('clear2fa')}
+                  className={DANGER_BTN_CLS}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  {L('清除本机 2FA 记住令牌', 'Clear Remembered 2FA')}
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={onLock}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {t('lockNow')} ({MOD_SHORT} + L)
+                  </button>
+                  <button
+                    onClick={() => setConfirmAction('logout')}
+                    className={DANGER_BTN_CLS}
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {t('logoutAccount')}
+                  </button>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  {L(
-                    '加密附件与账号加密版本迁移可在服务器网页保险库中管理。',
-                    'Use the web vault for encrypted attachments or account encryption migration.',
+              </div>
+            </>
+          )}
+
+          {/* 2. GENERAL SECTION */}
+          {activeSection === 'general' && (
+            <>
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  {L('语言与外观', 'Language & Appearance')}
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-xs text-slate-500">
+                    {L('界面语言', 'Display Language')}
+                  </span>
+                  <AsterSelect
+                    value={languagePref}
+                    onChange={(v) => void setLanguagePref(v as LanguagePreference)}
+                    options={getLanguageOptions(t('languageAuto'))}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-xs text-slate-500">
+                    {L('外观主题', 'Theme')}
+                  </span>
+                  <AsterSelect
+                    value={themePref}
+                    onChange={(v) => onChangeTheme(v as ThemePreference)}
+                    options={[
+                      { value: 'system', label: t('themeSystem') },
+                      { value: 'dark', label: t('themeDark') },
+                      { value: 'light', label: t('themeLight') },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Keyboard className="w-4 h-4 text-blue-500" />
+                  <span>{L('系统托盘、快捷键与提示音', 'System Tray, Shortcuts & Chimes')}</span>
+                </div>
+                {[
+                  [L('关闭主窗口时最小化到系统托盘常驻', 'Minimize to system tray when closing window'), 'closeToTray'],
+                  [L('开机静默启动到系统托盘（不弹出主窗口）', 'Launch silently in system tray at login'), 'autoLaunch'],
+                  [L('开启 GPU 硬件加速（重启后生效）', 'Enable GPU hardware acceleration (requires restart)'), 'hardwareAcceleration'],
+                ].map(([label, key]) => (
+                  <label key={key} className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <span>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(shellPrefs[key as keyof AppShellPrefs])}
+                      onChange={(e) => {
+                        if (key === 'hardwareAcceleration') setGpuChanged(true);
+                        void updateShellPref({ [key]: e.target.checked });
+                      }}
+                      className="accent-blue-600 w-4 h-4"
+                    />
+                  </label>
+                ))}
+                {gpuChanged && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-600 dark:text-blue-400">
+                    <span>{L('GPU 硬件加速设置已保存，重启桌面端后生效', 'GPU setting saved. Restart to apply.')}</span>
+                    <button
+                      type="button"
+                      onClick={() => void window.asterwarden.relaunchApp()}
+                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                    >
+                      {L('立即重启', 'Restart Now')}
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs text-slate-500">{L('全局 Quick Access 浮窗热键', 'Global Quick Access Shortcut')}</span>
+                  <kbd className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-[var(--aw-border)] font-mono text-xs text-slate-700 dark:text-slate-200">
+                    {formatShortcut(shellPrefs.globalHotkey)}
+                  </kbd>
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--aw-border)]/70">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {L('审批弹窗提示音（SSH 签名 / 设备登录）', 'Approval Prompt Chime (SSH / Device Login)')}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {L('已解锁状态下弹出授权窗时播放轻柔提示音', 'Plays a subtle chime when an approval prompt appears while unlocked')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="w-36">
+                      <AsterSelect
+                        value={shellPrefs.approvalSound || 'soft_chime'}
+                        onChange={(v) => {
+                          const preset = v as ApprovalSoundPreset;
+                          void updateShellPref({ approvalSound: preset });
+                          if (preset !== 'off') playApprovalSound(preset);
+                        }}
+                        options={[
+                          { value: 'soft_chime', label: L('轻柔铃音（默认）', 'Soft Chime') },
+                          { value: 'water_drop', label: L('水滴轻响', 'Water Drop') },
+                          { value: 'subtle_tap', label: L('微弱轻点', 'Subtle Tap') },
+                          { value: 'off', label: L('静音关闭', 'Silent (Off)') },
+                        ]}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={(shellPrefs.approvalSound || 'soft_chime') === 'off'}
+                      onClick={() => playApprovalSound(shellPrefs.approvalSound || 'soft_chime')}
+                      title={L('试听提示音', 'Preview chime')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {L('试听', 'Test')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 3. SECURITY & UNLOCK SECTION */}
+          {activeSection === 'security' && (
+            <>
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Fingerprint className="w-4 h-4 text-blue-500" />
+                  <span>{L('生物识别与 PIN 码快速解锁', 'Biometric & PIN Quick Unlock')}</span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {`${bioAvail?.label || 'Windows Hello'} · ${L('生物识别解锁（系统用户绑定）', 'Biometric Unlock (OS user-bound)')}`}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {bioAvail?.available
+                        ? L(
+                            '硬件生物识别已就绪，可用于桌面端及 Chrome 插件免密解锁',
+                            'Hardware biometrics ready for desktop & Chrome extension unlock',
+                          )
+                        : bioAvail?.reason || L('正在检测硬件状态...', 'Checking hardware...')}
+                    </div>
+                  </div>
+                  <button
+                    onClick={toggleBiometric}
+                    disabled={!bioAvail?.available && !snapshot.biometricEnabled}
+                    className={pillBtn(snapshot.biometricEnabled)}
+                  >
+                    {snapshot.biometricEnabled
+                      ? L('已启用（点击关闭）', 'Enabled (Disable)')
+                      : L('启用生物识别', 'Enable')}
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-[var(--aw-border)] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-1">
+                    <KeyRound className="w-4 h-4 text-slate-400 shrink-0" />
+                    <input
+                      type="password"
+                      value={pinDraft}
+                      onChange={(e) => setPinDraft(e.target.value)}
+                      placeholder={
+                        snapshot.pinEnabled
+                          ? L('输入新 PIN 码以更新（至少 4 位）', 'Enter new PIN (min 4 chars)')
+                          : L('设置本地 PIN 码（Argon2id 加密保护）', 'Set local PIN (Argon2id protected)')
+                      }
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <button
+                    onClick={handleSavePin}
+                    disabled={pinDraft.trim().length < 4}
+                    className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    {L('保存 PIN', 'Save PIN')}
+                  </button>
+                  {snapshot.pinEnabled && (
+                    <button
+                      onClick={handleDisablePin}
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/12 text-rose-500 text-xs font-medium cursor-pointer"
+                    >
+                      {L('清除', 'Clear')}
+                    </button>
                   )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void window.asterwarden.openExternal(url)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0 cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                {L('打开网页保险库', 'Open Web Vault')}
-              </button>
-            </div>
-          );
-        })()}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <Fingerprint className="w-4 h-4 text-blue-500" />
-            <span>{L('生物识别与 PIN 码快速解锁', 'Biometric & PIN Quick Unlock')}</span>
-          </div>
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                {`${bioAvail?.label || 'Windows Hello'} · ${L('生物识别解锁（系统用户绑定）', 'Biometric Unlock (OS user-bound)')}`}
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {bioAvail?.available
-                  ? L(
-                      '硬件生物识别已就绪，可用于桌面端及 Chrome 插件免密解锁',
-                      'Hardware biometrics ready for desktop & Chrome extension unlock',
-                    )
-                  : bioAvail?.reason || L('正在检测硬件状态...', 'Checking hardware...')}
-              </div>
-            </div>
-            <button
-              onClick={toggleBiometric}
-              disabled={!bioAvail?.available && !snapshot.biometricEnabled}
-              className={pillBtn(snapshot.biometricEnabled)}
-            >
-              {snapshot.biometricEnabled
-                ? L('已启用（点击关闭）', 'Enabled (Disable)')
-                : L('启用生物识别', 'Enable')}
-            </button>
-          </div>
 
-          <div className="pt-3 border-t border-[var(--aw-border)] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-1">
-              <KeyRound className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                type="password"
-                value={pinDraft}
-                onChange={(e) => setPinDraft(e.target.value)}
-                placeholder={
-                  snapshot.pinEnabled
-                    ? L('输入新 PIN 码以更新（至少 4 位）', 'Enter new PIN (min 4 chars)')
-                    : L('设置本地 PIN 码（Argon2id 加密保护）', 'Set local PIN (Argon2id protected)')
-                }
-                className="flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
-              />
-            </div>
-            <button
-              onClick={handleSavePin}
-              disabled={pinDraft.trim().length < 4}
-              className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
-            >
-              {L('保存 PIN', 'Save PIN')}
-            </button>
-            {snapshot.pinEnabled && (
-              <button
-                onClick={handleDisablePin}
-                className="px-3 py-1.5 rounded-xl bg-rose-500/12 text-rose-500 text-xs font-medium cursor-pointer"
-              >
-                {L('清除', 'Clear')}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* 3. System Tray, OS Lock & Global Quick Access */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <Keyboard className="w-4 h-4 text-blue-500" />
-            <span>{L('系统托盘、锁屏保护与全局快速访问', 'System Tray, Screen Lock & Quick Access')}</span>
-          </div>
-          {[
-            [L('关闭主窗口时最小化到系统托盘常驻', 'Minimize to system tray when closing window'), 'closeToTray'],
-            [
-              IS_MAC
-                ? L('系统锁屏或休眠时自动清零锁定', 'Auto-lock on screen lock or sleep')
-                : L('系统锁屏 (Win + L) 或休眠时自动清零锁定', 'Auto-lock on screen lock (Win + L) or sleep'),
-              'lockOnSleep',
-            ],
-            [L('开机静默启动到系统托盘（不弹出主窗口）', 'Launch silently in system tray at login'), 'autoLaunch'],
-            [L('开启 GPU 硬件加速（重启后生效）', 'Enable GPU hardware acceleration (requires restart)'), 'hardwareAcceleration'],
-          ].map(([label, key]) => (
-            <label key={key} className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <span>{label}</span>
-              <input
-                type="checkbox"
-                checked={Boolean(shellPrefs[key as keyof AppShellPrefs])}
-                onChange={(e) => {
-                  if (key === 'hardwareAcceleration') setGpuChanged(true);
-                  void updateShellPref({ [key]: e.target.checked });
-                }}
-                className="accent-blue-600 w-4 h-4"
-              />
-            </label>
-          ))}
-          {gpuChanged && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-600 dark:text-blue-400">
-              <span>{L('GPU 硬件加速设置已保存，重启桌面端后生效', 'GPU setting saved. Restart to apply.')}</span>
-              <button
-                type="button"
-                onClick={() => void window.asterwarden.relaunchApp()}
-                className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
-              >
-                {L('立即重启', 'Restart Now')}
-              </button>
-            </div>
-          )}
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-xs text-slate-500">{L('全局 Quick Access 浮窗热键', 'Global Quick Access Shortcut')}</span>
-            <kbd className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-[var(--aw-border)] font-mono text-xs text-slate-700 dark:text-slate-200">
-              {formatShortcut(shellPrefs.globalHotkey)}
-            </kbd>
-          </div>
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--aw-border)]/70">
-            <div>
-              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                {L('审批弹窗提示音（SSH 签名 / 设备登录）', 'Approval Prompt Chime (SSH / Device Login)')}
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {L('已解锁状态下弹出授权窗时播放轻柔提示音', 'Plays a subtle chime when an approval prompt appears while unlocked')}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="w-36">
-                <AsterSelect
-                  value={shellPrefs.approvalSound || 'soft_chime'}
-                  onChange={(v) => {
-                    const preset = v as ApprovalSoundPreset;
-                    void updateShellPref({ approvalSound: preset });
-                    if (preset !== 'off') playApprovalSound(preset);
-                  }}
-                  options={[
-                    { value: 'soft_chime', label: L('轻柔铃音（默认）', 'Soft Chime') },
-                    { value: 'water_drop', label: L('水滴轻响', 'Water Drop') },
-                    { value: 'subtle_tap', label: L('微弱轻点', 'Subtle Tap') },
-                    { value: 'off', label: L('静音关闭', 'Silent (Off)') },
-                  ]}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={(shellPrefs.approvalSound || 'soft_chime') === 'off'}
-                onClick={() => playApprovalSound(shellPrefs.approvalSound || 'soft_chime')}
-                title={L('试听提示音', 'Preview chime')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Volume2 className="w-3.5 h-3.5" />
-                {L('试听', 'Test')}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* 4. Built-in SSH Agent */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-              <Terminal className="w-4 h-4 text-amber-500" />
-              <span>{L('内置 OpenSSH Agent（弹窗确认签名）', 'Built-in OpenSSH Agent (Approval Prompt)')}</span>
-            </div>
-            <button onClick={toggleSshAgent} className={pillBtn(snapshot.sshAgent.enabled)}>
-              {snapshot.sshAgent.enabled ? L('运行中（点击停止）', 'Running (Stop)') : L('启用 SSH Agent', 'Enable SSH Agent')}
-            </button>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {L(
-              '开启后，密码库内所有已解锁的 SSH 密钥自动托管给 git / ssh；每次签名均由桌面端弹窗确认，私钥永不进剪贴板。',
-              'Serves unlocked SSH keys to git/ssh with desktop approval prompts on every sign request. Private keys never touch the clipboard.',
-            )}
-          </p>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] flex items-center justify-between gap-2">
-            <code className="text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
-              $env:SSH_AUTH_SOCK = "{snapshot.sshAgent.endpoint}"
-            </code>
-            <button
-              onClick={() =>
-                onCopy(`$env:SSH_AUTH_SOCK = "${snapshot.sshAgent.endpoint}"`, 'PowerShell SSH_AUTH_SOCK')
-              }
-              className="text-xs text-blue-600 dark:text-blue-400 font-medium shrink-0 cursor-pointer"
-            >
-              {L('复制命令', 'Copy')}
-            </button>
-          </div>
-        </div>
-
-        {/* 4.5. Bundled aw CLI Integration */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-              <Terminal className="w-4 h-4 text-emerald-500" />
-              <span>{L('命令行工具 (aw CLI)', 'Command-Line Tool (aw CLI)')}</span>
-            </div>
-            <button
-              onClick={toggleCliInstall}
-              disabled={cliBusy || !cliStatus?.available}
-              className={`${pillBtn(Boolean(cliStatus?.installedInPath))} disabled:opacity-50 disabled:cursor-not-allowed`}
-            >
-              {cliBusy
-                ? L('处理中…', 'Working…')
-                : !cliStatus?.available
-                  ? L('未检测到内置 aw', 'aw Binary Not Found')
-                  : cliStatus.installedInPath
-                    ? L('已加入 PATH（点击移除）', 'In PATH (Remove)')
-                    : L('安装 aw 到终端 PATH', 'Install aw in PATH')}
-            </button>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {L(
-              '安装后可在任意终端直接运行 aw 命令，自动通过本地鉴权 IPC 复用桌面端已解锁状态（免重输主密码），支持 aw run 内存密钥注入与钱包生成。',
-              'Exposes the bundled aw CLI in your terminal PATH. Automatically reuses the unlocked desktop vault via authenticated local IPC with zero password re-entry.',
-            )}
-          </p>
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <code className="block text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
-                aw status
-              </code>
-              {cliStatus?.installTarget && (
-                <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                  {cliStatus.installedInPath
-                    ? `${L('PATH 目录 / 链接', 'PATH / Link')}: ${cliStatus.installTarget}`
-                    : `${L('内置位置', 'Bundled at')}: ${cliStatus.binaryPath}`}
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Lock className="w-4 h-4 text-blue-500" />
+                  <span>{L('自动锁定与剪贴板保护', 'Auto-Lock & Clipboard Protection')}</span>
                 </div>
-              )}
-            </div>
-            <button
-              onClick={() => onCopy('aw status', 'aw status')}
-              className="text-xs text-blue-600 dark:text-blue-400 font-medium shrink-0 cursor-pointer"
-            >
-              {L('复制命令', 'Copy')}
-            </button>
-          </div>
-        </div>
-
-        {/* 5. Chrome Extension Native Messaging Pairing */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <Chrome className="w-4 h-4 text-blue-500" />
-            <span>{L('Chrome / Edge 插件生物识别联动 (Native Messaging)', 'Chrome / Edge Biometric Pairing (Native Messaging)')}</span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {L(
-              '注册本地 Native Messaging 宿主后，Chrome 插件可直接复用桌面端的 Windows Hello 解锁状态，无需在浏览器重复输入主密码。',
-              'Registers the local Native Messaging host so the browser extension can unlock via desktop biometrics.',
-            )}
-          </p>
-          <div className="flex gap-2">
-            <input
-              value={extIdDraft}
-              onChange={(e) => setExtIdDraft(e.target.value)}
-              placeholder={L('粘贴 Chrome 插件 ID（在 chrome://extensions 查看）', 'Paste Chrome Extension ID from chrome://extensions')}
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white font-mono"
-            />
-            <button
-              onClick={handleInstallNativeMessaging}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
-            >
-              {L('一键配对注册', 'Pair Extension')}
-            </button>
-          </div>
-        </div>
-
-        {/* 6. Export & Import (Icons fixed: Upload = Export OUT, Download = Import IN) */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white">
-                {L('数据备份、导出与导入', 'Backup, Export & Import')}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {L(
-                  '支持 Bitwarden 加密/明文 JSON、Bitwarden CSV、1Password (.1pux / CSV) 与 Chrome CSV',
-                  'Supports Bitwarden Encrypted/Plain JSON, Bitwarden CSV, 1Password (.1pux / CSV) & Chrome CSV',
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-xs text-slate-500">{L('空闲自动锁定', 'Auto-Lock Timeout')}</span>
+                  <AsterSelect
+                    value={String(autoLockMins)}
+                    onChange={(v) => onChangeAutoLockMins(Number(v))}
+                    options={[
+                      { value: '-1', label: L('立即（关闭窗口时）', 'Immediately (on close)') },
+                      { value: '5', label: L('5 分钟', '5 min') },
+                      { value: '15', label: L('15 分钟', '15 min') },
+                      { value: '30', label: L('30 分钟', '30 min') },
+                      { value: '60', label: L('1 小时', '1 hour') },
+                      { value: '120', label: L('2 小时', '2 hours') },
+                      { value: '240', label: L('4 小时', '4 hours') },
+                      { value: '0', label: L('永不按时间锁定', 'Never (no timer)') },
+                    ]}
+                  />
+                </div>
+                <label className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <span>
+                    {IS_MAC
+                      ? L('系统锁屏或休眠时自动清零锁定', 'Auto-lock on screen lock or sleep')
+                      : L('系统锁屏 (Win + L) 或休眠时自动清零锁定', 'Auto-lock on screen lock (Win + L) or sleep')}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(shellPrefs.lockOnSleep)}
+                    onChange={(e) => void updateShellPref({ lockOnSleep: e.target.checked })}
+                    className="accent-blue-600 w-4 h-4"
+                  />
+                </label>
+                {autoLockMins === 0 && !shellPrefs.lockOnSleep && (
+                  <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                    <span>
+                      {L(
+                        '已同时关闭定时锁定与系统锁屏锁定，密码库将保持解锁直至手动锁定或退出应用。',
+                        'Both idle timer and OS lock-screen auto-lock are disabled. Your vault will stay unlocked until you lock or quit manually.',
+                      )}
+                    </span>
+                  </div>
                 )}
+                <div className="flex items-center justify-between gap-4 pt-2 border-t border-[var(--aw-border)]/70">
+                  <span className="text-xs text-slate-500">{L('剪贴板自动清空', 'Clear Clipboard After')}</span>
+                  <AsterSelect
+                    value={String(clipboardClearSecs)}
+                    onChange={(v) => onChangeClipboardSecs(Number(v))}
+                    options={[
+                      { value: '15', label: L('15 秒', '15s') },
+                      { value: '30', label: L('30 秒', '30s') },
+                      { value: '60', label: L('60 秒', '60s') },
+                      { value: '0', label: L('不清除', 'Never') },
+                    ]}
+                  />
+                </div>
               </div>
-            </div>
-            <button
-              onClick={() => setShowExportModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              {L('导出密码库', 'Export Vault')}
-            </button>
-          </div>
-          <div className="flex items-center gap-2 pt-3 border-t border-[var(--aw-border)]">
-            <input
-              type="password"
-              value={importPwd}
-              onChange={(e) => setImportPwd(e.target.value)}
-              placeholder={L('若导入加密 JSON，请先填解密密码（明文留空）', 'Password if importing encrypted JSON (leave blank for plain)')}
-              className="flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
-            />
-            <button
-              onClick={handleImport}
-              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {L('导入密码库', 'Import Vault')}
-            </button>
-          </div>
-        </div>
+            </>
+          )}
 
-        {/* Export Format Picker Modal */}
-        {showExportModal && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
-            onClick={() => setShowExportModal(false)}
-          >
-            <div
-              className="w-full max-w-md rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] shadow-2xl p-5 space-y-4"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {L('选择导出格式', 'Choose Export Format')}
-                </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  {L('明文格式请妥善保管，用完后及时删除', 'Handle plain-text exports carefully and delete after use')}
+          {/* 4. INTEGRATIONS & DEVELOPER SECTION */}
+          {activeSection === 'integrations' && (
+            <>
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Chrome className="w-4 h-4 text-blue-500" />
+                  <span>{L('Chrome / Edge 插件生物识别联动 (Native Messaging)', 'Chrome / Edge Biometric Pairing (Native Messaging)')}</span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {L(
+                    '注册本地 Native Messaging 宿主后，Chrome 插件可直接复用桌面端的 Windows Hello 解锁状态，无需在浏览器重复输入主密码。',
+                    'Registers the local Native Messaging host so the browser extension can unlock via desktop biometrics.',
+                  )}
                 </p>
+                <div className="flex gap-2">
+                  <input
+                    value={extIdDraft}
+                    onChange={(e) => setExtIdDraft(e.target.value)}
+                    placeholder={L('粘贴 Chrome 插件 ID（在 chrome://extensions 查看）', 'Paste Chrome Extension ID from chrome://extensions')}
+                    className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white font-mono"
+                  />
+                  <button
+                    onClick={handleInstallNativeMessaging}
+                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
+                  >
+                    {L('一键配对注册', 'Pair Extension')}
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                {(
-                  [
-                    [
-                      'encrypted_json',
-                      L('Bitwarden 加密 JSON（推荐）', 'Bitwarden Encrypted JSON (Recommended)'),
-                      L('使用自定义密码加密，安全备份全部字段', 'Password-encrypted full vault backup'),
-                    ],
-                    [
-                      'json',
-                      L('Bitwarden JSON（明文）', 'Bitwarden JSON (Plain)'),
-                      L('完整保留所有项目、自定义字段与文件夹', 'Preserves all items, fields & folders'),
-                    ],
-                    [
-                      'csv',
-                      'Bitwarden CSV',
-                      L('通用 Bitwarden 标准 CSV 表格格式', 'Standard Bitwarden CSV format'),
-                    ],
-                    [
-                      '1pux',
-                      '1Password (.1pux)',
-                      L('1Password 官方完整导出格式（含 TOTP / 卡片 / 笔记 / 文件夹）', 'Native 1Password .1pux archive (full fields & TOTP)'),
-                    ],
-                    [
-                      '1password_csv',
-                      '1Password CSV',
-                      L('兼容 1Password CSV 导入格式', 'Compatible with 1Password CSV import'),
-                    ],
-                    [
-                      'chrome_csv',
-                      'Chrome / Edge CSV',
-                      L('兼容主流浏览器密码导入', 'Compatible with Chrome / Edge browsers'),
-                    ],
-                  ] as const
-                ).map(([fmt, title, desc]) => {
-                  const active = exportFormat === fmt;
-                  return (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => setExportFormat(fmt)}
-                      className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer flex items-center gap-2.5 ${
-                        active
-                          ? 'bg-blue-600/10 border-blue-500 text-slate-900 dark:text-white'
-                          : 'bg-slate-50 dark:bg-[#0d131f] border-[var(--aw-border)] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <span
-                        className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
-                          active ? 'border-blue-600 bg-blue-600' : 'border-slate-400'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">{title}</div>
-                        <div className="text-[10.5px] text-slate-400">{desc}</div>
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                    <Terminal className="w-4 h-4 text-amber-500" />
+                    <span>{L('内置 OpenSSH Agent（弹窗确认签名）', 'Built-in OpenSSH Agent (Approval Prompt)')}</span>
+                  </div>
+                  <button onClick={toggleSshAgent} className={pillBtn(snapshot.sshAgent.enabled)}>
+                    {snapshot.sshAgent.enabled ? L('运行中（点击停止）', 'Running (Stop)') : L('启用 SSH Agent', 'Enable SSH Agent')}
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {L(
+                    '开启后，密码库内所有已解锁的 SSH 密钥自动托管给 git / ssh；每次签名均由桌面端弹窗确认，私钥永不进剪贴板。',
+                    'Serves unlocked SSH keys to git/ssh with desktop approval prompts on every sign request. Private keys never touch the clipboard.',
+                  )}
+                </p>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] flex items-center justify-between gap-2">
+                  <code className="text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
+                    $env:SSH_AUTH_SOCK = "{snapshot.sshAgent.endpoint}"
+                  </code>
+                  <button
+                    onClick={() =>
+                      onCopy(`$env:SSH_AUTH_SOCK = "${snapshot.sshAgent.endpoint}"`, 'PowerShell SSH_AUTH_SOCK')
+                    }
+                    className="text-xs text-blue-600 dark:text-blue-400 font-medium shrink-0 cursor-pointer"
+                  >
+                    {L('复制命令', 'Copy')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                    <Terminal className="w-4 h-4 text-emerald-500" />
+                    <span>{L('命令行工具 (aw CLI)', 'Command-Line Tool (aw CLI)')}</span>
+                  </div>
+                  <button
+                    onClick={toggleCliInstall}
+                    disabled={cliBusy || !cliStatus?.available}
+                    className={`${pillBtn(Boolean(cliStatus?.installedInPath))} disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    {cliBusy
+                      ? L('处理中…', 'Working…')
+                      : !cliStatus?.available
+                        ? L('未检测到内置 aw', 'aw Binary Not Found')
+                        : cliStatus.installedInPath
+                          ? L('已加入 PATH（点击移除）', 'In PATH (Remove)')
+                          : L('安装 aw 到终端 PATH', 'Install aw in PATH')}
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {L(
+                    '安装后可在任意终端直接运行 aw 命令，自动通过本地鉴权 IPC 复用桌面端已解锁状态（免重输主密码），支持 aw run 内存密钥注入与钱包生成。',
+                    'Exposes the bundled aw CLI in your terminal PATH. Automatically reuses the unlocked desktop vault via authenticated local IPC with zero password re-entry.',
+                  )}
+                </p>
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <code className="block text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
+                      aw status
+                    </code>
+                    {cliStatus?.installTarget && (
+                      <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                        {cliStatus.installedInPath
+                          ? `${L('PATH 目录 / 链接', 'PATH / Link')}: ${cliStatus.installTarget}`
+                          : `${L('内置位置', 'Bundled at')}: ${cliStatus.binaryPath}`}
                       </div>
-                    </button>
-                  );
-                })}
+                    )}
+                  </div>
+                  <button
+                    onClick={() => onCopy('aw status', 'aw status')}
+                    className="text-xs text-blue-600 dark:text-blue-400 font-medium shrink-0 cursor-pointer"
+                  >
+                    {L('复制命令', 'Copy')}
+                  </button>
+                </div>
               </div>
+            </>
+          )}
 
-              {exportFormat === 'encrypted_json' && (
-                <input
-                  type="password"
-                  value={exportPwd}
-                  onChange={(e) => setExportPwd(e.target.value)}
-                  placeholder={L('设置导出加密密码（至少 4 位）', 'Set export encryption password (4+ chars)')}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
-                />
-              )}
-
-              <div className="flex justify-end gap-2 pt-1">
+          {/* 5. DATA & BACKUP SECTION */}
+          {activeSection === 'data' && (
+            <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    {L('数据备份、导出与导入', 'Backup, Export & Import')}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {L(
+                      '支持 Bitwarden 加密/明文 JSON、Bitwarden CSV、1Password (.1pux / CSV) 与 Chrome CSV',
+                      'Supports Bitwarden Encrypted/Plain JSON, Bitwarden CSV, 1Password (.1pux / CSV) & Chrome CSV',
+                    )}
+                  </div>
+                </div>
                 <button
-                  type="button"
-                  onClick={() => setShowExportModal(false)}
-                  className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
-                >
-                  {L('取消', 'Cancel')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExport(exportFormat)}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                  onClick={() => setShowExportModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  {L('开始导出', 'Export')}
+                  {L('导出密码库', 'Export Vault')}
+                </button>
+              </div>
+              <div className="flex items-center gap-2 pt-3 border-t border-[var(--aw-border)]">
+                <input
+                  type="password"
+                  value={importPwd}
+                  onChange={(e) => setImportPwd(e.target.value)}
+                  placeholder={L('若导入加密 JSON，请先填解密密码（明文留空）', 'Password if importing encrypted JSON (leave blank for plain)')}
+                  className="flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
+                />
+                <button
+                  onClick={handleImport}
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {L('导入密码库', 'Import Vault')}
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* 6.5. About & Software Updates (Plan A: Static Manifest + SHA-256 Verified Install) */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-              <ShieldCheck className="w-4 h-4 text-blue-500" />
-              <span>{L('版本信息与软件更新', 'Version & Software Updates')}</span>
-            </div>
-            {updateState?.hasUpdate ? (
-              <button
-                onClick={() => onOpenUpdateModal?.()}
-                className="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
-              >
-                <span className="w-2 h-2 rounded-full bg-rose-400" />
-                {`${L('发现新版本', 'Update available')} v${updateState.latestVersion}`}
-              </button>
-            ) : (
-              <button
-                onClick={() => void handleManualCheckUpdates()}
-                disabled={checkingUpdate}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0 disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                {checkingUpdate ? L('检查中…', 'Checking…') : L('检查更新', 'Check for Updates')}
-              </button>
-            )}
-          </div>
+          {/* 6. ABOUT SECTION */}
+          {activeSection === 'about' && (
+            <>
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                    <ShieldCheck className="w-4 h-4 text-blue-500" />
+                    <span>{L('版本信息与软件更新', 'Version & Software Updates')}</span>
+                  </div>
+                  {updateState?.hasUpdate ? (
+                    <button
+                      onClick={() => onOpenUpdateModal?.()}
+                      className="relative inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      <span className="w-2 h-2 rounded-full bg-rose-400" />
+                      {`${L('发现新版本', 'Update available')} v${updateState.latestVersion}`}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => void handleManualCheckUpdates()}
+                      disabled={checkingUpdate}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                      {checkingUpdate ? L('检查中…', 'Checking…') : L('检查更新', 'Check for Updates')}
+                    </button>
+                  )}
+                </div>
 
-          <div className="space-y-1">
-            {[
-              [
-                L('客户端版本', 'Client Version'),
-                `Desktop v${versionInfo?.appVersion || '1.1.0'}`,
-              ],
-              [
-                L('Rust 核心版本', 'Rust Core Version'),
-                `Core v${versionInfo?.coreVersion || '1.1.0'}`,
-              ],
-              [
-                L('服务端兼容版本', 'Server Compatibility'),
-                `${snapshot.serverVersion || L('未连接', 'Not connected')} · ${
-                  snapshot.encryptionVersion === 2 || snapshot.readOnly ? 'V2' : 'V1'
-                } (${versionInfo?.protocolSupport || 'Bitwarden V1 & V2'})`,
-              ],
-            ].map(([k, v]) => (
+                <div className="space-y-1">
+                  {[
+                    [
+                      L('客户端版本', 'Client Version'),
+                      `Desktop v${versionInfo?.appVersion || '1.1.0'}`,
+                    ],
+                    [
+                      L('Rust 核心版本', 'Rust Core Version'),
+                      `Core v${versionInfo?.coreVersion || '1.1.0'}`,
+                    ],
+                    [
+                      L('服务端兼容版本', 'Server Compatibility'),
+                      `${snapshot.serverVersion || L('未连接', 'Not connected')} · ${
+                        snapshot.encryptionVersion === 2 || snapshot.readOnly ? 'V2' : 'V1'
+                      } (${versionInfo?.protocolSupport || 'Bitwarden V1 & V2'})`,
+                    ],
+                  ].map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="flex items-start justify-between gap-4 py-1 border-b border-[var(--aw-border)]/60 last:border-0"
+                    >
+                      <span className="text-slate-400 shrink-0">{k}</span>
+                      <span className="text-right text-slate-700 dark:text-slate-200 font-mono text-[11px] break-all">
+                        {v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pt-2 border-t border-[var(--aw-border)]/60">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {L('自动检查新版本', 'Automatically check for updates')}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {L(
+                        '仅匿名拉取静态版本清单并强制校验 SHA-256，不上传任何账号或设备数据',
+                        'Anonymously fetches static version metadata and enforces SHA-256 verification before install',
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() =>
+                      void updateShellPref({ autoCheckUpdates: shellPrefs.autoCheckUpdates === false })
+                    }
+                    className={pillBtn(shellPrefs.autoCheckUpdates !== false)}
+                  >
+                    {shellPrefs.autoCheckUpdates !== false ? L('已开启', 'On') : L('已关闭', 'Off')}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-3 border-t border-[var(--aw-border)]/60">
+                  <button
+                    type="button"
+                    onClick={() => void window.asterwarden.openExternal('https://www.asterwarden.com')}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-[var(--aw-border)] text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Globe className="w-4 h-4 text-blue-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {L('官方网站', 'Official Website')}
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 font-mono truncate">
+                          asterwarden.com
+                        </div>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void window.asterwarden.openExternal('https://github.com/AsterWardenCom/asterwarden')
+                    }
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-[var(--aw-border)] text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Terminal className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {L('GitHub 仓库', 'GitHub Repository')}
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 font-mono truncate">
+                          AsterWardenCom/asterwarden
+                        </div>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-2.5 text-xs">
+                <div className="text-sm font-bold text-slate-900 dark:text-white mb-1">
+                  {L('零知识本地存储与独立进程安全架构', 'Zero-Knowledge Storage & Process Isolation')}
+                </div>
+                {[
+                  [
+                    L('安全进程隔离', 'Process Isolation'),
+                    L(
+                      '独立原生 Rust 引擎进程 (asterwarden-engine)，密钥不进入 Electron / V8 堆',
+                      'Isolated native Rust engine (asterwarden-engine); keys never enter Electron / V8 heap',
+                    ),
+                  ],
+                  [L('本地数据库路径', 'Local Database'), snapshot.dbPath],
+                  [
+                    L('密文协议', 'Cipher Protocol'),
+                    snapshot.encryptionVersion === 2 || snapshot.readOnly
+                      ? L(
+                          'Bitwarden V2 (XAES-256-GCM + COSE) · 100% 兼容官方与 Vaultwarden',
+                          'Bitwarden V2 (XAES-256-GCM + COSE) · Full Bitwarden / Vaultwarden parity',
+                        )
+                      : L(
+                          'Bitwarden Type 2 (AES-256-CBC + HMAC-SHA256) · 100% 兼容官方与 Vaultwarden',
+                          'Bitwarden Type 2 (AES-256-CBC + HMAC-SHA256) · Full Bitwarden / Vaultwarden parity',
+                        ),
+                  ],
+                  [
+                    L('令牌 & 生物识别保护', 'Token & Biometric Key'),
+                    L('Windows DPAPI (CryptProtectData) 绑定当前系统用户加密', 'OS user-bound key protection (DPAPI / Keychain)'),
+                  ],
+                  [
+                    L('内存清零策略', 'Memory Zeroization'),
+                    L('ZeroizeOnDrop + 锁定/休眠/锁屏即时覆写清零全部明文与密钥', 'ZeroizeOnDrop + instant wipe on lock/sleep/screen-lock'),
+                  ],
+                  [
+                    L('实时推送同步', 'Real-Time Sync'),
+                    snapshot.syncStatus.realtimeConnected
+                      ? L('SignalR WebSocket 已实时连接', 'SignalR WebSocket connected')
+                      : L('已启用后台乐观同步队列', 'Background optimistic sync queue active'),
+                  ],
+                ].map(([k, v]) => (
+                  <div key={k} className="flex items-start justify-between gap-4 py-1 border-b border-[var(--aw-border)]/60 last:border-0">
+                    <span className="text-slate-400 shrink-0">{k}</span>
+                    <span className="text-right text-slate-700 dark:text-slate-200 font-mono text-[11px] break-all">
+                      {v}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Export Format Picker Modal */}
+          {showExportModal && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+              onClick={() => setShowExportModal(false)}
+            >
               <div
-                key={k}
-                className="flex items-start justify-between gap-4 py-1 border-b border-[var(--aw-border)]/60 last:border-0"
+                className="w-full max-w-md rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] shadow-2xl p-5 space-y-4"
+                onClick={(e) => e.stopPropagation()}
               >
-                <span className="text-slate-400 shrink-0">{k}</span>
-                <span className="text-right text-slate-700 dark:text-slate-200 font-mono text-[11px] break-all">
-                  {v}
-                </span>
-              </div>
-            ))}
-          </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {L('选择导出格式', 'Choose Export Format')}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {L('明文格式请妥善保管，用完后及时删除', 'Handle plain-text exports carefully and delete after use')}
+                  </p>
+                </div>
 
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-[var(--aw-border)]/60">
-            <div>
-              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                {L('自动检查新版本', 'Automatically check for updates')}
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {L(
-                  '仅匿名拉取静态版本清单并强制校验 SHA-256，不上传任何账号或设备数据',
-                  'Anonymously fetches static version metadata and enforces SHA-256 verification before install',
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      [
+                        'encrypted_json',
+                        L('Bitwarden 加密 JSON（推荐）', 'Bitwarden Encrypted JSON (Recommended)'),
+                        L('使用自定义密码加密，安全备份全部字段', 'Password-encrypted full vault backup'),
+                      ],
+                      [
+                        'json',
+                        L('Bitwarden JSON（明文）', 'Bitwarden JSON (Plain)'),
+                        L('完整保留所有项目、自定义字段与文件夹', 'Preserves all items, fields & folders'),
+                      ],
+                      [
+                        'csv',
+                        'Bitwarden CSV',
+                        L('通用 Bitwarden 标准 CSV 表格格式', 'Standard Bitwarden CSV format'),
+                      ],
+                      [
+                        '1pux',
+                        '1Password (.1pux)',
+                        L('1Password 官方完整导出格式（含 TOTP / 卡片 / 笔记 / 文件夹）', 'Native 1Password .1pux archive (full fields & TOTP)'),
+                      ],
+                      [
+                        '1password_csv',
+                        '1Password CSV',
+                        L('兼容 1Password CSV 导入格式', 'Compatible with 1Password CSV import'),
+                      ],
+                      [
+                        'chrome_csv',
+                        'Chrome / Edge CSV',
+                        L('兼容主流浏览器密码导入', 'Compatible with Chrome / Edge browsers'),
+                      ],
+                    ] as const
+                  ).map(([fmt, title, desc]) => {
+                    const active = exportFormat === fmt;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setExportFormat(fmt)}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border transition cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-blue-600/10 border-blue-500 text-slate-900 dark:text-white'
+                            : 'bg-slate-50 dark:bg-[#0d131f] border-[var(--aw-border)] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
+                            active ? 'border-blue-600 bg-blue-600' : 'border-slate-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold">{title}</div>
+                          <div className="text-[10.5px] text-slate-400">{desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {exportFormat === 'encrypted_json' && (
+                  <input
+                    type="password"
+                    value={exportPwd}
+                    onChange={(e) => setExportPwd(e.target.value)}
+                    placeholder={L('设置导出加密密码（至少 4 位）', 'Set export encryption password (4+ chars)')}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
+                  />
                 )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowExportModal(false)}
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    {L('取消', 'Cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExport(exportFormat)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {L('开始导出', 'Export')}
+                  </button>
+                </div>
               </div>
             </div>
-            <button
-              onClick={() =>
-                void updateShellPref({ autoCheckUpdates: shellPrefs.autoCheckUpdates === false })
-              }
-              className={pillBtn(shellPrefs.autoCheckUpdates !== false)}
-            >
-              {shellPrefs.autoCheckUpdates !== false ? L('已开启', 'On') : L('已关闭', 'Off')}
-            </button>
-          </div>
-        </div>
+          )}
 
-        {/* 7. Zero-Knowledge Security Architecture Transparency Card */}
-        <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-2.5 text-xs">
-          <div className="text-sm font-bold text-slate-900 dark:text-white mb-1">
-            {L('零知识本地存储与独立进程安全架构', 'Zero-Knowledge Storage & Process Isolation')}
-          </div>
-          {[
-            [
-              L('安全进程隔离', 'Process Isolation'),
-              L(
-                '独立原生 Rust 引擎进程 (asterwarden-engine)，密钥不进入 Electron / V8 堆',
-                'Isolated native Rust engine (asterwarden-engine); keys never enter Electron / V8 heap',
-              ),
-            ],
-            [L('本地数据库路径', 'Local Database'), snapshot.dbPath],
-            [
-              L('密文协议', 'Cipher Protocol'),
-              L(
-                'Bitwarden Type 2 (AES-256-CBC + HMAC-SHA256) · 100% 兼容官方与 Vaultwarden',
-                'Bitwarden Type 2 (AES-256-CBC + HMAC-SHA256) · Full Bitwarden / Vaultwarden parity',
-              ),
-            ],
-            [
-              L('令牌 & 生物识别保护', 'Token & Biometric Key'),
-              L('Windows DPAPI (CryptProtectData) 绑定当前系统用户加密', 'OS user-bound key protection (DPAPI / Keychain)'),
-            ],
-            [
-              L('内存清零策略', 'Memory Zeroization'),
-              L('ZeroizeOnDrop + 锁定/休眠/锁屏即时覆写清零全部明文与密钥', 'ZeroizeOnDrop + instant wipe on lock/sleep/screen-lock'),
-            ],
-            [
-              L('实时推送同步', 'Real-Time Sync'),
-              snapshot.syncStatus.realtimeConnected
-                ? L('SignalR WebSocket 已实时连接', 'SignalR WebSocket connected')
-                : L('已启用后台乐观同步队列', 'Background optimistic sync queue active'),
-            ],
-          ].map(([k, v]) => (
-            <div key={k} className="flex items-start justify-between gap-4 py-1 border-b border-[var(--aw-border)]/60 last:border-0">
-              <span className="text-slate-400 shrink-0">{k}</span>
-              <span className="text-right text-slate-700 dark:text-slate-200 font-mono text-[11px] break-all">
-                {v}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        {/* Danger Zone (Unified Rose Danger Style + Double Confirmation!) */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            onClick={() => setConfirmAction('clear2fa')}
-            className={DANGER_BTN_CLS}
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            {L('清除本机 2FA 记住令牌', 'Clear Remembered 2FA')}
-          </button>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={onLock}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              {t('lockNow')} ({MOD_SHORT} + L)
-            </button>
-            <button
-              onClick={() => setConfirmAction('logout')}
-              className={DANGER_BTN_CLS}
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              {t('logoutAccount')}
-            </button>
-          </div>
-        </div>
-
-        <ConfirmDialog
-          open={confirmAction !== null}
-          title={
-            confirmAction === 'clear2fa'
-              ? L('清除本机 2FA 记住令牌', 'Clear Remembered 2FA Token')
-              : L('退出当前账号', 'Sign Out')
-          }
-          description={
-            confirmAction === 'clear2fa'
-              ? L(
-                  '清除后，下次在这台电脑登录此账号时，服务器将重新要求进行两步验证。',
-                  'Next time you sign in on this device, the server will require two-step verification again.',
-                )
-              : snapshot.syncStatus.pendingCount
-                ? `${L('未上传的修改', 'Pending changes')}: ${snapshot.syncStatus.pendingCount}. ${L('退出会丢失这些修改并清除本机缓存和解锁设置，建议先同步。', 'Signing out will lose these changes and clear the local cache and unlock settings. Sync first to keep your changes.')}`
-                : L(
-                    '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
-                    'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
-                  )
-          }
-          confirmLabel={
-            confirmAction === 'clear2fa' ? L('确认清除', 'Clear Token') : L('确认退出', 'Sign Out')
-          }
-          onCancel={() => setConfirmAction(null)}
-          onConfirm={async () => {
-            const act = confirmAction;
-            setConfirmAction(null);
-            if (act === 'clear2fa') {
-              try {
-                await window.asterwarden.invoke('clear_remembered_2fa');
-                onToast(L('已清除本机记住的 2FA 信任令牌', 'Cleared remembered 2FA device token'));
-              } catch (e) {
-                onToast(String(e));
-              }
-            } else if (act === 'logout') {
-              onLogout();
+          <ConfirmDialog
+            open={confirmAction !== null}
+            title={
+              confirmAction === 'clear2fa'
+                ? L('清除本机 2FA 记住令牌', 'Clear Remembered 2FA Token')
+                : L('退出当前账号', 'Sign Out')
             }
-          }}
-        />
+            description={
+              confirmAction === 'clear2fa'
+                ? L(
+                    '清除后，下次在这台电脑登录此账号时，服务器将重新要求进行两步验证。',
+                    'Next time you sign in on this device, the server will require two-step verification again.',
+                  )
+                : snapshot.syncStatus.pendingCount
+                  ? `${L('未上传的修改', 'Pending changes')}: ${snapshot.syncStatus.pendingCount}. ${L('退出会丢失这些修改并清除本机缓存和解锁设置，建议先同步。', 'Signing out will lose these changes and clear the local cache and unlock settings. Sync first to keep your changes.')}`
+                  : L(
+                      '退出后将清除本机加密缓存、生物识别与 PIN 绑定，下次需重新登录。',
+                      'Local encrypted cache, biometric and PIN unlock will be cleared. You will need to sign in again.',
+                    )
+            }
+            confirmLabel={
+              confirmAction === 'clear2fa' ? L('确认清除', 'Clear Token') : L('确认退出', 'Sign Out')
+            }
+            onCancel={() => setConfirmAction(null)}
+            onConfirm={async () => {
+              const act = confirmAction;
+              setConfirmAction(null);
+              if (act === 'clear2fa') {
+                try {
+                  await window.asterwarden.invoke('clear_remembered_2fa');
+                  onToast(L('已清除本机记住的 2FA 信任令牌', 'Cleared remembered 2FA device token'));
+                } catch (e) {
+                  onToast(String(e));
+                }
+              } else if (act === 'logout') {
+                onLogout();
+              }
+            }}
+          />
+        </div>
       </div>
     </motion.div>
   );

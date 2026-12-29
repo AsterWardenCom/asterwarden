@@ -505,7 +505,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   return (
     <div className="h-full w-full flex flex-col bg-gradient-to-br from-slate-50 via-blue-50/40 to-slate-100 dark:from-[#090d14] dark:via-[#0e1523] dark:to-[#090d14] relative overflow-hidden">
       {/* Minimal Drag Titlebar (ZERO buttons!) */}
-      <div className="h-9 w-full app-drag flex items-center px-4 gap-2 shrink-0">
+      <div className="h-9 w-full app-drag flex items-center px-4 gap-2 shrink-0 bg-[var(--aw-sidebar)] border-b border-[var(--aw-border)]/70">
         <AsterLogo size={18} />
         <span className="text-xs font-semibold tracking-tight text-slate-600 dark:text-slate-400">
           Aster Warden

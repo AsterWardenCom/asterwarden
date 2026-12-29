@@ -1509,6 +1509,43 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    activity.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.asterwarden.com"))
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(i18n.l("官方网站", "Official Website"), fontSize = 11.5.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    activity.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/AsterWardenCom/asterwarden"))
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(i18n.l("GitHub 仓库", "GitHub Repository"), fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
                 }
             }
         }

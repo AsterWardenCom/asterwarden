@@ -9746,5 +9746,133 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Excluida de SSH Agent",
     "fr": "Exclue de l'agent SSH",
     "de": "Vom SSH-Agent ausgeschlossen"
+  },
+  "Current account, server info & session actions": {
+    "zh-TW": "目前帳號、伺服器資訊與工作階段操作",
+    "ja": "現在のアカウント、サーバー情報、セッション操作",
+    "ko": "현재 계정, 서버 정보 및 세션 작업",
+    "es": "Cuenta actual, servidor y acciones de sesión",
+    "fr": "Compte actuel, serveur et actions de session",
+    "de": "Aktuelles Konto, Serverinfos & Sitzungsaktionen"
+  },
+  "General": {
+    "zh-TW": "一般",
+    "ja": "一般",
+    "ko": "일반",
+    "es": "General",
+    "fr": "Général",
+    "de": "Allgemein"
+  },
+  "Display language, theme, system tray & chimes": {
+    "zh-TW": "介面語言、外觀主題、系統匣與提示音",
+    "ja": "表示言語、テーマ、システムトレイ、通知音",
+    "ko": "표시 언어, 테마, 시스템 트레이 및 알림음",
+    "es": "Idioma, tema, bandeja del sistema y sonidos",
+    "fr": "Langue, thème, barre système et sons",
+    "de": "Sprache, Design, Systemtray & Hinweistöne"
+  },
+  "Security & Unlock": {
+    "zh-TW": "安全與解鎖",
+    "ja": "セキュリティとロック解除",
+    "ko": "보안 및 잠금 해제",
+    "es": "Seguridad y desbloqueo",
+    "fr": "Sécurité et déverrouillage",
+    "de": "Sicherheit & Entsperren"
+  },
+  "Biometrics, PIN, auto-lock & clipboard protection": {
+    "zh-TW": "生物辨識、PIN 碼、自動鎖定與剪貼簿保護",
+    "ja": "生体認証、PIN、自動ロック、クリップボード保護",
+    "ko": "생체 인증, PIN, 자동 잠금 및 클립보드 보호",
+    "es": "Biometría, PIN, bloqueo automático y portapapeles",
+    "fr": "Biométrie, PIN, verrouillage auto et presse-papiers",
+    "de": "Biometrie, PIN, Auto-Sperre & Zwischenablage"
+  },
+  "Integrations": {
+    "zh-TW": "整合與開發",
+    "ja": "連携と開発",
+    "ko": "통합 및 개발",
+    "es": "Integraciones",
+    "fr": "Intégrations",
+    "de": "Integrationen"
+  },
+  "Browser extension pairing, SSH Agent & aw CLI": {
+    "zh-TW": "瀏覽器擴充功能配對、內建 SSH Agent 與命令列工具",
+    "ja": "ブラウザ拡張機能連携、SSH Agent、aw CLI",
+    "ko": "브라우저 확장 프로그램 연동, SSH Agent 및 aw CLI",
+    "es": "Extensión del navegador, SSH Agent y aw CLI",
+    "fr": "Extension navigateur, agent SSH et aw CLI",
+    "de": "Browser-Erweiterung, SSH-Agent & aw CLI"
+  },
+  "Data & Backup": {
+    "zh-TW": "資料與備份",
+    "ja": "データとバックアップ",
+    "ko": "데이터 및 백업",
+    "es": "Datos y copias de seguridad",
+    "fr": "Données et sauvegarde",
+    "de": "Daten & Sicherung"
+  },
+  "Encrypted backup export & multi-format vault import": {
+    "zh-TW": "加密備份匯出與多格式密碼庫匯入",
+    "ja": "暗号化バックアップのエクスポートと多形式インポート",
+    "ko": "암호화 백업 내보내기 및 다중 형식 가져오기",
+    "es": "Exportación cifrada e importación multiformato",
+    "fr": "Exportation chiffrée et importation multiformat",
+    "de": "Verschlüsselter Export & Multiformat-Import"
+  },
+  "About": {
+    "zh-TW": "關於",
+    "ja": "このアプリについて",
+    "ko": "정보",
+    "es": "Acerca de",
+    "fr": "À propos",
+    "de": "Über"
+  },
+  "Software updates & zero-knowledge security architecture": {
+    "zh-TW": "軟體更新與零知識獨立程序安全架構",
+    "ja": "ソフトウェア更新とゼロ知識セキュリティ設計",
+    "ko": "소프트웨어 업데이트 및 영지식 보안 아키텍처",
+    "es": "Actualizaciones y arquitectura de seguridad cero conocimiento",
+    "fr": "Mises à jour et architecture zéro connaissance",
+    "de": "Software-Updates & Zero-Knowledge-Architektur"
+  },
+  "System Tray, Shortcuts & Chimes": {
+    "zh-TW": "系統匣、快速鍵與提示音",
+    "ja": "システムトレイ、ショートカット、通知音",
+    "ko": "시스템 트레이, 단축키 및 알림음",
+    "es": "Bandeja, atajos y sonidos",
+    "fr": "Barre système, raccourcis et sons",
+    "de": "Systemtray, Tastenkürzel & Töne"
+  },
+  "Auto-Lock & Clipboard Protection": {
+    "zh-TW": "自動鎖定與剪貼簿保護",
+    "ja": "自動ロックとクリップボード保護",
+    "ko": "자동 잠금 및 클립보드 보호",
+    "es": "Bloqueo automático y portapapeles",
+    "fr": "Verrouillage auto et presse-papiers",
+    "de": "Auto-Sperre & Zwischenablageschutz"
+  },
+  "Bitwarden V2 (XAES-256-GCM + COSE) · Full Bitwarden / Vaultwarden parity": {
+    "zh-TW": "Bitwarden V2 (XAES-256-GCM + COSE) · 100% 相容官方與 Vaultwarden",
+    "ja": "Bitwarden V2 (XAES-256-GCM + COSE) · 公式 / Vaultwarden 完全互換",
+    "ko": "Bitwarden V2 (XAES-256-GCM + COSE) · 공식 및 Vaultwarden 완전 호환",
+    "es": "Bitwarden V2 (XAES-256-GCM + COSE) · Total compatibilidad con Bitwarden y Vaultwarden",
+    "fr": "Bitwarden V2 (XAES-256-GCM + COSE) · Compatibilité complète Bitwarden / Vaultwarden",
+    "de": "Bitwarden V2 (XAES-256-GCM + COSE) · Volle Bitwarden- / Vaultwarden-Kompatibilität"
+  },
+  "Official Website": {
+    "zh-TW": "官方網站",
+    "ja": "公式サイト",
+    "ko": "공식 웹사이트",
+    "es": "Sitio web oficial",
+    "fr": "Site officiel",
+    "de": "Offizielle Website"
+  },
+  "GitHub Repository": {
+    "zh-TW": "GitHub 儲存庫",
+    "ja": "GitHub リポジトリ",
+    "ko": "GitHub 저장소",
+    "es": "Repositorio de GitHub",
+    "fr": "Dépôt GitHub",
+    "de": "GitHub-Repository"
   }
 };

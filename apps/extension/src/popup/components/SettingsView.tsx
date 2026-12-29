@@ -1071,6 +1071,27 @@ export function SettingsView({
           {L('兼容 Bitwarden / Vaultwarden V1 & V2', 'Bitwarden / Vaultwarden V1 & V2 Compatible')}
           {account.serverVersion ? ` · ${account.serverVersion}` : ''}
         </div>
+        <div className="pt-1 flex items-center justify-center gap-3 text-[10.5px]">
+          <a
+            href="https://www.asterwarden.com"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            {L('官方网站', 'Official Website')}
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
+          <span className="text-slate-300 dark:text-slate-600">·</span>
+          <a
+            href="https://github.com/AsterWardenCom/asterwarden"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            GitHub
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
+        </div>
       </div>
       {confirmModal}
     </div>

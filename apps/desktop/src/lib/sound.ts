@@ -1,98 +1,75 @@
 import type { ApprovalSoundPreset } from '../types';
 
-let sharedAudioCtx: AudioContext | null = null;
+type PlayablePreset = Exclude<ApprovalSoundPreset, 'off'>;
 
-function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const Ctx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return null;
-  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-    sharedAudioCtx = new Ctx();
+const SOUND_FILES: Record<PlayablePreset, string> = {
+  soft_chime: './sounds/soft_chime.wav',
+  water_drop: './sounds/water_drop.wav',
+  subtle_tap: './sounds/subtle_tap.wav',
+};
+
+const preloadedAudio = new Map<PlayablePreset, HTMLAudioElement>();
+let lastPlayedAt = 0;
+
+// Each WAV starts with a 280ms sub-audible (-66 dBFS) wake-up pre-roll so
+// Windows WASAPI / Realtek anti-pop / USB DAC / Bluetooth amplifiers finish
+// unmuting before note 1 begins. Skip the pre-roll on rapid back-to-back clicks.
+const WAKE_SKIP_OFFSET_SEC = 0.26;
+const AUDIO_WARM_WINDOW_MS = 2200;
+
+function resolveSoundUrl(preset: PlayablePreset): string {
+  return new URL(SOUND_FILES[preset], window.location.href).href;
+}
+
+function getOrCreateAudio(preset: PlayablePreset): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  let el = preloadedAudio.get(preset);
+  if (!el) {
+    el = new Audio(resolveSoundUrl(preset));
+    el.preload = 'auto';
+    el.volume = 1;
+    el.load();
+    preloadedAudio.set(preset, el);
   }
-  return sharedAudioCtx;
+  return el;
 }
 
 /**
- * Play a very subtle, non-intrusive acoustic chime via Web Audio API
- * for unlocked approval prompts (SSH Agent signing, Login-with-Device).
+ * Eagerly preloads bundled WAV approval chimes into memory so the very first
+ * approval prompt plays cleanly without waiting for disk/stream initialization.
+ */
+export function warmupApprovalAudio(): void {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
+  for (const preset of Object.keys(SOUND_FILES) as PlayablePreset[]) {
+    getOrCreateAudio(preset);
+  }
+}
+
+/**
+ * Play a bundled WAV acoustic chime for unlocked approval prompts
+ * (SSH Agent signing, Login-with-Device). Uses HTMLAudioElement with a 280ms
+ * sub-audible wake-up pre-roll baked into each WAV so sleeping hardware audio
+ * endpoints never attenuate or clip the first note.
  */
 export function playApprovalSound(preset: ApprovalSoundPreset = 'soft_chime'): void {
   if (preset === 'off') return;
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  const base = getOrCreateAudio(preset);
+  if (!base) return;
 
-  const trigger = () => {
-    const now = ctx.currentTime;
+  try {
+    const now = Date.now();
+    const isWarm = now - lastPlayedAt <= AUDIO_WARM_WINDOW_MS;
+    lastPlayedAt = now;
 
-    if (preset === 'soft_chime') {
-      // Two clear, gentle chime tones (E5 -> B5) with subtle harmonic shimmer so they remain audible on speakers
-      const notes = [
-        { freq: 659.25, start: 0, dur: 0.36, gain: 0.48 },
-        { freq: 1318.51, start: 0, dur: 0.24, gain: 0.09 },
-        { freq: 987.77, start: 0.085, dur: 0.44, gain: 0.42 },
-        { freq: 1975.53, start: 0.085, dur: 0.28, gain: 0.07 },
-      ];
-      for (const n of notes) {
-        const osc = ctx.createOscillator();
-        const amp = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(n.freq, now + n.start);
-        amp.gain.setValueAtTime(0.0001, now + n.start);
-        amp.gain.linearRampToValueAtTime(n.gain, now + n.start + 0.012);
-        amp.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
-        osc.connect(amp);
-        amp.connect(ctx.destination);
-        osc.start(now + n.start);
-        osc.stop(now + n.start + n.dur + 0.02);
-      }
-      return;
-    }
-
-    if (preset === 'water_drop') {
-      // Clear, pleasant upward pitch-bend droplet
-      const osc = ctx.createOscillator();
-      const amp = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(620, now);
-      osc.frequency.exponentialRampToValueAtTime(1040, now + 0.095);
-      amp.gain.setValueAtTime(0.0001, now);
-      amp.gain.linearRampToValueAtTime(0.52, now + 0.01);
-      amp.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-      osc.connect(amp);
-      amp.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.3);
-      return;
-    }
-
-    if (preset === 'subtle_tap') {
-      // Crisp, warm tactile double-tap pulse
-      const taps = [
-        { start: 0, f0: 560, f1: 390, dur: 0.12, gain: 0.55 },
-        { start: 0.085, f0: 660, f1: 480, dur: 0.13, gain: 0.4 },
-      ];
-      for (const t of taps) {
-        const osc = ctx.createOscillator();
-        const amp = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(t.f0, now + t.start);
-        osc.frequency.exponentialRampToValueAtTime(t.f1, now + t.start + 0.065);
-        amp.gain.setValueAtTime(0.0001, now + t.start);
-        amp.gain.linearRampToValueAtTime(t.gain, now + t.start + 0.006);
-        amp.gain.exponentialRampToValueAtTime(0.0001, now + t.start + t.dur);
-        osc.connect(amp);
-        amp.connect(ctx.destination);
-        osc.start(now + t.start);
-        osc.stop(now + t.start + t.dur + 0.02);
-      }
-    }
-  };
-
-  if (ctx.state === 'suspended') {
-    ctx.resume().then(trigger).catch(() => {});
-  } else {
-    trigger();
+    // If the cached element is currently mid-playback, clone it so rapid prompts don't cut off
+    const player =
+      !base.paused && !base.ended
+        ? (base.cloneNode(true) as HTMLAudioElement)
+        : base;
+    player.volume = 1;
+    player.currentTime = isWarm ? WAKE_SKIP_OFFSET_SEC : 0;
+    void player.play().catch(() => {});
+  } catch {
+    // ignore playback failures on headless/muted hosts
   }
 }

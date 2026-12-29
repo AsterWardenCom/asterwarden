@@ -1682,5 +1682,341 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "es": "Soporte completo para 10 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
     "fr": "Prise en charge complète de 10 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
     "de": "Volle Unterstützung für 10 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
+  },
+  "Aster Warden is an open-source password and passkey manager compatible with Bitwarden Cloud and self-hosted Vaultwarden. This policy details what data the clients handle, how local encryption and isolation protect it, and why each platform permission is requested.": {
+    "zh-TW": "Aster Warden 是一款開源、相容 Bitwarden 雲端與自託管 Vaultwarden 協定的密碼與通行金鑰管理員。本政策說明各端應用處理的資料範圍、加密與隔離保護方式，以及各平台權限的具體用途。",
+    "ja": "Aster Warden は、Bitwarden Cloud およびセルフホストの Vaultwarden と互換性のあるオープンソースのパスワード＆パスキーマネージャーです。本ポリシーでは、各クライアントが扱うデータの範囲、ローカル暗号化と隔離保護、および各プラットフォーム権限の目的を説明します。",
+    "ko": "Aster Warden은 Bitwarden Cloud 및 자체 호스팅 Vaultwarden과 호환되는 오픈 소스 비밀번호 및 패스키 관리자입니다. 본 정책은 각 클라이언트가 처리하는 데이터 범위, 로컬 암호화 및 격리 보호 방식, 플랫폼 권한의 사용 목적을 설명합니다.",
+    "es": "Aster Warden es un gestor de contraseñas y passkeys de código abierto compatible con Bitwarden Cloud y Vaultwarden autoalojado. Esta política detalla qué datos manejan los clientes, cómo los protege el cifrado local y por qué se solicita cada permiso.",
+    "fr": "Aster Warden est un gestionnaire de mots de passe et de clés d'accès open source compatible avec Bitwarden Cloud et Vaultwarden auto-hébergé. Cette politique détaille les données traitées par les clients, leur protection par chiffrement local et l'utilité de chaque autorisation.",
+    "de": "Aster Warden ist ein Open-Source-Passwort- und Passkey-Manager, der mit Bitwarden Cloud und selbstgehostetem Vaultwarden kompatibel ist. Diese Richtlinie erläutert, welche Daten die Clients verarbeiten, wie lokale Verschlüsselung und Isolation sie schützen und wozu jede Berechtigung dient."
+  },
+  "1. Local Cryptography & Data Boundaries": {
+    "zh-TW": "1. 本機加解密與資料邊界",
+    "ja": "1. ローカル暗号化とデータ境界",
+    "ko": "1. 로컬 암호화 및 데이터 경계",
+    "es": "1. Criptografía local y límites de datos",
+    "fr": "1. Cryptographie locale et frontières des données",
+    "de": "1. Lokale Kryptografie & Datengrenzen"
+  },
+  "Local Encryption Only: ": {
+    "zh-TW": "僅在本機加解密：",
+    "ja": "ローカル暗号化のみ：",
+    "ko": "로컬 암호화 전용: ",
+    "es": "Solo cifrado local: ",
+    "fr": "Chiffrement local uniquement : ",
+    "de": "Nur lokale Verschlüsselung: "
+  },
+  "All vault records—logins, passkeys (FIDO2/WebAuthn), TOTP secrets, cards, identities, secure notes, SSH keys, templates, custom fields, organization collections, and attachments—are encrypted and decrypted strictly on your device using Bitwarden V1 or V2 cryptography.": {
+    "zh-TW": "所有密碼庫條目（登入憑證、Passkeys、TOTP 金鑰、支付卡、身分資訊、安全筆記、SSH 金鑰、擴充範本、自訂欄位、組織集合與檔案附件）均僅在本機裝置透過 Bitwarden V1 或 V2 協定完成加解密。",
+    "ja": "すべての保管庫レコード（ログイン情報、パスキー、TOTP シークレット、カード、個人情報、セキュアノート、SSH 鍵、テンプレート、カスタムフィールド、組織コレクション、添付ファイル）は、Bitwarden V1 または V2 暗号方式により端末内のみで暗号化・復号されます。",
+    "ko": "모든 금고 항목(로그인 자격 증명, 패스키, TOTP 비밀키, 카드, 신원 정보, 보안 메모, SSH 키, 템플릿, 사용자 지정 필드, 조직 컬렉션 및 첨부 파일)은 Bitwarden V1 또는 V2 암호화를 사용해 오직 사용자 기기 내에서만 암복호화됩니다.",
+    "es": "Todos los registros de la bóveda (inicios de sesión, passkeys, secretos TOTP, tarjetas, identidades, notas seguras, claves SSH, plantillas, campos personalizados, colecciones y adjuntos) se cifran y descifran estrictamente en tu dispositivo mediante criptografía Bitwarden V1 o V2.",
+    "fr": "Tous les éléments du coffre (identifiants, passkeys, secrets TOTP, cartes, identités, notes sécurisées, clés SSH, modèles, champs personnalisés, collections et pièces jointes) sont chiffrés et déchiffrés exclusivement sur votre appareil selon la cryptographie Bitwarden V1 ou V2.",
+    "de": "Alle Tresoreinträge (Logins, Passkeys, TOTP-Geheimnisse, Karten, Identitäten, sichere Notizen, SSH-Schlüssel, Vorlagen, benutzerdefinierte Felder, Sammlungen und Anhänge) werden ausschließlich lokal auf Ihrem Gerät mit Bitwarden-V1- oder V2-Kryptografie ver- und entschlüsselt."
+  },
+  "No Access to Secrets: ": {
+    "zh-TW": "開發者無法存取明文：",
+    "ja": "開発者による秘密情報へのアクセス不可：",
+    "ko": "개발자의 평문 접근 불가: ",
+    "es": "Sin acceso a secretos: ",
+    "fr": "Aucun accès aux secrets : ",
+    "de": "Kein Zugriff auf Geheimnisse: "
+  },
+  "Aster Warden hosts no central vault servers and never receives, stores, or can decrypt your Master Password, keys, or plaintext items.": {
+    "zh-TW": "Aster Warden 不營運中心化使用者資料伺服器，無法接收、儲存或解密您的主密碼、加密金鑰或任何明文內容。",
+    "ja": "Aster Warden は中央の保管庫サーバーを運営しておらず、マスターパスワード、暗号鍵、平文データを一切受信・保存・復号できません。",
+    "ko": "Aster Warden은 중앙 금고 서버를 운영하지 않으며 마스터 비밀번호, 암호화 키 또는 평문 데이터를 수신·저장·복호화할 수 없습니다.",
+    "es": "Aster Warden no aloja servidores centrales de bóveda y nunca recibe, almacena ni puede descifrar tu contraseña maestra, claves o elementos en texto plano.",
+    "fr": "Aster Warden n'héberge aucun serveur central de coffre et ne reçoit, ne stocke et ne peut jamais déchiffrer votre mot de passe maître, vos clés ou vos données en clair.",
+    "de": "Aster Warden betreibt keine zentralen Tresorserver und kann Ihr Master-Passwort, Ihre Schlüssel oder Klartextdaten weder empfangen noch speichern oder entschlüsseln."
+  },
+  "No Analytics or Ad SDKs: ": {
+    "zh-TW": "無統計與廣告 SDK：",
+    "ja": "解析・広告 SDK なし：",
+    "ko": "분석 및 광고 SDK 없음: ",
+    "es": "Sin SDK de análisis ni publicidad: ",
+    "fr": "Aucun SDK d'analyse ni de publicité : ",
+    "de": "Keine Analyse- oder Werbe-SDKs: "
+  },
+  "Applications contain no advertising SDKs, behavioral analytics, or third-party crash trackers.": {
+    "zh-TW": "各端應用不含廣告 SDK、行為分析埋點或第三方當機追蹤器。",
+    "ja": "すべてのアプリに広告 SDK、行動分析トラッキング、サードパーティ製クラッシュトラッカーは一切含まれていません。",
+    "ko": "모든 앱에는 광고 SDK, 행동 분석 추적기 또는 타사 크래시 수집기가 포함되어 있지 않습니다.",
+    "es": "Las aplicaciones no contienen SDK de publicidad, analítica de comportamiento ni rastreadores de fallos de terceros.",
+    "fr": "Les applications ne contiennent aucun SDK publicitaire, outil d'analyse comportementale ni traceur de plantage tiers.",
+    "de": "Die Anwendungen enthalten keine Werbe-SDKs, Verhaltensanalysen oder Absturz-Tracker von Drittanbietern."
+  },
+  "2. Data Handling & Local Storage": {
+    "zh-TW": "2. 資料處理與本機儲存",
+    "ja": "2. データ処理とローカル保存",
+    "ko": "2. 데이터 처리 및 로컬 저장",
+    "es": "2. Tratamiento de datos y almacenamiento local",
+    "fr": "2. Traitement des données et stockage local",
+    "de": "2. Datenverarbeitung & lokale Speicherung"
+  },
+  "Direct Server Sync: ": {
+    "zh-TW": "伺服器直連同步：",
+    "ja": "サーバー直接同期：",
+    "ko": "서버 직접 동기화: ",
+    "es": "Sincronización directa con el servidor: ",
+    "fr": "Synchronisation directe avec le serveur : ",
+    "de": "Direkte Serversynchronisierung: "
+  },
+  "Clients connect directly to Bitwarden Cloud (bitwarden.com / bitwarden.eu) or your self-hosted Vaultwarden server to sync authentication tokens and end-to-end encrypted ciphertext.": {
+    "zh-TW": "用戶端僅直接與您選擇的 Bitwarden Cloud（bitwarden.com / bitwarden.eu）或自託管 Vaultwarden 伺服器通訊，傳輸帳號驗證權杖與端對端加密密文。",
+    "ja": "クライアントは選択した Bitwarden Cloud（bitwarden.com / bitwarden.eu）またはセルフホストの Vaultwarden サーバーとのみ直接通信し、認証トークンとエンドツーエンド暗号化データを同期します。",
+    "ko": "클라이언트는 사용자가 선택한 Bitwarden Cloud(bitwarden.com / bitwarden.eu) 또는 자체 호스팅 Vaultwarden 서버와만 직접 통신하여 인증 토큰과 종단간 암호화 데이터를 동기화합니다.",
+    "es": "Los clientes se conectan directamente a Bitwarden Cloud (bitwarden.com / bitwarden.eu) o a tu servidor Vaultwarden autoalojado para sincronizar tokens y texto cifrado de extremo a extremo.",
+    "fr": "Les clients se connectent directement à Bitwarden Cloud (bitwarden.com / bitwarden.eu) ou à votre serveur Vaultwarden auto-hébergé pour synchroniser les jetons et les données chiffrées de bout en bout.",
+    "de": "Die Clients verbinden sich direkt mit Bitwarden Cloud (bitwarden.com / bitwarden.eu) oder Ihrem selbstgehosteten Vaultwarden-Server, um Authentifizierungstoken und Ende-zu-Ende-verschlüsselte Daten zu synchronisieren."
+  },
+  "Ciphertext Cache & RAM Hygiene: ": {
+    "zh-TW": "密文快取與記憶體清零：",
+    "ja": "暗号化キャッシュと RAM の安全な消去：",
+    "ko": "암호문 캐시 및 메모리 초기화: ",
+    "es": "Caché cifrada e higiene de RAM: ",
+    "fr": "Cache chiffré et hygiène mémoire : ",
+    "de": "Chiffretext-Cache & RAM-Hygiene: "
+  },
+  "Only authenticated ciphertext and non-sensitive preferences touch disk; unlocked keys stay in volatile RAM (chrome.storage.session or the isolated Rust engine) and are wiped immediately on lock or exit.": {
+    "zh-TW": "本機僅儲存驗證密文與非敏感偏好設定；解鎖後的金鑰僅駐留揮發性記憶體（chrome.storage.session 或獨立 Rust 程序記憶體），鎖定或結束後立即清零。",
+    "ja": "ディスクには認証済み暗号データと非機密設定のみ保存されます。ロック解除後の鍵は揮発性メモリ（chrome.storage.session または分離 Rust エンジン）にのみ保持され、ロックまたは終了時に即座に消去されます。",
+    "ko": "디스크에는 인증된 암호문과 비민감 설정만 저장됩니다. 잠금 해제된 키는 휘발성 메모리(chrome.storage.session 또는 격리된 Rust 엔진)에만 유지되며 잠금 또는 종료 시 즉시 삭제됩니다.",
+    "es": "Solo el texto cifrado autenticado y preferencias no sensibles se guardan en disco; las claves desbloqueadas permanecen en RAM volátil (chrome.storage.session o el motor Rust aislado) y se borran al bloquear o salir.",
+    "fr": "Seuls les textes chiffrés authentifiés et les préférences non sensibles sont stockés sur disque ; les clés déverrouillées restent en RAM volatile (chrome.storage.session ou moteur Rust isolé) et sont effacées au verrouillage ou à la fermeture.",
+    "de": "Auf der Festplatte werden nur authentifizierte verschlüsselte Daten und unkritische Einstellungen gespeichert; entsperrte Schlüssel verbleiben im flüchtigen RAM (chrome.storage.session oder isolierte Rust-Engine) und werden beim Sperren oder Beenden sofort gelöscht."
+  },
+  "Autofill & Icons: ": {
+    "zh-TW": "自動填入與網站圖示：",
+    "ja": "自動入力とサイトアイコン：",
+    "ko": "자동 완성 및 웹사이트 아이콘: ",
+    "es": "Autocompletado e iconos: ",
+    "fr": "Remplissage automatique et icônes : ",
+    "de": "Automatisches Ausfüllen & Icons: "
+  },
+  "URL and app package matching runs locally in memory. Browsing history and keystrokes are never recorded or uploaded. Optional website favicons can be turned off anytime in Settings.": {
+    "zh-TW": "網域或應用套件名稱比對僅在本機記憶體執行，絕不記錄瀏覽紀錄或按鍵內容；如開啟「顯示網站圖示」，會向圖示服務請求站點圖示，可隨時關閉。",
+    "ja": "URL やアプリパッケージの照合はローカルメモリ内のみで実行され、閲覧履歴やキー入力は一切記録・送信されません。任意のサイトアイコン表示は設定からいつでもオフにできます。",
+    "ko": "URL 및 앱 패키지 매칭은 로컬 메모리에서만 실행되며, 방문 기록이나 키 입력은 절대 기록·전송되지 않습니다. 선택적 웹사이트 아이콘 표시는 설정에서 언제든 끌 수 있습니다.",
+    "es": "La coincidencia de URL y paquetes de aplicaciones se ejecuta localmente en memoria. Nunca se registra ni sube el historial o las pulsaciones. Los favicons opcionales pueden desactivarse en cualquier momento.",
+    "fr": "La correspondance d'URL et de paquets d'applications s'effectue localement en mémoire. L'historique et les frappes ne sont jamais enregistrés ni envoyés. Les icônes de sites optionnelles peuvent être désactivées à tout moment.",
+    "de": "Der Abgleich von URLs und App-Paketen erfolgt ausschließlich lokal im Arbeitsspeicher. Browserverlauf und Tastatureingaben werden nie aufgezeichnet oder hochgeladen. Optionale Website-Icons lassen sich jederzeit deaktivieren."
+  },
+  "Biometrics: ": {
+    "zh-TW": "生物辨識：",
+    "ja": "生体認証：",
+    "ko": "생체 인증: ",
+    "es": "Biometría: ",
+    "fr": "Biométrie : ",
+    "de": "Biometrie: "
+  },
+  "Windows Hello, Touch ID, Polkit, and Android BiometricPrompt execute inside your OS security subsystem; raw biometric data is never accessed.": {
+    "zh-TW": "Windows Hello、macOS Touch ID、Linux Polkit 與 Android BiometricPrompt 均由作業系統安全模組完成，應用不接觸原始生物特徵資料。",
+    "ja": "Windows Hello、Touch ID、Polkit、Android BiometricPrompt はすべて OS のセキュリティサブシステム内で処理され、アプリが生体データ本体に触れることはありません。",
+    "ko": "Windows Hello, Touch ID, Polkit 및 Android BiometricPrompt는 모두 OS 보안 하위 시스템에서 처리되며, 앱은 원본 생체 인식 데이터에 접근하지 않습니다.",
+    "es": "Windows Hello, Touch ID, Polkit y Android BiometricPrompt se ejecutan dentro del subsistema de seguridad del sistema operativo; nunca se accede a datos biométricos sin procesar.",
+    "fr": "Windows Hello, Touch ID, Polkit et Android BiometricPrompt s'exécutent dans le sous-système de sécurité du système d'exploitation ; les données biométriques brutes ne sont jamais accessibles.",
+    "de": "Windows Hello, Touch ID, Polkit und Android BiometricPrompt laufen direkt im Sicherheitssubsystem Ihres Betriebssystems; auf rohe Biometriedaten wird niemals zugegriffen."
+  },
+  "3. Platform Permissions": {
+    "zh-TW": "3. 平台權限清單",
+    "ja": "3. プラットフォーム権限一覧",
+    "ko": "3. 플랫폼 권한 목록",
+    "es": "3. Permisos por plataforma",
+    "fr": "3. Autorisations par plateforme",
+    "de": "3. Plattformberechtigungen"
+  },
+  "3.1 Browser Extension (Manifest V3)": {
+    "zh-TW": "3.1 瀏覽器擴充功能（Manifest V3）",
+    "ja": "3.1 ブラウザ拡張機能（Manifest V3）",
+    "ko": "3.1 브라우저 확장 프로그램 (Manifest V3)",
+    "es": "3.1 Extensión del navegador (Manifest V3)",
+    "fr": "3.1 Extension de navigateur (Manifest V3)",
+    "de": "3.1 Browser-Erweiterung (Manifest V3)"
+  },
+  "Permission": {
+    "zh-TW": "權限",
+    "ja": "権限",
+    "ko": "권한",
+    "es": "Permiso",
+    "fr": "Autorisation",
+    "de": "Berechtigung"
+  },
+  "Purpose": {
+    "zh-TW": "用途說明",
+    "ja": "用途",
+    "ko": "사용 목적",
+    "es": "Propósito",
+    "fr": "Finalité",
+    "de": "Zweck"
+  },
+  "Store encrypted vault cache & preferences, keep session keys in RAM (storage.session), and run auto-lock and clipboard-clear timers.": {
+    "zh-TW": "儲存本機密文快取與偏好設定，在揮發性記憶體保管工作階段金鑰，執行自動鎖定與剪貼簿定時清理。",
+    "ja": "暗号化キャッシュと設定を保存し、セッション鍵を RAM（storage.session）に保持して自動ロックとクリップボード自動消去を実行します。",
+    "ko": "암호화된 금고 캐시와 설정을 저장하고 세션 키를 RAM(storage.session)에 유지하며 자동 잠금 및 클립보드 자동 삭제 타이머를 실행합니다.",
+    "es": "Guardar caché cifrada y preferencias, mantener claves de sesión en RAM (storage.session) y ejecutar temporizadores de bloqueo automático y limpieza del portapapeles.",
+    "fr": "Stocker le cache chiffré et les préférences, conserver les clés de session en RAM (storage.session) et exécuter le verrouillage automatique et l'effacement du presse-papiers.",
+    "de": "Verschlüsselten Cache und Einstellungen speichern, Sitzungsschlüssel im RAM (storage.session) halten sowie Auto-Sperre und Zwischenablage-Timer ausführen."
+  },
+  "Match active tab URLs for credentials, execute user-initiated autofill, and handle Passkey creation/sign-in & 2FA flows.": {
+    "zh-TW": "比對目前分頁網址、執行使用者觸發的自動填入，以及處理 Passkey 建立/登入與 2FA 流程。",
+    "ja": "現在のタブ URL に一致する認証情報を照合し、ユーザー操作による自動入力や Passkey 作成・ログイン・2FA フローを処理します。",
+    "ko": "현재 탭 URL과 일치하는 자격 증명을 찾고 사용자 요청 시 자동 완성을 수행하며 Passkey 생성/로그인 및 2FA 흐름을 처리합니다.",
+    "es": "Coincidir URL de la pestaña activa, ejecutar autocompletado iniciado por el usuario y gestionar creación/inicio de Passkeys y flujos 2FA.",
+    "fr": "Associer l'URL de l'onglet actif aux identifiants, exécuter le remplissage demandé par l'utilisateur et gérer les Passkeys et la 2FA.",
+    "de": "Aktive Tab-URL mit Zugangsdaten abgleichen, vom Nutzer ausgelöstes Ausfüllen durchführen sowie Passkey-Erstellung/-Anmeldung und 2FA abwickeln."
+  },
+  "Copy secrets/TOTP on user action and clear the clipboard in the background after the configured timeout.": {
+    "zh-TW": "依使用者指令複製密碼或驗證碼，並在設定逾時後於背景自動清空剪貼簿。",
+    "ja": "ユーザー操作でパスワードや TOTP をコピーし、設定時間経過後にバックグラウンドでクリップボードを自動消去します。",
+    "ko": "사용자 동작으로 비밀번호 또는 TOTP를 복사하고 설정된 시간 후 백그라운드에서 클립보드를 자동 비웁니다.",
+    "es": "Copiar contraseñas o TOTP bajo acción del usuario y limpiar el portapapeles en segundo plano tras el tiempo configurado.",
+    "fr": "Copier les secrets/TOTP à la demande de l'utilisateur et vider le presse-papiers en arrière-plan après le délai configuré.",
+    "de": "Geheimnisse/TOTP auf Nutzerwunsch kopieren und die Zwischenablage nach Ablauf der eingestellten Zeit im Hintergrund leeren."
+  },
+  "Provide right-click shortcuts for autofill and per-domain exclusion.": {
+    "zh-TW": "提供右鍵快捷填入與網域排除選單。",
+    "ja": "右クリックから自動入力やドメイン除外を行うメニューを提供します。",
+    "ko": "우클릭 메뉴를 통한 빠른 자동 완성 및 도메인 제외 기능을 제공합니다.",
+    "es": "Ofrecer accesos directos en el menú contextual para autocompletar y excluir dominios.",
+    "fr": "Fournir des raccourcis de clic droit pour le remplissage et l'exclusion de domaines.",
+    "de": "Kontextmenü-Verknüpfungen zum automatischen Ausfüllen und Ausschließen von Domains bereitstellen."
+  },
+  "Optional local IPC bridge with Aster Warden Desktop for OS biometric unlock and active account sync.": {
+    "zh-TW": "選用的本機 IPC 橋接，用於聯動桌面版實現系統生物辨識解鎖與帳號切換同步。",
+    "ja": "Aster Warden デスクトップとの任意ローカル IPC ブリッジ。OS 生体認証ロック解除とアクティブアカウント同期に使用します。",
+    "ko": "OS 생체 인증 잠금 해제 및 활성 계정 동기화를 위한 Aster Warden 데스크톱과의 선택적 로컬 IPC 브리지입니다.",
+    "es": "Puente IPC local opcional con Aster Warden Desktop para desbloqueo biométrico del sistema y sincronización de cuenta activa.",
+    "fr": "Pont IPC local optionnel avec Aster Warden Desktop pour le déverrouillage biométrique et la synchronisation du compte actif.",
+    "de": "Optionale lokale IPC-Brücke zu Aster Warden Desktop für biometrisches Entsperren und Kontosynchronisierung."
+  },
+  "Host & Optional Host Permissions": {
+    "zh-TW": "主機與選用主機權限",
+    "ja": "ホストおよび任意ホスト権限",
+    "ko": "호스트 및 선택적 호스트 권한",
+    "es": "Permisos de host y hosts opcionales",
+    "fr": "Autorisations d'hôtes et hôtes optionnels",
+    "de": "Host- & optionale Host-Berechtigungen"
+  },
+  "Sync encrypted vault data with Bitwarden Cloud or a user-configured server; content scripts detect login and passkey fields locally.": {
+    "zh-TW": "與 Bitwarden 雲端或使用者自訂伺服器同步密文；內容指令碼僅在本機偵測登入與 Passkey 互動。",
+    "ja": "Bitwarden Cloud またはユーザー指定サーバーと暗号化データを同期します。コンテンツスクリプトはローカルでログインや Passkey 欄を検出します。",
+    "ko": "Bitwarden Cloud 또는 사용자 지정 서버와 암호화된 금고 데이터를 동기화하며, 콘텐츠 스크립트는 로컬에서 로그인 및 Passkey 필드를 감지합니다.",
+    "es": "Sincronizar datos cifrados con Bitwarden Cloud o tu servidor configurado; los scripts de contenido detectan campos de acceso y passkeys localmente.",
+    "fr": "Synchroniser les données chiffrées avec Bitwarden Cloud ou votre serveur ; les scripts de contenu détectent localement les champs de connexion et passkeys.",
+    "de": "Verschlüsselte Tresordaten mit Bitwarden Cloud oder Ihrem Server synchronisieren; Content-Scripts erkennen Login- und Passkey-Felder lokal."
+  },
+  "3.2 Android Application": {
+    "zh-TW": "3.2 Android 用戶端",
+    "ja": "3.2 Android アプリ",
+    "ko": "3.2 Android 앱",
+    "es": "3.2 Aplicación Android",
+    "fr": "3.2 Application Android",
+    "de": "3.2 Android-App"
+  },
+  "Permission / Service": {
+    "zh-TW": "權限 / 服務",
+    "ja": "権限 / サービス",
+    "ko": "권한 / 서비스",
+    "es": "Permiso / Servicio",
+    "fr": "Autorisation / Service",
+    "de": "Berechtigung / Dienst"
+  },
+  "Sync encrypted vault data directly with your chosen Bitwarden or Vaultwarden server.": {
+    "zh-TW": "與您選定的 Bitwarden 或 Vaultwarden 伺服器直接同步加密資料。",
+    "ja": "選択した Bitwarden または Vaultwarden サーバーと暗号化データを直接同期します。",
+    "ko": "선택한 Bitwarden 또는 Vaultwarden 서버와 암호화된 금고 데이터를 직접 동기화합니다.",
+    "es": "Sincronizar datos cifrados directamente con tu servidor Bitwarden o Vaultwarden.",
+    "fr": "Synchroniser les données chiffrées directement avec votre serveur Bitwarden ou Vaultwarden.",
+    "de": "Verschlüsselte Tresordaten direkt mit Ihrem Bitwarden- oder Vaultwarden-Server synchronisieren."
+  },
+  "Unlock your vault via Android Keystore and BiometricPrompt.": {
+    "zh-TW": "透過 Android Keystore 與系統生物辨識解鎖密碼庫。",
+    "ja": "Android Keystore と BiometricPrompt を通じて保管庫をロック解除します。",
+    "ko": "Android Keystore 및 BiometricPrompt를 통해 금고 잠금을 해제합니다.",
+    "es": "Desbloquear tu bóveda mediante Android Keystore y BiometricPrompt.",
+    "fr": "Déverrouiller votre coffre via Android Keystore et BiometricPrompt.",
+    "de": "Tresor über Android Keystore und BiometricPrompt entsperren."
+  },
+  "Autofill Service & Credential Manager": {
+    "zh-TW": "自動填入服務與 Credential Manager",
+    "ja": "自動入力サービスおよび Credential Manager",
+    "ko": "자동 완성 서비스 및 Credential Manager",
+    "es": "Servicio de autocompletado y Credential Manager",
+    "fr": "Service de remplissage auto et Credential Manager",
+    "de": "Autofill-Dienst & Credential Manager"
+  },
+  "Fill saved credentials and authenticate with Passkeys upon user selection.": {
+    "zh-TW": "在您主動選擇後，為其他應用與瀏覽器填入帳號密碼及 Passkey。",
+    "ja": "ユーザーが選択した際に、他アプリやブラウザへ認証情報の自動入力と Passkey 認証を行います。",
+    "ko": "사용자가 직접 선택할 때 다른 앱과 브라우저에 저장된 자격 증명을 채우고 Passkey로 인증합니다.",
+    "es": "Rellenar credenciales guardadas y autenticar con Passkeys cuando el usuario lo selecciona.",
+    "fr": "Remplir les identifiants enregistrés et authentifier par Passkey sur sélection de l'utilisateur.",
+    "de": "Gespeicherte Zugangsdaten ausfüllen und bei Nutzerauswahl mit Passkeys authentifizieren."
+  },
+  "(Optional)": {
+    "zh-TW": "（選用）",
+    "ja": "（任意）",
+    "ko": "(선택)",
+    "es": "(Opcional)",
+    "fr": "(Optionnel)",
+    "de": "(Optional)"
+  },
+  "Deliver Login-with-Device approval alerts and auto-copied 2FA code notices.": {
+    "zh-TW": "推播裝置登入核准請求與自動複製兩步驟驗證碼通知。",
+    "ja": "デバイス承認ログイン通知と自動コピーされた 2FA コード通知を表示します。",
+    "ko": "기기 로그인 승인 요청 알림 및 자동 복사된 2FA 코드 알림을 표시합니다.",
+    "es": "Mostrar alertas de aprobación de inicio con dispositivo y avisos de códigos 2FA copiados automáticamente.",
+    "fr": "Afficher les alertes d'approbation de connexion par appareil et les avis de code 2FA copié.",
+    "de": "Benachrichtigungen für Geräte-Anmeldeanfragen und automatisch kopierte 2FA-Codes anzeigen."
+  },
+  "4. Zero Data Collection, Local Retention & Contact": {
+    "zh-TW": "4. 零資料收集、本機留存與聯絡",
+    "ja": "4. データ非収集・ローカル保持・お問い合わせ",
+    "ko": "4. 데이터 무수집, 로컬 보관 및 문의",
+    "es": "4. Cero recopilación de datos, retención local y contacto",
+    "fr": "4. Zéro collecte de données, conservation locale et contact",
+    "de": "4. Keine Datenerhebung, lokale Speicherung & Kontakt"
+  },
+  "Aster Warden collects, uploads, and holds zero user data—your vault data exists strictly between your device and the sync server you choose. Signing out or uninstalling immediately clears all local encrypted data and keys; see ": {
+    "zh-TW": "Aster Warden 不收集、不上傳也不持有任何使用者資料，您的密碼庫資料僅存在於您的裝置與您自主選擇的同步伺服器之間。登出或解除安裝應用程式即可立即清除本機全部密文與金鑰，詳見 ",
+    "ja": "Aster Warden はユーザーデータを一切収集・送信・保持しません。保管庫データはあなたの端末とあなたが選択した同期サーバーの間にのみ存在します。サインアウトまたはアンインストールすると、ローカルのすべての暗号化データと鍵は即座に消去されます。詳しくは ",
+    "ko": "Aster Warden은 어떠한 사용자 데이터도 수집·업로드·보유하지 않으며, 금고 데이터는 오직 사용자 기기와 사용자가 직접 선택한 동기화 서버 사이에만 존재합니다. 로그아웃하거나 앱을 제거하면 로컬의 모든 암호화 데이터와 키가 즉시 삭제됩니다. 자세한 내용은 ",
+    "es": "Aster Warden no recopila, sube ni conserva ningún dato de usuario: tu bóveda existe estrictamente entre tu dispositivo y el servidor de sincronización que elijas. Cerrar sesión o desinstalar borra de inmediato todos los datos cifrados y claves locales; consulta ",
+    "fr": "Aster Warden ne collecte, ne téléverse et ne détient aucune donnée utilisateur : vos données existent strictement entre votre appareil et le serveur de synchronisation que vous choisissez. La déconnexion ou la désinstallation efface immédiatement toutes les données chiffrées et clés locales ; consultez ",
+    "de": "Aster Warden erhebt, überträgt und speichert keinerlei Nutzerdaten – Ihre Tresordaten existieren ausschließlich zwischen Ihrem Gerät und dem von Ihnen gewählten Synchronisationsserver. Beim Abmelden oder Deinstallieren werden alle lokal verschlüsselten Daten und Schlüssel sofort gelöscht; siehe "
+  },
+  "Account & Data Deletion": {
+    "zh-TW": "帳號與資料刪除指引",
+    "ja": "アカウントとデータの削除ガイド",
+    "ko": "계정 및 데이터 삭제 안내",
+    "es": "Eliminación de cuenta y datos",
+    "fr": "Suppression de compte et de données",
+    "de": "Konto- und Datenlöschung"
+  },
+  ". For privacy inquiries, ": {
+    "zh-TW": "。如有隱私疑問，可 ",
+    "ja": " をご覧ください。プライバシーに関するお問い合わせは ",
+    "ko": "를 참고하세요. 개인정보 관련 문의는 ",
+    "es": ". Para consultas de privacidad, ",
+    "fr": ". Pour toute question relative à la confidentialité, ",
+    "de": ". Bei Datenschutzfragen "
+  },
+  "contact our privacy desk": {
+    "zh-TW": "點擊顯示聯絡信箱",
+    "ja": "プライバシー窓口のメールを表示",
+    "ko": "개인정보 문의 이메일 보기",
+    "es": "mostrar correo de privacidad",
+    "fr": "afficher l'e-mail de confidentialité",
+    "de": "Datenschutz-E-Mail anzeigen"
+  },
+  ".": {
+    "zh-TW": "。",
+    "ja": "。",
+    "ko": ".",
+    "es": ".",
+    "fr": ".",
+    "de": "."
   }
 };
