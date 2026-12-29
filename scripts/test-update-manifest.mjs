@@ -1007,6 +1007,11 @@ test('17. codemagic.yaml isolates GH_TOKEN from build steps, verifies rustup-ini
   );
   assert.match(cm, /chmod 0700 "\$\{ASKPASS_SCRIPT\}"/, 'codemagic.yaml must chmod 0700 GIT_ASKPASS script');
   assert.match(cm, /export GIT_ASKPASS="\$\{ASKPASS_SCRIPT\}"/, 'codemagic.yaml must use GIT_ASKPASS');
+  assert.match(
+    cm,
+    /git -c credential\.helper= -c http\.https:\/\/github\.com\/\.extraheader= push/,
+    'codemagic.yaml must clear preconfigured credential.helper/extraheader so GIT_ASKPASS is actually invoked',
+  );
 
   // All 4 build scripts must strip GH_TOKEN and GITHUB_TOKEN
   const pubIdx = cm.indexOf('    publishing:\n');

@@ -179,7 +179,7 @@ workflows:
             fi
 
             # Fetch latest origin/main, merge mac-arm64 into latest.json, upload & push (conflict-free retry loop)
-            REMOTE_URL="https://github.com/${REPO}.git"
+            REMOTE_URL="https://x-access-token@github.com/${REPO}.git"
             git config user.name "AsterWardenCom"
             git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
 
@@ -205,7 +205,7 @@ workflows:
 
             PUSHED="false"
             for attempt in 1 2 3; do
-              git fetch --force "${REMOTE_URL}" refs/heads/main:refs/remotes/origin/main
+              git -c credential.helper= -c http.https://github.com/.extraheader= fetch --force "${REMOTE_URL}" refs/heads/main:refs/remotes/origin/main
               git show origin/main:apps/website/public/updates/latest.json > base-latest.json
 
               rm -f release-artifacts/latest.json
@@ -235,7 +235,7 @@ workflows:
                 if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
                   git add apps/website/public/updates/latest.json site/updates/latest.json \
                     && git commit -m "chore(release): update latest.json (mac-arm64) for ${TAG}" \
-                    && git push "${REMOTE_URL}" HEAD:main
+                    && git -c credential.helper= -c http.https://github.com/.extraheader= push "${REMOTE_URL}" HEAD:main
                 else
                   echo "latest.json already up to date on main."
                 fi
