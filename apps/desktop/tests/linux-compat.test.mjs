@@ -158,3 +158,113 @@ test('macOS hides overlapping titlebar logo/name and sizes menu bar tray icon to
   assert.match(mainSrc, /scaleFactor:\s*1\.0,\s*width:\s*16,\s*height:\s*16/);
   assert.match(mainSrc, /scaleFactor:\s*2\.0,\s*width:\s*32,\s*height:\s*32/);
 });
+
+test('React Rules of Hooks: zero conditional or after-return hook calls in desktop/extension/website TSX', () => {
+  const ts = require('typescript');
+  const repoRoot = path.resolve(desktopRoot, '../..');
+
+  function walkTsx(dir) {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkTsx(full));
+      else if (full.endsWith('.tsx')) out.push(full);
+    }
+    return out;
+  }
+
+  function isHookCall(node) {
+    if (!ts.isCallExpression(node)) return false;
+    const expr = node.expression;
+    const name = ts.isIdentifier(expr)
+      ? expr.text
+      : ts.isPropertyAccessExpression(expr)
+        ? expr.name.text
+        : '';
+    return /^use[A-Z]/.test(name);
+  }
+
+  const violations = [];
+  for (const rel of ['apps/desktop/src', 'apps/extension/src', 'apps/website/src']) {
+    for (const file of walkTsx(path.join(repoRoot, rel))) {
+      const text = fs.readFileSync(file, 'utf8');
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+      const checkComponentBody = (block, compName) => {
+        let seenTopLevelReturn = false;
+        const scanStmt = (node, conditional) => {
+          if (ts.isFunctionLike(node)) return;
+          if (ts.isCallExpression(node) && isHookCall(node) && (conditional || seenTopLevelReturn)) {
+            const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            violations.push(
+              `${path.relative(repoRoot, file)}:${pos.line + 1} (${compName}, ${seenTopLevelReturn ? 'after-return' : 'conditional'})`,
+            );
+          }
+          if (
+            ts.isIfStatement(node) ||
+            ts.isConditionalExpression(node) ||
+            ts.isForStatement(node) ||
+            ts.isForOfStatement(node) ||
+            ts.isForInStatement(node) ||
+            ts.isWhileStatement(node) ||
+            ts.isSwitchStatement(node)
+          ) {
+            ts.forEachChild(node, (c) => scanStmt(c, true));
+            return;
+          }
+          if (
+            ts.isBinaryExpression(node) &&
+            (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+              node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+          ) {
+            scanStmt(node.left, conditional);
+            scanStmt(node.right, true);
+            return;
+          }
+          ts.forEachChild(node, (c) => scanStmt(c, conditional));
+        };
+
+        for (const stmt of block.statements) {
+          scanStmt(stmt, false);
+          if (ts.isReturnStatement(stmt)) {
+            seenTopLevelReturn = true;
+          } else if (ts.isIfStatement(stmt)) {
+            let hasReturn = false;
+            const findRet = (n) => {
+              if (ts.isFunctionLike(n)) return;
+              if (ts.isReturnStatement(n)) {
+                hasReturn = true;
+                return;
+              }
+              ts.forEachChild(n, findRet);
+            };
+            findRet(stmt);
+            if (hasReturn) seenTopLevelReturn = true;
+          }
+        }
+      };
+
+      const visit = (node) => {
+        if (
+          (ts.isFunctionDeclaration(node) ||
+            ts.isFunctionExpression(node) ||
+            ts.isArrowFunction(node)) &&
+          node.body &&
+          ts.isBlock(node.body)
+        ) {
+          let name = node.name ? node.name.text : '';
+          if (!name && ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) {
+            name = node.parent.name.text;
+          }
+          if (/^[A-Z]/.test(name)) {
+            checkComponentBody(node.body, name);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+  }
+
+  assert.deepEqual(violations, [], `React hook ordering violations found:\n${violations.join('\n')}`);
+});

@@ -1110,6 +1110,37 @@ export const App: React.FC = () => {
     detailRequest.current = {modal: repromptModal, row: selectedRow, canInspect};
   }, [repromptModal, selectedRow, canInspect]);
 
+  const isRepromptRequiredError = useCallback(
+    (err: unknown): boolean =>
+      /REPROMPT_REQUIRED/i.test(err instanceof Error ? err.message : String(err ?? '')),
+    [],
+  );
+
+  const isItemLoadedRepromptAuthorized = useCallback(
+    (id: string): boolean =>
+      Boolean(
+        loaded &&
+          loaded.accountId === (snapshot.accountId ?? '') &&
+          loaded.id === id &&
+          loaded.item.reprompt,
+      ),
+    [loaded, snapshot.accountId],
+  );
+
+  const promptRepromptForAction = useCallback(
+    (itemIds: string[], onAuthorized: () => Promise<void> | void) => {
+      const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
+      setRepromptModal({
+        open: true,
+        password: '',
+        error: null,
+        authorizeIds: uniqueIds,
+        onAuthorized,
+      });
+    },
+    [],
+  );
+
   // Quick Access Floating Window Mode
   if (isQuickMode) {
     return (
@@ -1177,37 +1208,6 @@ export const App: React.FC = () => {
       action();
     }
   };
-
-  const isRepromptRequiredError = useCallback(
-    (err: unknown): boolean =>
-      /REPROMPT_REQUIRED/i.test(err instanceof Error ? err.message : String(err ?? '')),
-    [],
-  );
-
-  const isItemLoadedRepromptAuthorized = useCallback(
-    (id: string): boolean =>
-      Boolean(
-        loaded &&
-          loaded.accountId === (snapshot.accountId ?? '') &&
-          loaded.id === id &&
-          loaded.item.reprompt,
-      ),
-    [loaded, snapshot.accountId],
-  );
-
-  const promptRepromptForAction = useCallback(
-    (itemIds: string[], onAuthorized: () => Promise<void> | void) => {
-      const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
-      setRepromptModal({
-        open: true,
-        password: '',
-        error: null,
-        authorizeIds: uniqueIds,
-        onAuthorized,
-      });
-    },
-    [],
-  );
 
   const verifyReprompt = async (e: React.FormEvent) => {
     e.preventDefault();
