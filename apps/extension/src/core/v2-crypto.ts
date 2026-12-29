@@ -1112,6 +1112,9 @@ export class V2Session {
           continue;
         }
         item.attachments = await decryptV2CipherAttachments(raw.attachments, itemKey);
+        if ((raw.attachments?.length ?? 0) > 0 && !('alg' in itemKey)) {
+          item.v2WebEditRequired = true;
+        }
         if (item.deletedDate) trashedItems.push(item);
         else items.push(item);
       } catch {
@@ -1289,10 +1292,13 @@ export function mergeItemIntoV2Content(
       const now = new Date().toISOString();
       if (oldPwd) {
         const hist = Array.isArray(next.extra.passwordHistory)
-          ? [...(next.extra.passwordHistory as unknown[])]
+          ? [...(next.extra.passwordHistory as Array<Record<string, unknown>>)]
           : [];
-        hist.unshift({ password: oldPwd, lastUsedDate: now });
-        next.extra.passwordHistory = hist;
+        const deduped = [
+          { password: oldPwd, lastUsedDate: now },
+          ...hist.filter((h) => asStr(h?.password) !== oldPwd),
+        ].slice(0, 5);
+        next.extra.passwordHistory = deduped;
       }
       next.typeData.passwordRevisionDate = now;
     }

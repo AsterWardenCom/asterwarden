@@ -53,7 +53,7 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 | :--- | :--- | :--- |
 | **桌面端** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 三栏虚拟滚动密码库、全局快捷键速搜、内置 **OpenSSH Agent**（单密钥开关、`.pub` 导出、SSH Config 生成与审批提示音）、**桌面端 ↔ 插件双向实时同步与生物识别桥接**（V1/V2）、安装包内置 **`aw` CLI** 一键配置 PATH、8 国语言界面、SHA-256 校验更新 |
 | **浏览器扩展** (`apps/extension`) | Manifest V3 + React + `@noble/*` | 虚拟滚动列表、按需内联自动填充、**WebAuthn Passkey 创建与登录**、实时 TOTP 倒计时环、Argon2id PHC 哈希生成器、**桌面端实时联动与生物识别解锁**（V1/V2 Native Messaging）、加密附件与 Send、8 国语言界面 |
-| **Android App** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 系统自动填充服务（6 模式 URI 匹配）、**Android 14+ Credential Manager**（密码与 Passkey 获取/创建）、Rust 单调时钟自动锁定、硬件生物识别与 Argon2id 本地 PIN（V1/V2）、**FIDO CXP** 与加密 JSON 导入导出、8 国语言界面、完整 V1/V2 与组织集合支持 |
+| **Android App** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 系统自动填充服务（6 模式 URI 匹配）、**Android 14+ Credential Manager**（密码与 Passkey 获取/创建）、Rust 单调时钟自动锁定、硬件生物识别与 Argon2id 本地 PIN（V1/V2）、**FIDO CXF (Android 14+)** 与加密 JSON 导入导出、8 国语言界面、完整 V1/V2 与组织集合支持 |
 | **原生 CLI** (`crates/cli` → `aw`) | 纯 Rust 单二进制 | 19 条子命令（`status` / `login` / `sync` / `list` / `get` / `run` / `wallet` / `totp` / `gen` / `send` / `export` 等），支持 V1/V2 双向读写；自动通过 256-bit 鉴权本地 IPC 复用桌面端解锁态，或无桌面独立运行；`aw run --env-file .env -- <cmd>` 将 `aw://<item>/<field>` 仅在子进程内存中注入（零落盘） |
 
 ### 扩展模板、加密钱包与数据迁移
@@ -61,7 +61,7 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 - **离线 BIP-39 加密货币钱包生成**：本地离线生成 12/24 词助记词并派生 **EVM**（Ethereum/L2）、**Solana** 与 **Bitcoin**（Native SegWit Bech32）地址，默认隐藏私钥与助记词。
 - **全能生成器**：高熵随机密码、EFF 易记短语、PIN 码、用户名，以及参数可视化的 **Argon2id PHC** 服务端哈希生成器。
 - **8 国语言本地化**：桌面端、浏览器扩展、Android 与官网全面支持 English、Español、Français、Deutsch、简体中文、繁體中文、한국어、日本語，默认跟随系统并自动回退英文。
-- **高保真开放导入导出**：支持 **Bitwarden 加密/明文 JSON** 无损往返（完整保留 URI 匹配策略、四类自定义字段及关联 ID、文件夹、归档状态、密码历史与完整身份字段）、**FIDO CXP**、**Bitwarden CSV**、**1Password（`.1pux` / CSV）** 与 **Chrome CSV**。
+- **高保真开放导入导出**：桌面端与 Android 全面支持 **Bitwarden 加密/明文 JSON** 无损往返（完整保留 URI 匹配策略、四类自定义字段及关联 ID、文件夹、归档状态、密码历史与完整身份字段）、**1Password（`.1pux` / CSV）**、**Bitwarden CSV** 与 **Chrome CSV**，并在 **Android 14+ (API 34+)** 上额外提供 **FIDO CXF JSON** 导入导出（注：系统级 FIDO CXP 依赖操作系统支持，并非所有系统均支持）。
 
 ---
 
@@ -70,7 +70,7 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Rust 零知识核心（V1/V2 密码学、SQLite WAL、SignalR、模板、钱包、CXP）
+│   ├── core/            # Rust 零知识核心（V1/V2 密码学、SQLite WAL、SignalR、模板、钱包、CXF）
 │   ├── ipc/             # 本地回环鉴权 IPC 桥接（256-bit 随机令牌 + 常量时间比对）
 │   ├── engine/          # 桌面端独立 Rust 引擎进程（stdio JSON-RPC + IPC + OpenSSH Agent + Native Messaging）
 │   ├── cli/             # `aw` 原生命令行工具

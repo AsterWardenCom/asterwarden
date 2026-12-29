@@ -793,6 +793,7 @@ export const VaultListView = React.memo(function VaultListView({
                   {siteMatches.map((item) => {
                     const userCopied = copiedId === `sug-${item.id}-${userLabel}`;
                     const pwdCopied = copiedId === `sug-${item.id}-${pwdLabel}`;
+                    const needsReprompt = (item.reprompt ?? 0) > 0 || Boolean(item.repromptRedacted);
 
                     return (
                       <div
@@ -811,6 +812,9 @@ export const VaultListView = React.memo(function VaultListView({
                             <span className="text-[12.5px] font-semibold text-slate-900 dark:text-white truncate">
                               {item.name}
                             </span>
+                            {needsReprompt && (
+                              <Lock className="w-3 h-3 text-blue-500 shrink-0" />
+                            )}
                             {item.favorite && (
                               <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
                             )}
@@ -826,57 +830,74 @@ export const VaultListView = React.memo(function VaultListView({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={!item.login?.username}
-                            title={userCopied ? L('已复制用户名', 'Copied') : L('复制用户名', 'Copy username')}
-                            onClick={(e) =>
-                              item.login?.username &&
-                              triggerQuickCopy(e, `sug-${item.id}`, item.login.username, userLabel)
-                            }
-                            className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
-                          >
-                            {userCopied ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <User className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!item.login?.password}
-                            title={pwdCopied ? L('已复制密码', 'Copied') : L('复制密码', 'Copy password')}
-                            onClick={(e) =>
-                              item.login?.password &&
-                              triggerQuickCopy(e, `sug-${item.id}`, item.login.password, pwdLabel)
-                            }
-                            className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
-                          >
-                            {pwdCopied ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <KeyRound className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {item.login?.totp && (
-                            <TotpRingButton
-                              iconOnly
-                              secret={item.login.totp}
-                              onCopy={(c) => onCopy(c, L('一次性验证码', 'OTP'))}
-                            />
+                          {needsReprompt ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectItem(item);
+                              }}
+                              title={L('需要验证主密码', 'Master password required')}
+                              className="h-7 shrink-0 inline-flex items-center gap-1 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer"
+                            >
+                              <Lock className="w-3 h-3" />
+                              {L('验证', 'Verify')}
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!item.login?.username}
+                                title={userCopied ? L('已复制用户名', 'Copied') : L('复制用户名', 'Copy username')}
+                                onClick={(e) =>
+                                  item.login?.username &&
+                                  triggerQuickCopy(e, `sug-${item.id}`, item.login.username, userLabel)
+                                }
+                                className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
+                              >
+                                {userCopied ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <User className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!item.login?.password}
+                                title={pwdCopied ? L('已复制密码', 'Copied') : L('复制密码', 'Copy password')}
+                                onClick={(e) =>
+                                  item.login?.password &&
+                                  triggerQuickCopy(e, `sug-${item.id}`, item.login.password, pwdLabel)
+                                }
+                                className="w-7 h-7 inline-flex items-center justify-center rounded-lg bg-white/90 hover:bg-blue-50 dark:bg-slate-800/90 dark:hover:bg-blue-500/20 disabled:opacity-35 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 transition cursor-pointer"
+                              >
+                                {pwdCopied ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <KeyRound className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              {item.login?.totp && (
+                                <TotpRingButton
+                                  iconOnly
+                                  secret={item.login.totp}
+                                  onCopy={(c) => onCopy(c, L('一次性验证码', 'OTP'))}
+                                />
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAutofill(item);
+                                }}
+                                title={L('自动填充到当前网页', 'Autofill')}
+                                className="h-7 shrink-0 inline-flex items-center gap-1 px-2 rounded-lg bg-[#0A66FF] hover:bg-blue-600 text-white text-[11px] font-semibold shadow-xs transition cursor-pointer"
+                              >
+                                <Wand2 className="w-3 h-3" />
+                                {L('填充', 'Fill')}
+                              </button>
+                            </>
                           )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onAutofill(item);
-                            }}
-                            title={L('自动填充到当前网页', 'Autofill')}
-                            className="h-7 shrink-0 inline-flex items-center gap-1 px-2 rounded-lg bg-[#0A66FF] hover:bg-blue-600 text-white text-[11px] font-semibold shadow-xs transition cursor-pointer"
-                          >
-                            <Wand2 className="w-3 h-3" />
-                            {L('填充', 'Fill')}
-                          </button>
                         </div>
                       </div>
                     );
@@ -1237,6 +1258,7 @@ export const VaultListView = React.memo(function VaultListView({
                     const copyPwdKey = `${item.id}-${pwdLabel}`;
                     const copyUserKey = `${item.id}-${userLabel}`;
                     const copyOtpKey = `${item.id}-OTP`;
+                    const needsReprompt = (item.reprompt ?? 0) > 0 || Boolean(item.repromptRedacted);
 
                     return (
                       <div
@@ -1278,10 +1300,13 @@ export const VaultListView = React.memo(function VaultListView({
                             <span className="text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
                               {item.name}
                             </span>
+                            {needsReprompt && (
+                              <Lock className="w-3 h-3 text-blue-500 shrink-0" />
+                            )}
                             {item.favorite && (
                               <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
                             )}
-                            {item.login?.totp && (
+                            {!needsReprompt && item.login?.totp && (
                               <span className="shrink-0 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
                                 2FA
                               </span>
@@ -1297,7 +1322,7 @@ export const VaultListView = React.memo(function VaultListView({
                           </div>
                         </div>
 
-                        {item.type === CipherType.Login && (
+                        {item.type === CipherType.Login && !needsReprompt && (
                           <div
                             className={`flex items-center gap-1 transition shrink-0 ${
                               isActive

@@ -392,8 +392,15 @@ class AsterCredentialProviderActivity : FragmentActivity() {
                 it.archivedDate.isNullOrBlank() &&
                 it.deletedDate.isNullOrBlank()
         }
-        val login = item?.login
-        if (item == null || login == null) {
+        if (item == null || item.reprompt) {
+            finishWithError(
+                if (item?.reprompt == true) "Master password verification required for this item"
+                else "Selected password item is no longer available",
+            )
+            return
+        }
+        val login = item.login
+        if (login == null) {
             finishWithError("Selected password item is no longer available")
             return
         }
@@ -443,7 +450,14 @@ class AsterCredentialProviderActivity : FragmentActivity() {
                 it.archivedDate.isNullOrBlank() &&
                 it.deletedDate.isNullOrBlank()
         }
-        val credential = item?.login?.fido2Credentials?.firstOrNull { cred ->
+        if (item == null || item.reprompt) {
+            finishWithError(
+                if (item?.reprompt == true) "Master password verification required for this passkey"
+                else "Selected passkey is no longer available",
+            )
+            return
+        }
+        val credential = item.login?.fido2Credentials?.firstOrNull { cred ->
             (!credId.isNullOrBlank() && cred.credentialId == credId) ||
                 (!rpId.isNullOrBlank() && cred.rpId.equals(rpId, ignoreCase = true))
         }

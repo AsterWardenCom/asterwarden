@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { Button, Chip } from '@heroui/react';
 import { ChevronDown } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { ContactReveal } from '../components/SiteLayout';
+import {
+  GitHubSupportLink,
+  GITHUB_ISSUES_URL,
+  GITHUB_PULLS_URL,
+} from '../components/SiteLayout';
 
 type DocKey = 'privacy' | 'terms' | 'data-deletion' | 'support';
 
@@ -250,9 +254,13 @@ export const PrivacyPage: React.FC = () => {
         <a href="/data-deletion/" className="text-cyan-400 underline underline-offset-4">
           {L('账号与数据删除指引', 'Account & Data Deletion')}
         </a>
-        {L('。如有隐私疑问，可 ', '. For privacy inquiries, ')}
-        <ContactReveal labelZh="点击显示联系邮箱" labelEn="contact our privacy desk" />
-        {L('。', '.')}
+        {L(
+          '。如有隐私疑问或改进建议，欢迎通过 GitHub 提交反馈或代码贡献：',
+          '. For privacy questions or improvements, contribute via GitHub: ',
+        )}
+        <GitHubSupportLink href={GITHUB_ISSUES_URL} labelZh="提交 Issue" labelEn="GitHub Issues" />
+        {' · '}
+        <GitHubSupportLink href={GITHUB_PULLS_URL} labelZh="提交 PR" labelEn="Pull Requests" />
       </p>
     </EditorialDocLayout>
   );
@@ -280,7 +288,7 @@ export const TermsPage: React.FC = () => {
           <h2>3. 主密码保管与数据备份</h2>
           <ul>
             <li><strong>主密码不可恢复：</strong>受严格本地加密架构约束，遗忘主密码后 Aster Warden 无法为你找回、重置或解密密码库。</li>
-            <li><strong>自主备份：</strong>建议定期使用内置的加密 JSON / <code>.1pux</code> / FIDO CXP 导出功能做好离线备份。</li>
+            <li><strong>自主备份：</strong>建议定期使用内置的 Bitwarden 加密 JSON（跨平台无损备份推荐）或 <code>.1pux</code> 导出功能做好离线备份；Android 14+ (API 34+) 设备亦支持 FIDO CXF JSON 导出。</li>
           </ul>
           <h2>4. 免责声明</h2>
           <p>本软件按“现状”提供，不附带任何明示或暗示的担保（包括适销性、特定用途适用性及不侵权担保）。在任何情况下，作者或版权持有人均不对使用本软件产生的直接或间接损失承担责任。</p>
@@ -294,7 +302,7 @@ export const TermsPage: React.FC = () => {
           <h2>3. Master Password &amp; Backups</h2>
           <ul>
             <li><strong>Unrecoverable Master Password:</strong> Because all encryption is performed strictly locally, lost or forgotten Master Passwords cannot be reset or recovered by Aster Warden.</li>
-            <li><strong>Backups:</strong> Maintain periodic encrypted backups using built-in Bitwarden JSON, <code>.1pux</code>, or FIDO CXP export.</li>
+            <li><strong>Backups:</strong> Maintain periodic offline backups using built-in Bitwarden Encrypted JSON (recommended for lossless cross-platform backups) or <code>.1pux</code> export; Android 14+ (API 34+) also supports FIDO CXF JSON export.</li>
           </ul>
           <h2>4. Disclaimer of Warranties</h2>
           <p>THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM USE OF THE SOFTWARE.</p>
@@ -341,7 +349,7 @@ export const DataDeletionPage: React.FC = () => {
             <li><strong>Bitwarden Cloud (US/EU)：</strong>登录官方 Web Vault &rarr; <strong>Account Settings &rarr; Danger Zone &rarr; Delete Account</strong>。</li>
             <li><strong>自托管 Vaultwarden：</strong>登录你的网页版密码库 &rarr; <strong>账号设置 &rarr; 删除账号</strong>，或联系管理员。</li>
           </ul>
-          <p>如需删除曾发送过的支持邮件记录，可 <ContactReveal labelZh="点击显示联系邮箱" labelEn="reveal support email" /> 提交请求。</p>
+          <p>Aster Warden 不提供邮件客服，也不会留存任何邮件沟通记录。如有疑问或改进建议，欢迎前往 <a href={GITHUB_ISSUES_URL} target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline underline-offset-4">GitHub Issues</a> 或提交 <a href={GITHUB_PULLS_URL} target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline underline-offset-4">Pull Request</a>。</p>
         </>
       ) : (
         <>
@@ -367,7 +375,7 @@ export const DataDeletionPage: React.FC = () => {
             <li><strong>Bitwarden Cloud (US/EU):</strong> Sign in at your Bitwarden Web Vault &rarr; <strong>Account Settings &rarr; Danger Zone &rarr; Delete Account</strong>.</li>
             <li><strong>Self-Hosted Vaultwarden:</strong> Open your server Web Vault &rarr; <strong>Account Settings &rarr; Delete Account</strong>, or contact your server administrator.</li>
           </ul>
-          <p>To request deletion of past support emails, <ContactReveal labelZh="点击显示支持邮箱" labelEn="reveal our support address" />.</p>
+          <p>Aster Warden does not operate a support email inbox and retains no email correspondence. If you have questions or suggestions, please open a <a href={GITHUB_ISSUES_URL} target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline underline-offset-4">GitHub Issue</a> or <a href={GITHUB_PULLS_URL} target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline underline-offset-4">Pull Request</a>.</p>
         </>
       )}
     </EditorialDocLayout>
@@ -384,14 +392,14 @@ export const SupportPage: React.FC = () => {
         ['扩展模板和自定义模板会破坏 Bitwarden 官方数据结构吗？', '完全不会。10 种内置模板（加密钱包、API 密钥、数据库、服务器、.env 等）与自定义模板底层均映射为标准 Bitwarden 安全笔记 (type: 2) 与加密自定义字段，在官方网页版与 App 中均可无损查看。'],
         ['浏览器扩展如何创建和登录 Passkey？', '在 GitHub、Cloudflare 等网站添加或登录 Passkey 时，封闭 Shadow DOM 卡片会自动激活：可将新 Passkey 保存到已有或新建项目，锁定态解锁后自动衔接，也可随时回退 Windows Hello 或硬件密钥。'],
         ['如何在浏览器插件里使用 Windows Hello / Touch ID？', '先登录 Aster Warden 桌面端并开启生物解锁，再将 Chrome / Edge 扩展 ID 填入桌面端「设置 → 浏览器生物解锁配对」即可完成桥接。'],
-        ['如何迁移数据？支持 FIDO CXP 吗？', '支持。桌面端与 Android 端均支持 FIDO CXP (Credential Exchange Protocol)、1Password .1pux、Bitwarden 明文/加密 JSON 与 CSV 互转。'],
+        ['如何迁移数据？支持 FIDO CXP 吗？', '系统级 FIDO CXP (Credential Exchange Protocol) 依赖操作系统支持，目前并非所有系统都支持。Aster Warden 桌面端与 Android 端均支持 Bitwarden 加密/明文 JSON、1Password (.1pux / CSV)、Bitwarden CSV 与 Chrome CSV 跨平台迁移；在 Android 14+ (API 34+) 上额外支持 FIDO CXF (Credential Exchange Format) JSON 导入导出。跨平台无损备份（含密码历史）推荐使用 Bitwarden 加密 JSON。'],
       ]
     : [
         ['How do I connect a self-hosted Vaultwarden server? Are V1 and V2 both supported?', 'Select Self-Hosted on Sign-In and enter your HTTPS base URL (e.g. https://vault.example.com). Server version and Account Encryption V1/V2 are detected automatically.'],
         ['Do Smart Templates or Custom Templates break official Bitwarden structure?', 'Never. All 10 built-in templates and synced Custom Templates store data as standard Bitwarden SecureNotes (type: 2) with encrypted custom fields—100% readable in official Bitwarden Web and Apps.'],
         ['How do Passkey creation and sign-in work in the browser extension?', 'When a site requests Add a passkey or Passkey login, a closed Shadow DOM overlay lets you save to an existing or new login, auto-unlock if locked, or fall back to Windows Hello / hardware keys anytime.'],
         ['How do I enable Windows Hello / Touch ID in the browser extension?', 'Sign in to Aster Warden Desktop, enable Biometric Unlock, and paste your Chrome/Edge Extension ID under Browser Biometric Pairing.'],
-        ['Is FIDO CXP supported for vault migration?', 'Yes. Aster Warden supports FIDO Credential Exchange Protocol (CXP/CXF) alongside 1Password .1pux, Bitwarden plain/encrypted JSON, and CSV.'],
+        ['How do I migrate my vault? Is FIDO CXP supported?', 'OS-level FIDO CXP (Credential Exchange Protocol) depends on operating system support and is not available on all platforms. Across Desktop and Android, Aster Warden supports Bitwarden Encrypted/Plain JSON, 1Password (.1pux / CSV), Bitwarden CSV, and Chrome CSV. On Android 14+ (API 34+), Aster Warden additionally supports FIDO CXF (Credential Exchange Format) JSON import/export. For lossless cross-platform backups including password history, Bitwarden Encrypted JSON is recommended.'],
       ];
 
   return (
@@ -431,9 +439,13 @@ export const SupportPage: React.FC = () => {
       </div>
 
       <div className="pt-4 text-sm text-slate-400">
-        {L('仍需进一步帮助？可 ', 'Still need help? ')}
-        <ContactReveal labelZh="点击显示支持邮箱" labelEn="reveal our support email" />
-        {L(' 并在来信中附上平台与版本号。', ' with your platform and app version.')}
+        {L(
+          '仍需进一步帮助或有改进建议？欢迎前往 GitHub 提交 Issue 或 PR（请附上平台与版本号）：',
+          'Still need help or want to contribute a fix? Open a GitHub Issue or Pull Request with your platform and app version: ',
+        )}
+        <GitHubSupportLink href={GITHUB_ISSUES_URL} labelZh="提交 Issue" labelEn="GitHub Issues" />
+        {' · '}
+        <GitHubSupportLink href={GITHUB_PULLS_URL} labelZh="提交 PR" labelEn="Pull Requests" />
       </div>
     </EditorialDocLayout>
   );

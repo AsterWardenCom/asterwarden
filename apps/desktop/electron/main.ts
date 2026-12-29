@@ -140,6 +140,7 @@ let appPrefs: {
   hardwareAcceleration: boolean;
   globalHotkey: string;
   language: LanguagePreference;
+  theme: 'system' | 'dark' | 'light';
   autoCheckUpdates: boolean;
   skippedUpdateVersion: string;
   approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
@@ -152,6 +153,7 @@ let appPrefs: {
   hardwareAcceleration: initialHardwareAcceleration,
   globalHotkey: 'CommandOrControl+Shift+Space',
   language: 'auto',
+  theme: 'system',
   autoCheckUpdates: true,
   skippedUpdateVersion: '',
   approvalSound: 'soft_chime',
@@ -729,6 +731,32 @@ function callEngine<T = unknown>(method: string, params: Record<string, unknown>
   });
 }
 
+function normalizeThemePreference(value: unknown): 'system' | 'dark' | 'light' {
+  return value === 'dark' || value === 'light' || value === 'system' ? value : 'system';
+}
+
+function applyThemePreference(mode: 'system' | 'dark' | 'light'): boolean {
+  nativeTheme.themeSource = mode;
+  const isDark = nativeTheme.shouldUseDarkColors;
+  if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
+    mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark));
+  }
+  return isDark;
+}
+
+function broadcastThemeSync(
+  pref: 'system' | 'dark' | 'light',
+  isDark: boolean,
+  excludeSender?: Electron.WebContents,
+) {
+  const payload = { pref, isDark };
+  for (const win of [mainWindow, quickWindow]) {
+    if (win && !win.isDestroyed() && win.webContents !== excludeSender) {
+      win.webContents.send('system:theme-pref-changed', payload);
+    }
+  }
+}
+
 function titleBarOverlayForTheme(isDark: boolean) {
   return {
     // Opaque color matching `--aw-sidebar` so Windows DWM renders native hover
@@ -975,6 +1003,8 @@ async function loadSavedPrefs() {
   } catch {
     // defaults
   }
+  appPrefs.theme = normalizeThemePreference(appPrefs.theme);
+  const effectiveDark = applyThemePreference(appPrefs.theme);
   registerGlobalHotkey(appPrefs.globalHotkey);
   refreshTrayMenu();
   for (const win of [mainWindow, quickWindow]) {
@@ -982,6 +1012,10 @@ async function loadSavedPrefs() {
       win.webContents.send('system:language-changed', {
         pref: appPrefs.language,
         locale: currentLocale(),
+      });
+      win.webContents.send('system:theme-pref-changed', {
+        pref: appPrefs.theme,
+        isDark: effectiveDark,
       });
     }
   }
@@ -1078,9 +1112,13 @@ app.whenReady().then(async () => {
     if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
       mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark));
     }
-    for (const win of [mainWindow, quickWindow]) {
-      if (win && !win.isDestroyed()) {
-        win.webContents.send('system:theme-changed', isDark);
+    // Only notify renderers of OS dark-mode changes while following system so
+    // manual 'dark' / 'light' overrides never pollute renderer `systemDark`.
+    if (nativeTheme.themeSource === 'system') {
+      for (const win of [mainWindow, quickWindow]) {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('system:theme-changed', isDark);
+        }
       }
     }
   });
@@ -1167,11 +1205,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('system:get-theme', () => nativeTheme.shouldUseDarkColors);
 
   ipcMain.handle('system:set-theme', (_ev, mode: 'system' | 'dark' | 'light') => {
-    nativeTheme.themeSource = mode;
-    const isDark = nativeTheme.shouldUseDarkColors;
-    if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
-      mainWindow.setTitleBarOverlay(titleBarOverlayForTheme(isDark));
-    }
+    const normalized = normalizeThemePreference(mode);
+    appPrefs = { ...appPrefs, theme: normalized };
+    const isDark = applyThemePreference(normalized);
+    broadcastThemeSync(normalized, isDark, _ev.sender);
+    void callEngine('set_setting', { key: 'desktop_shell_prefs', value: appPrefs }).catch(() => {});
     return isDark;
   });
 
@@ -1212,6 +1250,12 @@ app.whenReady().then(async () => {
           win.webContents.send('system:language-changed', payload);
         }
       }
+    }
+    if (typeof patch.theme === 'string') {
+      const normalized = normalizeThemePreference(patch.theme);
+      appPrefs.theme = normalized;
+      const isDark = applyThemePreference(normalized);
+      broadcastThemeSync(normalized, isDark, _ev.sender);
     }
     if (typeof patch.approvalSound === 'string') {
       if (mainWindow && !mainWindow.isDestroyed()) {

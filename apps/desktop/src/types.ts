@@ -352,6 +352,7 @@ export interface AppShellPrefs {
   globalHotkey: string;
   language?: LanguagePreference;
   resolvedLocale?: ResolvedLocale;
+  theme?: ThemePreference;
   autoCheckUpdates?: boolean;
   skippedUpdateVersion?: string;
   approvalSound?: ApprovalSoundPreset;
@@ -417,6 +418,9 @@ declare global {
       ) => Promise<VaultSnapshot>;
       onEngineEvent: (listener: (payload: { event: string; data: unknown }) => void) => () => void;
       onSystemThemeChange: (listener: (isDark: boolean) => void) => () => void;
+      onThemePrefChange?: (
+        listener: (payload: { pref: ThemePreference; isDark: boolean }) => void,
+      ) => () => void;
       onLanguageChange: (
         listener: (payload: { pref: LanguagePreference; locale: ResolvedLocale }) => void,
       ) => () => void;

@@ -51,7 +51,7 @@ Aster Warden implementiert beide Bitwarden-Kontoverschlüsselungsprotokolle nati
 | :--- | :--- | :--- |
 | **Desktop** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 3-Spalten-Tresor mit Virtualisierung, globaler Quick-Access-Hotkey, integrierter **OpenSSH Agent** (Schalter pro Schlüssel, `.pub`-Export, SSH-Config-Generator & Hinweiston), **bidirektionaler Live-Sync & Biometrie-Brücke Desktop ↔ Erweiterung** (V1/V2), gebündelte **`aw` CLI** mit Ein-Klick-PATH-Setup, 8-Sprachen-UI, SHA-256-Updater |
 | **Browser-Erweiterung** (`apps/extension`) | Manifest V3 + React + `@noble/*` | Virtualisierte Liste, bedarfsgesteuertes Inline-Autofill, **WebAuthn-Passkey-Erstellung & -Anmeldung**, Live-RFC-6238-TOTP-Ring, Argon2id-PHC-Generator, **Live-Desktop-Sync & Biometrie-Entsperrung** (V1/V2 per Native Messaging), verschlüsselte Anhänge & Send, 8-Sprachen-UI |
-| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | System-Autofill-Dienst (6 URI-Modi), **Android 14+ Credential Manager** (Passwörter & Passkeys), monotoner Auto-Lock-Timer in Rust FFI, Hardware-BiometricPrompt & lokale Argon2id-PIN (V1/V2), **FIDO CXP** & verschlüsselter JSON-Import/Export, 8-Sprachen-UI, voller V1/V2- & Organisationssupport |
+| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | System-Autofill-Dienst (6 URI-Modi), **Android 14+ Credential Manager** (Passwörter & Passkeys), monotoner Auto-Lock-Timer in Rust FFI, Hardware-BiometricPrompt & lokale Argon2id-PIN (V1/V2), **FIDO CXF (Android 14+)** & verschlüsselter JSON-Import/Export, 8-Sprachen-UI, voller V1/V2- & Organisationssupport |
 | **Native CLI** (`crates/cli` → `aw`) | Reines Rust-Binary | 19 Unterbefehle (`status`, `login`, `sync`, `list`, `get`, `run`, `wallet`, `totp`, `gen`, `send`, `export` usw.) mit V1/V2-Parität; nutzt entsperrten Desktop über 256-Bit-authentifiziertes lokales IPC oder läuft eigenständig auf Servern/CI; `aw run --env-file .env -- <cmd>` injiziert `aw://<item>/<field>` ausschließlich im Arbeitsspeicher |
 
 ### Vorlagen, Krypto-Wallet & Generatoren
@@ -59,7 +59,7 @@ Aster Warden implementiert beide Bitwarden-Kontoverschlüsselungsprotokolle nati
 - **Offline-BIP-39-Wallet-Generator**: Lokale 12/24-Wörter-Seed-Phrasen und Schlüsselpaare für **EVM** (Ethereum/L2), **Solana** und **Bitcoin** (Native SegWit Bech32).
 - **Einheitliche Generatoren**: Zufallspasswörter, EFF-Passphrasen, PINs, Benutzernamen und **Argon2id-PHC**-Hashes.
 - **8 Sprachen**: English, Español, Français, Deutsch, 简体中文, 繁體中文, 한국어 und 日本語 in allen Clients sowie auf der Website.
-- **Offene Portabilität**: Verlustfreier Import/Export für **Bitwarden JSON (verschlüsselt/Klartext)**, **FIDO CXP**, **Bitwarden CSV**, **1Password (`.1pux` / CSV)** und **Chrome CSV**.
+- **Offene Portabilität**: Plattformübergreifender Import/Export auf Desktop & Android für **Bitwarden JSON (verschlüsselt/Klartext)**, **1Password (`.1pux` / CSV)**, **Bitwarden CSV** und **Chrome CSV** sowie **FIDO CXF JSON auf Android 14+ (API 34+)** (Hinweis: FIDO CXP auf Betriebssystemebene wird nicht von allen Systemen unterstützt).
 
 ---
 
@@ -68,7 +68,7 @@ Aster Warden implementiert beide Bitwarden-Kontoverschlüsselungsprotokolle nati
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Rust-Zero-Knowledge-Kern (V1/V2, SQLite WAL, SignalR, Vorlagen, Wallets, CXP)
+│   ├── core/            # Rust-Zero-Knowledge-Kern (V1/V2, SQLite WAL, SignalR, Vorlagen, Wallets, CXF)
 │   ├── ipc/             # Authentifizierte lokale Loopback-IPC-Brücke (256-Bit-Token)
 │   ├── engine/          # Eigenständiger Rust-Daemon für Desktop (JSON-RPC + IPC + SSH Agent + Native Messaging)
 │   ├── cli/             # Natives Rust-CLI-Binary `aw`

@@ -51,7 +51,7 @@ Aster Warden は Bitwarden の両世代のアカウント暗号プロトコル�
 | :--- | :--- | :--- |
 | **デスクトップ** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 3 ペイン仮想リスト、グローバルクイックアクセス、内蔵 **OpenSSH Agent**（キーごとの許可切替、`.pub` 書き出し、SSH Config 生成、承認通知音）、**デスクトップ ↔ 拡張機能の双方向ライブ同期＆生体認証ブリッジ**（V1/V2）、同梱 **`aw` CLI** のワンクリック PATH 設定、8 言語 UI、SHA-256 検証アップデータ |
 | **ブラウザ拡張機能** (`apps/extension`) | Manifest V3 + React + `@noble/*` | 仮想スクロール保管庫、オンデマンド自動入力、**WebAuthn パスキー作成＆サインイン**、リアルタイム TOTP リング、Argon2id PHC 生成器、**デスクトップライブ連携＆生体認証ロック解除**（V1/V2 Native Messaging）、暗号化添付ファイル＆ Send、8 言語 UI |
-| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | システム自動入力サービス（6 モード URI 一致）、**Android 14+ Credential Manager**（パスワード＆パスキー取得/作成）、Rust FFI 単調時計オートロック、ハードウェア BiometricPrompt ＆ Argon2id ローカル PIN（V1/V2）、**FIDO CXP**・暗号化 JSON 入出力、8 言語 UI、V1/V2・組織完全対応 |
+| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | システム自動入力サービス（6 モード URI 一致）、**Android 14+ Credential Manager**（パスワード＆パスキー取得/作成）、Rust FFI 単調時計オートロック、ハードウェア BiometricPrompt ＆ Argon2id ローカル PIN（V1/V2）、**FIDO CXF (Android 14+)**・暗号化 JSON 入出力、8 言語 UI、V1/V2・組織完全対応 |
 | **ネイティブ CLI** (`crates/cli` → `aw`) | 純 Rust 単一バイナリ | 19 個のサブコマンド（`status`, `login`, `sync`, `list`, `get`, `run`, `wallet`, `totp`, `gen`, `send`, `export` 等）で V1/V2 双方向対応。256-bit 認証ローカル IPC でデスクトップのロック解除状態を共有、またはヘッドレス環境で単体動作。`aw run --env-file .env -- <cmd>` は子プロセスメモリ内のみで `aw://<item>/<field>` を注入 |
 
 ### 拡張テンプレート・暗号ウォレット・ジェネレーター
@@ -59,7 +59,7 @@ Aster Warden は Bitwarden の両世代のアカウント暗号プロトコル�
 - **オフライン BIP-39 暗号ウォレット生成**：12/24 語リカバリーフレーズと **EVM**（Ethereum/L2）、**Solana**、**Bitcoin**（Native SegWit Bech32）鍵ペアをローカル生成。
 - **統合ジェネレーター**：高エントロピーパスワード、EFF パスフレーズ、PIN、ユーザー名、**Argon2id PHC** ハッシュ生成器。
 - **8 言語ローカライズ**：English、Español、Français、Deutsch、简体中文、繁體中文、한국어、日本語を全クライアントおよび公式サイトでネイティブ対応。
-- **オープンなデータ移行**：**Bitwarden 暗号化/平文 JSON**、**FIDO CXP**、**Bitwarden CSV**、**1Password (`.1pux` / CSV)**、**Chrome CSV** の双方向入出力に対応。
+- **オープンなデータ移行**：デスクトップおよび Android 間で **Bitwarden 暗号化/平文 JSON**、**1Password (`.1pux` / CSV)**、**Bitwarden CSV**、**Chrome CSV** の双方向入出力に対応し、さらに **Android 14+ (API 34+)** では **FIDO CXF JSON** の入出力にも対応します（注：OS レベルの FIDO CXP は OS のサポートに依存し、すべてのシステムで利用できるわけではありません）。
 
 ---
 
@@ -68,7 +68,7 @@ Aster Warden は Bitwarden の両世代のアカウント暗号プロトコル�
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Rust ゼロ知識コア（V1/V2 暗号、SQLite WAL、SignalR、テンプレート、ウォレット、CXP）
+│   ├── core/            # Rust ゼロ知識コア（V1/V2 暗号、SQLite WAL、SignalR、テンプレート、ウォレット、CXF）
 │   ├── ipc/             # 認証付きローカルループバック IPC ブリッジ（256-bit トークン）
 │   ├── engine/          # デスクトップ用 Rust デーモン（JSON-RPC stdio + IPC + OpenSSH Agent + Native Messaging）
 │   ├── cli/             # `aw` ネイティブ Rust CLI

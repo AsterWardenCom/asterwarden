@@ -114,10 +114,38 @@ class AsterAutofillService : AutofillService() {
                         title = item.name,
                         subtitle = buildString {
                             append(login.username.ifBlank { i18n.l("无用户名", "No username") })
-                            if (!login.totp.isNullOrBlank()) append(" · 2FA")
-                            if (login.hasPasskey) append(" · Passkey")
+                            if (item.reprompt) {
+                                append(" · ")
+                                append(i18n.l("需验证主密码", "Master password required"))
+                            } else {
+                                if (!login.totp.isNullOrBlank()) append(" · 2FA")
+                                if (login.hasPasskey) append(" · Passkey")
+                            }
                         },
                     )
+
+                    if (item.reprompt) {
+                        val repromptIntent = Intent(applicationContext, AsterAutofillAuthActivity::class.java).apply {
+                            putExtra(AsterAutofillAuthActivity.EXTRA_DIRECT_ITEM_ID, item.id)
+                            putExtra(AsterAutofillAuthActivity.EXTRA_USERNAME_ID, parsed.usernameId)
+                            putExtra(AsterAutofillAuthActivity.EXTRA_PASSWORD_ID, parsed.passwordId)
+                            putExtra(AsterAutofillAuthActivity.EXTRA_OTP_ID, parsed.otpId)
+                        }
+                        val sender = PendingIntent.getActivity(
+                            applicationContext,
+                            3000 + idx,
+                            repromptIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                        ).intentSender
+                        @Suppress("DEPRECATION")
+                        val repromptDs = Dataset.Builder()
+                            .setValue(anchorId, null, presentation)
+                            .setAuthentication(sender)
+                            .build()
+                        responseBuilder.addDataset(repromptDs)
+                        addedCount++
+                        continue
+                    }
 
                     // If item has TOTP and we are filling username/password (not directly an OTP field),
                     // route through a lightweight zero-UI confirmation intent OR fill directly & trigger OTP copy!

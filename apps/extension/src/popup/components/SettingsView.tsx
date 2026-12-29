@@ -25,6 +25,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { normalizeServerKey } from '../../core/api';
 import {
   AccountInfo,
   DesktopAccountHint,
@@ -388,10 +389,13 @@ export function SettingsView({
             </div>
 
             {desktopAccount &&
-              desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() &&
+              (desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() ||
+                normalizeServerKey(desktopAccount.server) !== normalizeServerKey(account.server)) &&
               (() => {
                 const matchedLocal = accounts.find(
-                  (a) => a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase()
+                  (a) =>
+                    a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase() &&
+                    normalizeServerKey(a.server) === normalizeServerKey(desktopAccount.server)
                 );
                 if (matchedLocal && onSwitchAccount) {
                   return (

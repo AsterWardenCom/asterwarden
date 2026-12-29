@@ -36,6 +36,17 @@ const api = {
     return () => ipcRenderer.removeListener('system:theme-changed', handler);
   },
 
+  onThemePrefChange: (
+    listener: (payload: { pref: 'system' | 'dark' | 'light'; isDark: boolean }) => void,
+  ): (() => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { pref: 'system' | 'dark' | 'light'; isDark: boolean },
+    ) => listener(payload);
+    ipcRenderer.on('system:theme-pref-changed', handler);
+    return () => ipcRenderer.removeListener('system:theme-pref-changed', handler);
+  },
+
   onLanguageChange: (
     listener: (payload: { pref: string; locale: string }) => void,
   ): (() => void) => {
@@ -78,6 +89,7 @@ const api = {
     globalHotkey: string;
     language: string;
     resolvedLocale: string;
+    theme: 'system' | 'dark' | 'light';
     autoCheckUpdates: boolean;
     skippedUpdateVersion: string;
     approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
@@ -92,6 +104,7 @@ const api = {
     hardwareAcceleration?: boolean;
     globalHotkey?: string;
     language?: string;
+    theme?: 'system' | 'dark' | 'light';
     autoCheckUpdates?: boolean;
     skippedUpdateVersion?: string;
     approvalSound?: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';

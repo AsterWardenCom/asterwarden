@@ -110,7 +110,7 @@ export const HomePage: React.FC = () => {
                 </div>
                 <div className="px-4">
                   <dt className="font-mono text-[11px] text-slate-500 uppercase">PORTABILITY</dt>
-                  <dd className="mt-1 text-sm font-bold text-white">CXP · .1pux · JSON</dd>
+                  <dd className="mt-1 text-sm font-bold text-white">JSON · .1pux · CSV</dd>
                 </div>
                 <div className="pl-4">
                   <dt className="font-mono text-[11px] text-slate-500 uppercase">CLI &amp; AGENT</dt>
@@ -270,8 +270,8 @@ export const HomePage: React.FC = () => {
                   </div>
                   <div className="mt-2 border-t border-white/[0.08] pt-3 text-xs text-slate-400">
                     {L(
-                      '原生 Jetpack Compose + Rust FFI (JNI) · Android Keystore 硬件生物解锁 · 系统自动填充 & Passkeys · 支持 CXP / .1pux / Bitwarden 导出',
-                      'Native Jetpack Compose + Rust FFI (JNI) · Android Keystore biometrics · System Autofill & Passkeys · CXP / .1pux / Bitwarden export'
+                      '原生 Jetpack Compose + Rust FFI (JNI) · Android Keystore 硬件生物解锁 · 系统自动填充 & Passkeys · 支持 Bitwarden JSON / .1pux / FIDO CXF (Android 14+)',
+                      'Native Jetpack Compose + Rust FFI (JNI) · Android Keystore biometrics · System Autofill & Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)'
                     )}
                   </div>
                 </motion.div>
@@ -394,7 +394,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* ================================================================
-          5. CAPABILITIES LEDGER (Hairline Grid — V1/V2 · CXP · Send/Orgs · Argon2id/SSH)
+          5. CAPABILITIES LEDGER (Hairline Grid — V1/V2 · Portability · Send/Orgs · Argon2id/SSH)
           ================================================================ */}
       <section className="border-b border-white/[0.08] bg-[#04070f]">
         <div className="mx-auto max-w-6xl px-5 sm:px-6">
@@ -421,16 +421,16 @@ export const HomePage: React.FC = () => {
               <div className="flex items-center gap-2.5 text-cyan-400">
                 <KeyRound className="h-4 w-4" />
                 <span className="font-mono text-xs font-bold tracking-wider uppercase">
-                  FIDO CXP · ZERO LOCK-IN
+                  PORTABILITY · ZERO LOCK-IN
                 </span>
               </div>
               <h3 className="mt-3 text-xl font-bold text-white">
-                {L('支持 FIDO CXP 协议与多格式无损迁移', 'FIDO CXP Protocol & Multi-Format Portability')}
+                {L('多格式无损迁移与 FIDO CXF（Android 14+）', 'Multi-Format Lossless Portability & FIDO CXF (Android 14+)')}
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-400">
                 {L(
-                  '内置 FIDO Credential Exchange Protocol (CXP / CXF) 支持，并与 1Password (.1pux)、Bitwarden 加密/明文 JSON、CSV、Chrome CSV 无缝互通，密码与通行密钥随时自由迁移。',
-                  'Supports FIDO Credential Exchange Protocol (CXP / CXF) alongside 1Password (.1pux), Bitwarden encrypted/plain JSON, CSV, and Chrome CSV for seamless migration.'
+                  '桌面端与 Android 全面支持 Bitwarden 加密/明文 JSON、1Password (.1pux / CSV)、Bitwarden CSV 与 Chrome CSV 无损迁移；因系统级 FIDO CXP 并非所有操作系统都支持，我们在 Android 14+ (API 34+) 上额外提供 FIDO CXF JSON 导入导出。',
+                  'Cross-platform migration via Bitwarden encrypted/plain JSON, 1Password (.1pux / CSV), Bitwarden CSV, and Chrome CSV on Desktop & Android. Because OS-level FIDO CXP is not supported on all operating systems, FIDO CXF JSON exchange is provided on Android 14+ (API 34+).'
                 )}
               </p>
             </div>
@@ -609,7 +609,7 @@ export const HomePage: React.FC = () => {
                 <h3 className="text-base font-bold">Android</h3>
               </div>
               <p className="mt-2 min-h-[40px] text-xs leading-relaxed text-slate-400">
-                {L('原生 Jetpack Compose + Rust FFI · 自动填充、Passkeys & CXP', 'Native Compose + Rust FFI · Autofill, Passkeys & CXP')}
+                {L('原生 Jetpack Compose + Rust FFI · 自动填充、Passkeys & FIDO CXF (Android 14+)', 'Native Compose + Rust FFI · Autofill, Passkeys & FIDO CXF (Android 14+)')}
               </p>
               <div className="mt-5 flex flex-col gap-2">
                 <Button

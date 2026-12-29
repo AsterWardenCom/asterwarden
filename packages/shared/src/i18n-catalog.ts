@@ -9906,5 +9906,101 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Algunos elementos no se pudieron descifrar. Revisa la sincronización o verifica en la bóveda web.",
     "fr": "Certains éléments n'ont pas pu être déchiffrés. Vérifiez la synchronisation ou le coffre web.",
     "de": "Einige Einträge konnten nicht entschlüsselt werden. Synchronisierung oder Web-Tresor prüfen."
+  },
+  "Save failed, please try again": {
+    "zh-TW": "儲存失敗，請重試",
+    "ja": "保存に失敗しました。もう一度お試しください",
+    "ko": "저장에 실패했습니다. 다시 시도해 주세요",
+    "es": "Error al guardar, inténtalo de nuevo",
+    "fr": "Échec de l'enregistrement, veuillez réessayer",
+    "de": "Speichern fehlgeschlagen, bitte erneut versuchen"
+  },
+  "Master password verification failed": {
+    "zh-TW": "主密碼驗證失敗",
+    "ja": "マスターパスワードの確認に失敗しました",
+    "ko": "마스터 비밀번호 확인에 실패했습니다",
+    "es": "Error al verificar la contraseña maestra",
+    "fr": "Échec de la vérification du mot de passe maître",
+    "de": "Master-Passwort-Prüfung fehlgeschlagen"
+  },
+  "Master Password Reprompt Required": {
+    "zh-TW": "需要主密碼二次確認",
+    "ja": "マスターパスワードの再確認が必要です",
+    "ko": "마스터 비밀번호 재확인 필요",
+    "es": "Se requiere reconfirmación de contraseña maestra",
+    "fr": "Reconfirmation du mot de passe maître requise",
+    "de": "Master-Passwort-Bestätigung erforderlich"
+  },
+  "This item is protected by Master Password Reprompt. Re-enter your master password to view, copy, edit, or autofill its contents.": {
+    "zh-TW": "此項目已開啟主密碼保護。請再次輸入主密碼以檢視、複製、編輯或自動填入其敏感內容。",
+    "ja": "このアイテムはマスターパスワード再確認で保護されています。内容の表示・コピー・編集・自動入力を行うには、マスターパスワードを再入力してください。",
+    "ko": "이 항목은 마스터 비밀번호 재확인으로 보호되어 있습니다. 내용을 보거나 복사·편집·자동 완성하려면 마스터 비밀번호를 다시 입력하세요.",
+    "es": "Este elemento está protegido con reconfirmación de contraseña maestra. Vuelve a introducirla para ver, copiar, editar o autocompletar su contenido.",
+    "fr": "Cet élément est protégé par la reconfirmation du mot de passe maître. Saisissez-le à nouveau pour afficher, copier, modifier ou remplir automatiquement son contenu.",
+    "de": "Dieser Eintrag ist durch die Master-Passwort-Abfrage geschützt. Gib dein Master-Passwort erneut ein, um den Inhalt anzuzeigen, zu kopieren, zu bearbeiten oder automatisch auszufüllen."
+  },
+  "Enter master password": {
+    "zh-TW": "請輸入主密碼",
+    "ja": "マスターパスワードを入力",
+    "ko": "마스터 비밀번호 입력",
+    "es": "Introduce la contraseña maestra",
+    "fr": "Saisir le mot de passe maître",
+    "de": "Master-Passwort eingeben"
+  },
+  "Verifying…": {
+    "zh-TW": "驗證中…",
+    "ja": "確認中…",
+    "ko": "확인 중…",
+    "es": "Verificando…",
+    "fr": "Vérification…",
+    "de": "Wird überprüft…"
+  },
+  "Verify & View": {
+    "zh-TW": "驗證並檢視",
+    "ja": "確認して表示",
+    "ko": "확인 후 보기",
+    "es": "Verificar y ver",
+    "fr": "Vérifier et afficher",
+    "de": "Bestätigen & anzeigen"
+  },
+  "This V2 attachment item uses a legacy item key and cannot be edited in the extension. Please edit it in Web Vault.": {
+    "zh-TW": "此 V2 附件項目使用舊版項目金鑰，暫不支援在擴充功能內直接編輯，請在網頁保險庫中修改。",
+    "ja": "この V2 添付ファイル付きアイテムは旧形式のアイテム鍵を使用しているため、拡張機能内では直接編集できません。Web 保管庫で編集してください。",
+    "ko": "이 V2 첨부 파일 항목은 구버전 항목 키를 사용하여 확장 프로그램에서 직접 편집할 수 없습니다. 웹 금고에서 수정해 주세요.",
+    "es": "Este elemento V2 con adjuntos usa una clave de elemento heredada y no se puede editar en la extensión. Edítalo en la bóveda web.",
+    "fr": "Cet élément V2 avec pièces jointes utilise une ancienne clé d'élément et ne peut pas être modifié dans l'extension. Modifiez-le dans le coffre web.",
+    "de": "Dieser V2-Eintrag mit Anhängen verwendet einen älteren Eintragsschlüssel und kann in der Erweiterung nicht bearbeitet werden. Bitte im Web-Tresor bearbeiten."
+  },
+  "Master password required": {
+    "zh-TW": "需要驗證主密碼",
+    "ja": "マスターパスワードの確認が必要",
+    "ko": "마스터 비밀번호 확인 필요",
+    "es": "Se requiere contraseña maestra",
+    "fr": "Mot de passe maître requis",
+    "de": "Master-Passwort erforderlich"
+  },
+  "Verify": {
+    "zh-TW": "驗證",
+    "ja": "確認",
+    "ko": "확인",
+    "es": "Verificar",
+    "fr": "Vérifier",
+    "de": "Bestätigen"
+  },
+  "This item changed on another device. Sync and reload the latest version before saving (your local draft is preserved).": {
+    "zh-TW": "此項目已在其他裝置更新，請重新同步並載入最新版本後再儲存（本機草稿已保留）。",
+    "ja": "このアイテムは他のデバイスで更新されました。保存する前に再同期して最新版を読み込んでください（ローカルの下書きは保持されています）。",
+    "ko": "이 항목이 다른 기기에서 업데이트되었습니다. 저장하기 전에 다시 동기화하여 최신 버전을 불러오세요(로컬 초안은 유지됩니다).",
+    "es": "Este elemento cambió en otro dispositivo. Sincroniza y recarga la última versión antes de guardar (tu borrador local se conserva).",
+    "fr": "Cet élément a été modifié sur un autre appareil. Synchronisez et rechargez la dernière version avant d'enregistrer (votre brouillon local est conservé).",
+    "de": "Dieser Eintrag wurde auf einem anderen Gerät geändert. Synchronisiere und lade die neueste Version vor dem Speichern neu (dein lokaler Entwurf bleibt erhalten)."
+  },
+  "This item is protected by Master Password Reprompt. Verify your master password first.": {
+    "zh-TW": "此項目已啟用主密碼二次確認，請先驗證主密碼後再操作。",
+    "ja": "このアイテムはマスターパスワード再確認で保護されています。操作前にマスターパスワードを確認してください。",
+    "ko": "이 항목은 마스터 비밀번호 재확인으로 보호되어 있습니다. 먼저 마스터 비밀번호를 확인하세요.",
+    "es": "Este elemento está protegido con reconfirmación de contraseña maestra. Verifica tu contraseña maestra primero.",
+    "fr": "Cet élément est protégé par la reconfirmation du mot de passe maître. Vérifiez d'abord votre mot de passe maître.",
+    "de": "Dieser Eintrag ist durch die Master-Passwort-Abfrage geschützt. Bestätige zuerst dein Master-Passwort."
   }
 };

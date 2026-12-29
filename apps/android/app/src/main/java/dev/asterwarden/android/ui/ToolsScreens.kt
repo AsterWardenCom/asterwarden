@@ -1592,7 +1592,6 @@ fun AccountSettingsScreen(
     var acknowledgeUnsyncedLoss by remember { mutableStateOf(false) }
 
     val pendingSyncCount = maxOf(snapshot.syncStatus.pendingCount, snapshot.unconfirmedPendingOps.size)
-    val supportsCxp = Build.VERSION.SDK_INT >= 34 // Android 14+ Credential Exchange Protocol
 
     if (showLogoutConfirm) {
         val hasUnsynced = pendingSyncCount > 0
@@ -1730,9 +1729,16 @@ fun AccountSettingsScreen(
             add(Triple("1pux", "1Password (.1pux)", i18n.l("1Password 官方完整导出格式（含 TOTP / 卡片 / 笔记）", "Native 1Password .1pux archive")))
             add(Triple("1password_csv", "1Password CSV", i18n.l("1Password 通用表格格式", "1Password CSV format")))
             add(Triple("chrome_csv", "Chrome / Edge CSV", i18n.l("兼容主流浏览器密码导入", "Compatible with Chrome / Edge")))
-            if (supportsCxp) {
-                add(Triple("cxf", "FIDO CXP / CXF", i18n.l("Android 14+ 跨密码管理器标准", "FIDO Credential Exchange")))
-            }
+            add(
+                Triple(
+                    "cxf",
+                    "FIDO CXF (JSON)",
+                    i18n.l(
+                        "凭证交换 JSON 格式（系统级 CXP 传输仅支持部分系统，如 Android 14+）",
+                        "Credential Exchange JSON format (OS-level CXP transport is only supported on select systems such as Android 14+)",
+                    ),
+                ),
+            )
         }
         AlertDialog(
             onDismissRequest = { showExportPicker = false },
@@ -1765,6 +1771,37 @@ fun AccountSettingsScreen(
                                     Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                     Text(desc, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                            }
+                        }
+                    }
+                    if (selectedExportFormat == "cxf") {
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AsterAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, AsterAmber.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = AsterAmber,
+                                    modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                                )
+                                Text(
+                                    i18n.l(
+                                        "注意：FIDO CXF 格式不含密码历史、归档状态、主密码复核标记、加密附件或身份详情等 Bitwarden 专有元数据。如需无损完整备份，请优先使用「Bitwarden 加密 JSON」。",
+                                        "Note: FIDO CXF does not include password history or some Bitwarden-specific metadata (such as archive state, reprompt flags, attachments, or Identity details). Use Bitwarden Encrypted JSON for lossless full backups.",
+                                    ),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }
@@ -1943,8 +1980,7 @@ fun AccountSettingsScreen(
                         )
                     }
                     Text(
-                        if (supportsCxp) i18n.l("支持 Bitwarden JSON/CSV、1Password (.1pux / CSV)、Chrome CSV 与 FIDO CXF", "Bitwarden JSON/CSV, 1Password (.1pux / CSV), Chrome CSV & FIDO CXF")
-                        else i18n.l("支持 Bitwarden 加密/明文 JSON、Bitwarden CSV、1Password (.1pux / CSV) 与 Chrome CSV", "Bitwarden JSON/CSV, 1Password (.1pux / CSV) & Chrome CSV"),
+                        i18n.l("支持 Bitwarden JSON/CSV、1Password (.1pux / CSV)、Chrome CSV 与 FIDO CXF", "Bitwarden JSON/CSV, 1Password (.1pux / CSV), Chrome CSV & FIDO CXF"),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

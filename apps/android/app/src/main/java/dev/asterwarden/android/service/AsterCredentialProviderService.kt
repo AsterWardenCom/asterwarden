@@ -221,7 +221,8 @@ class AsterCredentialProviderService : CredentialProviderService() {
                             .filter { entry ->
                                 val item = entry.item
                                 val login = item.login
-                                item.archivedDate.isNullOrBlank() &&
+                                !item.reprompt &&
+                                    item.archivedDate.isNullOrBlank() &&
                                     item.deletedDate.isNullOrBlank() &&
                                     login != null &&
                                     login.username.isNotBlank() &&
@@ -265,7 +266,7 @@ class AsterCredentialProviderService : CredentialProviderService() {
 
                         val passkeyPairs = snapshot.items
                             .asSequence()
-                            .filter { it.archivedDate.isNullOrBlank() && it.deletedDate.isNullOrBlank() }
+                            .filter { !it.reprompt && it.archivedDate.isNullOrBlank() && it.deletedDate.isNullOrBlank() }
                             .flatMap { item ->
                                 item.login?.fido2Credentials.orEmpty().asSequence().map { cred -> item to cred }
                             }

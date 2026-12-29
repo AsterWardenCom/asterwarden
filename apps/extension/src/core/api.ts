@@ -26,6 +26,28 @@ const CLIENT_NAME = 'browser';
 const CLIENT_VERSION = '2026.10.2';
 const DEVICE_TYPE_CHROME = '2';
 
+export function normalizeServerKey(server: ServerConfig): string {
+  if (server.preset === 'us') return 'us';
+  if (server.preset === 'eu') return 'eu';
+  const raw = (server.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!raw) return 'custom:';
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(withScheme);
+    const origin = parsed.origin.toLowerCase();
+    const path = parsed.pathname.replace(/\/+$/, '');
+    if (!path && (origin === 'https://vault.bitwarden.com' || origin === 'https://bitwarden.com' || origin === 'https://api.bitwarden.com')) {
+      return 'us';
+    }
+    if (!path && (origin === 'https://vault.bitwarden.eu' || origin === 'https://bitwarden.eu' || origin === 'https://api.bitwarden.eu')) {
+      return 'eu';
+    }
+    return `${origin}${path}`;
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
 export function resolveEndpoints(server: ServerConfig): ResolvedEndpoints {
   if (server.preset === 'us') {
     return {
@@ -312,7 +334,13 @@ async function apiFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const err = new Error(body.message || body.Message || `API 请求失败 (${res.status})`);
+    const msg =
+      body.message ||
+      body.Message ||
+      body.ErrorModel?.Message ||
+      body.errorModel?.message ||
+      `API 请求失败 (${res.status})`;
+    const err = new Error(msg);
     (err as Error & { status?: number }).status = res.status;
     throw err;
   }
@@ -321,6 +349,37 @@ async function apiFetch<T>(
   const rawText = await res.text();
   if (!rawText.trim()) return undefined as T;
   return JSON.parse(rawText) as T;
+}
+
+function makeUnconfirmedError(message: string): Error & { unconfirmed: true } {
+  return Object.assign(new Error(message), { unconfirmed: true as const });
+}
+
+export function validateFolderResponse(raw: unknown): RawFolder {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的文件夹响应无效');
+  }
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!id || !name) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的文件夹缺少必要字段');
+  }
+  return obj as unknown as RawFolder;
+}
+
+export function validateCipherResponse(raw: unknown): RawCipher {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的项目响应无效');
+  }
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const hasType = typeof obj.type === 'number' && Number.isInteger(obj.type);
+  const hasPayload = typeof obj.name === 'string' || typeof obj.data === 'string';
+  if (!id || !hasType || !hasPayload) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的项目缺少必要字段');
+  }
+  return obj as unknown as RawCipher;
 }
 
 export async function syncVault(
@@ -393,15 +452,27 @@ export async function v2RequestApi<T = Record<string, unknown>>(
   return JSON.parse(rawText) as T;
 }
 
+export async function getCipherApi(
+  server: ServerConfig,
+  accessToken: string,
+  id: string
+): Promise<RawCipher> {
+  const res = await apiFetch<unknown>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
+    method: 'GET',
+  });
+  return validateCipherResponse(res);
+}
+
 export async function createCipherApi(
   server: ServerConfig,
   accessToken: string,
   payload: Record<string, unknown>
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, '/ciphers', {
+  const res = await apiFetch<unknown>(server, accessToken, '/ciphers', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  return validateCipherResponse(res);
 }
 
 export async function updateCipherApi(
@@ -410,10 +481,11 @@ export async function updateCipherApi(
   id: string,
   payload: Record<string, unknown>
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
+  const res = await apiFetch<unknown>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
   });
+  return validateCipherResponse(res);
 }
 
 export async function setArchiveApi(server: ServerConfig, token: string, id: string, archived: boolean) {
@@ -612,10 +684,11 @@ export async function createOrgCipherApi(
   cipher: Record<string, unknown>,
   collectionIds: string[]
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, '/ciphers/create', {
+  const res = await apiFetch<unknown>(server, accessToken, '/ciphers/create', {
     method: 'POST',
     body: JSON.stringify({ cipher, collectionIds }),
   });
+  return validateCipherResponse(res);
 }
 
 export async function shareCipherApi(
@@ -648,10 +721,11 @@ export async function createFolderApi(
   accessToken: string,
   encryptedName: string
 ): Promise<RawFolder> {
-  return apiFetch<RawFolder>(server, accessToken, '/folders', {
+  const res = await apiFetch<unknown>(server, accessToken, '/folders', {
     method: 'POST',
     body: JSON.stringify({ name: encryptedName }),
   });
+  return validateFolderResponse(res);
 }
 
 export async function renameFolderApi(
@@ -660,10 +734,11 @@ export async function renameFolderApi(
   id: string,
   encryptedName: string
 ): Promise<RawFolder> {
-  return apiFetch<RawFolder>(server, accessToken, `/folders/${encodeURIComponent(id)}`, {
+  const res = await apiFetch<unknown>(server, accessToken, `/folders/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify({ name: encryptedName }),
   });
+  return validateFolderResponse(res);
 }
 
 export async function deleteFolderApi(

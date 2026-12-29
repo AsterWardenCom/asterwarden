@@ -342,13 +342,21 @@ export const App: React.FC = () => {
   }, [snapshot.status, nav.kind === 'device_requests', refreshPendingAuthRequests]);
 
   // Theme application (Default follows system!)
+  const systemDarkRef = useRef(systemDark);
+  systemDarkRef.current = systemDark;
+  const themeChangeSeqRef = useRef(0);
   const isDark = themePref === 'system' ? systemDark : themePref === 'dark';
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
 
   useEffect(() => {
-    window.asterwarden.getSystemTheme().then(setSystemDark).catch(() => {});
+    window.asterwarden
+      .getSystemTheme()
+      .then((dark) => {
+        if (themeChangeSeqRef.current === 0) setSystemDark(dark);
+      })
+      .catch(() => {});
     window.asterwarden
       .getAppPrefs()
       .then((prefs) => {
@@ -356,9 +364,19 @@ export const App: React.FC = () => {
         if (typeof prefs.clipboardClearSecs === "number") setClipboardClearSecs(prefs.clipboardClearSecs);
         if (prefs.language) setLanguagePref(prefs.language);
         if (prefs.resolvedLocale) setLocale(prefs.resolvedLocale);
+        if (
+          themeChangeSeqRef.current === 0 &&
+          (prefs.theme === 'system' || prefs.theme === 'dark' || prefs.theme === 'light')
+        ) {
+          setThemePref(prefs.theme);
+        }
       })
       .catch(() => {});
     const unsubTheme = window.asterwarden.onSystemThemeChange(setSystemDark);
+    const unsubThemePref = window.asterwarden.onThemePrefChange?.(({ pref, isDark: resolvedDark }) => {
+      setThemePref(pref);
+      if (pref === 'system') setSystemDark(resolvedDark);
+    });
     const unsubLang = window.asterwarden.onLanguageChange(({ pref, locale: loc }) => {
       setLanguagePref(pref);
       setLocale(loc);
@@ -400,7 +418,7 @@ export const App: React.FC = () => {
     });
 
     if (isQuickMode) return () => {
-      unsubTheme(); unsubLang(); unsubSelect(); unsubEngine();
+      unsubTheme(); unsubThemePref?.(); unsubLang(); unsubSelect(); unsubEngine();
     };
     // Initial snapshot fetch (in case `ready` fired before React mounted)
     window.asterwarden
@@ -413,19 +431,30 @@ export const App: React.FC = () => {
 
     return () => {
       unsubTheme();
+      unsubThemePref?.();
       unsubLang();
       unsubSelect();
       unsubEngine();
     };
   }, []);
 
-  const changeThemePref = (pref: ThemePreference) => {
-    const nextDark = pref === 'system' ? systemDark : pref === 'dark';
+  const changeThemePref = useCallback(async (pref: ThemePreference) => {
+    const seq = ++themeChangeSeqRef.current;
+    let resolvedDark =
+      pref === 'dark' ? true : pref === 'light' ? false : systemDarkRef.current;
+    try {
+      resolvedDark = await window.asterwarden.setWindowTheme(pref);
+    } catch {
+      // fall back to local estimate
+    }
+    if (seq !== themeChangeSeqRef.current) return;
+
     const apply = () => {
       flushSync(() => {
         setThemePref(pref);
+        if (pref === 'system') setSystemDark(resolvedDark);
       });
-      document.documentElement.classList.toggle('dark', nextDark);
+      document.documentElement.classList.toggle('dark', resolvedDark);
     };
 
     const doc = document as Document & {
@@ -436,14 +465,7 @@ export const App: React.FC = () => {
     } else {
       apply();
     }
-
-    window.asterwarden
-      .setWindowTheme(pref)
-      .then((resolvedDark) => {
-        if (pref === 'system') setSystemDark(resolvedDark);
-      })
-      .catch(() => {});
-  };
+  }, []);
 
   const startResize = (which: 'sidebar' | 'list') => (e: React.MouseEvent) => {
     e.preventDefault();

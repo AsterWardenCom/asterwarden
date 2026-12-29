@@ -20,9 +20,49 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const GENERATOR_SCRIPT = path.resolve(__dirname, 'generate-update-manifest.mjs');
 const REPO_MANIFEST = path.resolve(REPO_ROOT, 'apps/website/public/updates/latest.json');
-const REPO_NOTES = path.resolve(REPO_ROOT, 'release-notes.json');
-const REPO_CHANGELOG = path.resolve(REPO_ROOT, 'CHANGELOG.md');
 const SUPPORTED_LOCALES = ['en', 'es', 'fr', 'de', 'zh-CN', 'zh-TW', 'ko', 'ja'];
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+
+function createBaselineManifest131() {
+  return {
+    version: '1.3.1',
+    coreVersion: '1.3.1',
+    pubDate: '2026-12-20T00:00:00.000Z',
+    protocolSupport: ['Bitwarden V1', 'Bitwarden V2'],
+    releaseUrl: 'https://github.com/AsterWardenCom/asterwarden/releases/tag/v1.3.1',
+    notes: {
+      en: 'Aster Warden v1.3.1 release notes (en).',
+      es: 'Notas de la versión v1.3.1 de Aster Warden (es).',
+      fr: 'Notes de version Aster Warden v1.3.1 (fr).',
+      de: 'Versionshinweise für Aster Warden v1.3.1 (de).',
+      'zh-CN': 'Aster Warden v1.3.1 更新说明 (zh-CN)。',
+      'zh-TW': 'Aster Warden v1.3.1 更新說明 (zh-TW)。',
+      ko: 'Aster Warden v1.3.1 릴리스 노트 (ko).',
+      ja: 'Aster Warden v1.3.1 リリースノート (ja)。',
+    },
+    assets: {
+      'win-x64': {
+        url: 'https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.1/asterwarden-desktop-1.3.1-win-x64-setup.exe',
+        sha256: '1'.repeat(64),
+      },
+      'mac-arm64': {
+        url: '',
+        sha256: '',
+      },
+      'linux-x64': {
+        url: 'https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.1/asterwarden-desktop-1.3.1-linux-x86_64.AppImage',
+        sha256: '2'.repeat(64),
+      },
+    },
+  };
+}
+
+function writeBaseline131(tmpDir) {
+  const baseline = createBaselineManifest131();
+  const baselinePath = path.join(tmpDir, 'base-latest.json');
+  fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2), 'utf8');
+  return { baseline, baselinePath };
+}
 
 function runGenerator(args, cwd = REPO_ROOT) {
   return spawnSync(process.execPath, [GENERATOR_SCRIPT, ...args], {
@@ -43,13 +83,15 @@ function test(name, fn) {
 test('1. Same-version append (1.3.1 + mac-arm64 DMG preserves win-x64, linux-x64, and all 8 language notes)', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t1-'));
   try {
-    const baseline = JSON.parse(fs.readFileSync(REPO_MANIFEST, 'utf8'));
+    const { baseline, baselinePath } = writeBaseline131(tmpDir);
     assert.equal(baseline.version, '1.3.1');
     assert.ok(baseline.assets['win-x64'].url && baseline.assets['win-x64'].sha256);
     assert.ok(baseline.assets['linux-x64'].url && baseline.assets['linux-x64'].sha256);
 
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.writeFileSync(baselinePath, JSON.stringify(baseline, null, 2), 'utf8');
+    const emptyNotesPath = path.join(tmpDir, 'empty-notes.json');
+    fs.writeFileSync(emptyNotesPath, '{}', 'utf8');
+    const emptyChangelogPath = path.join(tmpDir, 'empty-changelog.md');
+    fs.writeFileSync(emptyChangelogPath, '', 'utf8');
 
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
@@ -71,9 +113,9 @@ test('1. Same-version append (1.3.1 + mac-arm64 DMG preserves win-x64, linux-x64
       '--release-url',
       releaseUrl,
       '--notes-file',
-      REPO_NOTES,
+      emptyNotesPath,
       '--changelog',
-      REPO_CHANGELOG,
+      emptyChangelogPath,
       '--merge',
       baselinePath,
       '--only-if-same-version',
@@ -107,8 +149,7 @@ test('1. Same-version append (1.3.1 + mac-arm64 DMG preserves win-x64, linux-x64
 test('2. Older-version build (1.3.0) against 1.3.1 baseline with --only-if-same-version skips cleanly (exit 0, no manifest written)', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t2-'));
   try {
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.copyFileSync(REPO_MANIFEST, baselinePath);
+    const { baselinePath } = writeBaseline131(tmpDir);
 
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
@@ -148,8 +189,7 @@ test('2. Older-version build (1.3.0) against 1.3.1 baseline with --only-if-same-
 test('3. Older-version build (1.3.0) against 1.3.1 baseline WITHOUT --only-if-same-version refuses downgrade (non-zero exit)', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t3-'));
   try {
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.copyFileSync(REPO_MANIFEST, baselinePath);
+    const { baselinePath } = writeBaseline131(tmpDir);
 
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
@@ -185,8 +225,7 @@ test('3. Older-version build (1.3.0) against 1.3.1 baseline WITHOUT --only-if-sa
 test('4. Newer-version full release (1.3.2) against 1.3.1 baseline succeeds and resets assets to new artifacts', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t4-'));
   try {
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.copyFileSync(REPO_MANIFEST, baselinePath);
+    const { baselinePath } = writeBaseline131(tmpDir);
 
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
@@ -374,8 +413,7 @@ test('6. Prerelease (1.3.2-rc.1) vs stable (1.3.2) semver ordering (helper + CLI
 test('7. Strict --require-same-version exits with code 2 on mismatch and fails on missing baseline', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t7-'));
   try {
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.copyFileSync(REPO_MANIFEST, baselinePath);
+    const { baselinePath } = writeBaseline131(tmpDir);
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
     const outManifest = path.join(tmpDir, 'out-latest.json');
@@ -415,8 +453,7 @@ test('7. Strict --require-same-version exits with code 2 on mismatch and fails o
 test('8. Same-version merge refuses to drop a previously populated platform asset', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-b06-t8-'));
   try {
-    const baselinePath = path.join(tmpDir, 'base-latest.json');
-    fs.copyFileSync(REPO_MANIFEST, baselinePath);
+    const { baselinePath } = writeBaseline131(tmpDir);
 
     const artifactsDir = path.join(tmpDir, 'artifacts');
     fs.mkdirSync(artifactsDir, { recursive: true });
@@ -443,6 +480,61 @@ test('8. Same-version merge refuses to drop a previously populated platform asse
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('9. Live repository manifest sanity check (valid semver >= 1.3.1, 8 locales, HTTPS asset URLs & SHA-256)', () => {
+  assert.ok(fs.existsSync(REPO_MANIFEST), `Live manifest not found at ${REPO_MANIFEST}`);
+  const live = JSON.parse(fs.readFileSync(REPO_MANIFEST, 'utf8'));
+  assert.ok(live && typeof live === 'object' && !Array.isArray(live), 'Live manifest must be a JSON object');
+  assert.equal(typeof live.version, 'string', 'Live manifest version must be a string');
+  parseSemver(live.version);
+  assert.ok(
+    compareSemver(live.version, '1.3.1') >= 0,
+    `Expected live manifest version (${live.version}) to be >= 1.3.1`,
+  );
+
+  assert.ok(live.notes && typeof live.notes === 'object', 'Live manifest must contain a notes object');
+  for (const loc of SUPPORTED_LOCALES) {
+    assert.equal(
+      typeof live.notes[loc],
+      'string',
+      `Expected live manifest note for locale "${loc}" to be a string`,
+    );
+    assert.ok(
+      live.notes[loc].trim().length > 0,
+      `Expected live manifest note for locale "${loc}" to be non-empty`,
+    );
+  }
+
+  assert.ok(live.assets && typeof live.assets === 'object', 'Live manifest must contain an assets object');
+  const assertValidAsset = (platform, required) => {
+    const asset = live.assets[platform];
+    if (!required && (!asset || (!asset.url && !asset.sha256))) {
+      return;
+    }
+    assert.ok(asset && typeof asset === 'object', `Expected asset "${platform}" to exist`);
+    assert.equal(typeof asset.url, 'string', `Expected asset "${platform}".url to be a string`);
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(asset.url);
+    } catch {
+      assert.fail(`Expected asset "${platform}".url to be a valid URL, got "${asset.url}"`);
+    }
+    assert.equal(
+      parsedUrl.protocol,
+      'https:',
+      `Expected asset "${platform}".url to use https:, got "${asset.url}"`,
+    );
+    assert.match(
+      String(asset.sha256 || ''),
+      SHA256_RE,
+      `Expected asset "${platform}".sha256 to be a 64-hex SHA-256 digest`,
+    );
+  };
+
+  assertValidAsset('win-x64', true);
+  assertValidAsset('linux-x64', true);
+  assertValidAsset('mac-arm64', false);
 });
 
 let passed = 0;

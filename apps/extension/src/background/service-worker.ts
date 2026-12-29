@@ -8,9 +8,10 @@
  * - Strictly verifies sender.tab.url before serving any credential to content scripts
  */
 
-import { resolveEndpoints } from '../core/api';
+import { normalizeServerKey, resolveEndpoints } from '../core/api';
 import {
   DesktopAccountHint,
+  PopupSyncStatus,
   ServerConfig,
   TwoFactorProviderType,
   VaultStateSnapshot,
@@ -33,11 +34,7 @@ function accountIdentityKey(
   acc: { email: string; server: ServerConfig } | null | undefined
 ): string {
   if (!acc?.email) return '';
-  const srv =
-    acc.server.preset === 'custom'
-      ? (acc.server.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase()
-      : acc.server.preset;
-  return `${srv}::${acc.email.trim().toLowerCase()}`;
+  return `${normalizeServerKey(acc.server)}::${acc.email.trim().toLowerCase()}`;
 }
 
 async function getLastDesktopSync(): Promise<ObservedDesktopState | null> {
@@ -283,6 +280,103 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
 
   await setLastDesktopSync({ identity: desktopId, status: desktopStatus });
   return { ...nextState, desktopAccount: desktopHint };
+}
+
+/**
+ * D09: Lightweight O(1) desktop sync reconciliation for idle popup polling.
+ * Never loads or serializes full vault items/folders/collections unless a state transition occurs.
+ */
+async function reconcileDesktopSyncStatus(
+  baseStatus: PopupSyncStatus
+): Promise<PopupSyncStatus> {
+  if (desktopMutationDepth > 0) {
+    return baseStatus;
+  }
+  const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
+  if (!desktopRes.ok || !desktopRes.data?.email) {
+    return { ...baseStatus, desktopAccount: null };
+  }
+
+  const desktopServer = normalizeDesktopServer(desktopRes.data.server);
+  const desktopStatus: 'logged_out' | 'locked' | 'unlocked' =
+    desktopRes.data.status === 'unlocked'
+      ? 'unlocked'
+      : desktopRes.data.status === 'locked'
+        ? 'locked'
+        : 'logged_out';
+  const desktopHint: DesktopAccountHint = {
+    email: String(desktopRes.data.email),
+    name: typeof desktopRes.data.name === 'string' ? desktopRes.data.name : undefined,
+    server: desktopServer,
+    status: desktopStatus,
+    isV2: Boolean(desktopRes.data.isV2),
+  };
+  const desktopId = accountIdentityKey(desktopHint);
+  const prevDesktop = await getLastDesktopSync();
+  const settings = await engine.getSettings();
+  const syncEnabled = settings.syncWithDesktop !== false;
+  const requireBio = Boolean(settings.requireBiometricForDesktopSync);
+
+  let currentStatus = baseStatus;
+  if (syncEnabled && desktopId && desktopMutationDepth === 0) {
+    const desktopChangedAccount = prevDesktop !== null && prevDesktop.identity !== desktopId;
+    const desktopJustLocked =
+      prevDesktop !== null &&
+      prevDesktop.identity === desktopId &&
+      prevDesktop.status === 'unlocked' &&
+      desktopStatus !== 'unlocked';
+
+    if (desktopJustLocked && currentStatus.activeAccountKey === desktopId && currentStatus.status === 'unlocked') {
+      await clearAutoLockState();
+      await engine.lock();
+      currentStatus = await engine.getPopupSyncStatus();
+    } else {
+      if (desktopChangedAccount && currentStatus.activeAccountKey !== desktopId) {
+        const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
+        if (switched.found) {
+          currentStatus = await engine.getPopupSyncStatus();
+        }
+      }
+      if (
+        currentStatus.activeAccountKey === desktopId &&
+        currentStatus.status === 'locked' &&
+        desktopStatus === 'unlocked' &&
+        !requireBio
+      ) {
+        const keyRes = await sendDesktopNative(
+          {
+            action: 'unlock_biometric',
+            email: desktopHint.email,
+            server: {
+              preset: desktopHint.server.preset,
+              ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
+                ? { baseUrl: desktopHint.server.baseUrl }
+                : {}),
+            },
+            requireBiometric: false,
+          },
+          1500
+        );
+        const uk = String(keyRes.data?.userKeyB64 || '');
+        const v2k = String(keyRes.data?.v2KeyB64 || '');
+        if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
+          try {
+            await engine.unlockWithDesktopKey(desktopHint.email, {
+              userKeyB64: uk,
+              v2KeyB64: v2k,
+            });
+            currentStatus = await engine.getPopupSyncStatus();
+            triggerBackgroundSync(true);
+          } catch {
+            // Keep locked state if local cache key verification rejects
+          }
+        }
+      }
+    }
+  }
+
+  await setLastDesktopSync({ identity: desktopId, status: desktopStatus });
+  return { ...currentStatus, desktopAccount: desktopHint };
 }
 
 async function syncDesktopAccountState(
@@ -836,6 +930,12 @@ const chromeStorageAdapter: StorageAdapter = {
   },
   onLockStateChange() {
     refreshActiveTabBadge();
+    chrome.runtime
+      .sendMessage({
+        type: 'VAULT_STATE_VERSION_CHANGED',
+        stateVersion: engine.getStateVersion(),
+      })
+      .catch(() => {});
   },
   onActivity(autoLockMinutes: number) {
     void recordUserActivity(autoLockMinutes);
@@ -1046,7 +1146,10 @@ async function handleMessage(
           return { ok: false, error: '桌面端未返回会话密钥' };
         }
         const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
-        await engine.switchAccount(desktopEmail, desktopServer);
+        const switched = await engine.switchAccount(desktopEmail, desktopServer);
+        if (!switched.found) {
+          return { ok: false, error: '插件尚未添加该服务器上的对应账号，请先在插件中登录' };
+        }
         await engine.unlockWithDesktopKey(desktopEmail, { userKeyB64, v2KeyB64 });
         return { ok: true, data: { unlocked: true } };
       }
@@ -1152,6 +1255,13 @@ async function handleMessage(
         return { ok: true, data: synced };
       }
 
+      case 'GET_POPUP_SYNC_STATUS': {
+        // D09: O(1) lightweight non-activity-extending poll (never serializes items/folders/collections)
+        const baseStatus = await engine.getPopupSyncStatus();
+        const syncedStatus = await reconcileDesktopSyncStatus(baseStatus);
+        return { ok: true, data: syncedStatus };
+      }
+
       case 'POLL_DESKTOP_SYNC': {
         // Non-activity-extending poll so keeping the popup open never breaks auto-lock!
         const baseState = await engine.getState(false);
@@ -1161,6 +1271,21 @@ async function handleMessage(
         const synced = await reconcileDesktopSync(baseState);
         return { ok: true, data: synced };
       }
+
+      case 'GET_ITEM_DETAIL':
+        return { ok: true, data: await engine.getItemDetail(msg.payload.itemId) };
+
+      case 'AUTHORIZE_ITEM_REPROMPT':
+        return {
+          ok: true,
+          data: await engine.authorizeItemReprompt(
+            msg.payload.itemId,
+            msg.payload.masterPassword
+          ),
+        };
+
+      case 'DISMISS_UNCONFIRMED_OP':
+        return { ok: true, data: await engine.dismissUnconfirmedOp(msg.payload.opId) };
 
       case 'SEND_EMAIL_2FA': {
         await engine.sendEmail2fa(msg.payload);
@@ -1307,7 +1432,10 @@ async function handleMessage(
             return { ok: false, error: '桌面端未返回会话密钥，请先更新并重启桌面端' };
           }
           const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
-          await engine.switchAccount(desktopEmail, desktopServer);
+          const switched = await engine.switchAccount(desktopEmail, desktopServer);
+          if (!switched.found) {
+            return { ok: false, error: '插件尚未添加该服务器上的对应账号，请先在插件中登录' };
+          }
           const unlockedState = await engine.unlockWithDesktopKey(desktopEmail, {
             userKeyB64,
             v2KeyB64,
@@ -1324,9 +1452,11 @@ async function handleMessage(
       case 'AUTOFILL_CARD_OR_IDENTITY': {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tab?.id) throw new Error('无法获取当前标签页');
-        const st = await engine.getState();
-        const item = st.items.find((i) => i.id === msg.payload.itemId);
-        if (!item) throw new Error('未找到目标项目');
+        const detail = await engine.getItemDetail(msg.payload.itemId);
+        if (detail.requiresReprompt) {
+          throw new Error('REPROMPT_REQUIRED: 该项目已启用主密码二次确认，请先验证主密码');
+        }
+        const item = detail.item;
         if (item.card) {
           await chrome.tabs.sendMessage(tab.id, {
             type: 'PERFORM_CARD_AUTOFILL',
@@ -1363,7 +1493,10 @@ async function handleMessage(
       case 'SWITCH_ACCOUNT': {
         return withDesktopMutation(async () => {
           await clearAutoLockState();
-          const switched = await engine.switchAccount(msg.payload.accountId);
+          const switched = await engine.switchAccount(msg.payload.accountId, msg.payload.server);
+          if (!switched.found) {
+            return { ok: false, error: '未找到匹配的已保存账号' };
+          }
           let finalState = switched.state;
           const targetAcc = finalState.account;
           if (targetAcc) {
@@ -1433,7 +1566,10 @@ async function handleMessage(
       case 'SAVE_ITEM':
         return {
           ok: true,
-          data: await engine.saveItem(msg.payload.item, msg.payload.id),
+          data: await engine.saveItem(msg.payload.item, msg.payload.id, {
+            expectedRevisionDate: msg.payload.expectedRevisionDate,
+            expectedAccountKey: msg.payload.expectedAccountKey,
+          }),
         };
 
       case 'SET_ARCHIVED':
@@ -1536,8 +1672,11 @@ async function handleMessage(
         if (!tab?.id || !tab.url) {
           throw new Error('无法获取当前标签页');
         }
-        const st = await engine.getState();
-        const targetItem = st.items.find((i) => i.id === msg.payload.itemId);
+        const detail = await engine.getItemDetail(msg.payload.itemId);
+        if (detail.requiresReprompt) {
+          throw new Error('REPROMPT_REQUIRED: 该项目已启用主密码二次确认，请先验证主密码');
+        }
+        const targetItem = detail.item;
         if (targetItem?.card) {
           await chrome.tabs.sendMessage(tab.id, {
             type: 'PERFORM_CARD_AUTOFILL',

@@ -30,8 +30,8 @@ export const GuidesPage: React.FC = () => {
           </h1>
           <p className="mt-4 max-w-2xl text-base leading-relaxed text-slate-400">
             {L(
-              '涵盖 aw 全部 19 个子命令、内置 OpenSSH Agent、Argon2id 生成器、FIDO CXP 迁移、Send、组织集合与浏览器 Passkey 配置。',
-              'Real commands for all 19 aw CLI subcommands, built-in OpenSSH Agent, Argon2id generator, FIDO CXP portability, Send, Organizations, and browser Passkeys.'
+              '涵盖 aw 全部 19 个子命令、内置 OpenSSH Agent、Argon2id 生成器、多格式数据迁移、Send、组织集合与浏览器 Passkey 配置。',
+              'Real commands for all 19 aw CLI subcommands, built-in OpenSSH Agent, Argon2id generator, multi-format portability, Send, Organizations, and browser Passkeys.'
             )}
           </p>
         </div>
@@ -87,8 +87,8 @@ ssh -T git@github.com`}
                   {L('可视化配置内存 (m)、迭代 (t)、并行度 (p)、哈希与盐值长度并一键复制。', 'Configure m, t, p, hash & salt lengths visually and copy standard PHC strings.')}
                 </li>
                 <li>
-                  <strong className="text-white">{L('FIDO CXP & 多格式迁移：', 'FIDO CXP & Portability: ')}</strong>
-                  {L('支持 FIDO CXP、1Password .1pux、Bitwarden 加密/明文 JSON 与 CSV。', 'Import/export via FIDO CXP, 1Password .1pux, Bitwarden JSON, and CSV.')}
+                  <strong className="text-white">{L('多格式无损迁移：', 'Multi-Format Portability: ')}</strong>
+                  {L('支持 Bitwarden 加密/明文 JSON、1Password (.1pux / CSV)、Bitwarden CSV 与 Chrome CSV 导入导出。', 'Import/export via Bitwarden encrypted/plain JSON, 1Password (.1pux / CSV), Bitwarden CSV, and Chrome CSV.')}
                 </li>
                 <li>
                   <strong className="text-white">{L('组织与加密 Send：', 'Organizations & Send: ')}</strong>
@@ -130,7 +130,7 @@ ssh -T git@github.com`}
               <ul className="mt-4 list-disc space-y-2.5 pl-5 text-sm leading-relaxed text-slate-300">
                 <li>{L('进入「设置 → 自动填充」一键设为系统默认密码管理器，在 App 与浏览器中直接填充账号和 Passkey。', 'Enable Aster under Settings → Autofill to fill passwords and Passkeys across all apps and browsers.')}</li>
                 <li>{L('登录自动适配 V1 / V2 账户加密协议，前台 SignalR 推送 + 轻量版本号检测及时同步组织与条目。', 'Auto-detects V1/V2 encryption with foreground SignalR push + revision sync for instant updates.')}</li>
-                <li>{L('完整支持 10 大模板（含代码签名证书）、自定义模板、Argon2id 生成器、文本/文件 Send 及 CXP / .1pux 导出。', 'Full support for 10 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.')}</li>
+                <li>{L('完整支持 10 大模板（含代码签名证书）、自定义模板、Argon2id 生成器、文本/文件 Send，以及 Bitwarden JSON / .1pux / FIDO CXF (Android 14+) 导出。', 'Full support for 10 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and Bitwarden JSON / .1pux / FIDO CXF (Android 14+) export.')}</li>
               </ul>
             </div>
           </div>

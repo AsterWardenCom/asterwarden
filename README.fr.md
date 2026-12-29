@@ -51,7 +51,7 @@ Aster Warden implémente nativement les deux protocoles de chiffrement de compte
 | :--- | :--- | :--- |
 | **Bureau** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | Coffre virtualisé en 3 panneaux, raccourci global Quick Access, **OpenSSH Agent** intégré (interrupteur par clé, export `.pub`, extrait SSH Config et signal sonore), **synchro bidirectionnelle et pont biométrique Bureau ↔ Extension** (V1/V2), **`aw` CLI** intégrée avec ajout au PATH en un clic, interface 8 langues, mises à jour SHA-256 |
 | **Extension** (`apps/extension`) | Manifest V3 + React + `@noble/*` | Liste virtualisée, remplissage à la demande, **création et connexion Passkeys WebAuthn**, anneau TOTP RFC 6238 en direct, générateur Argon2id PHC, **synchro en direct et déverrouillage biométrique avec Bureau** (V1/V2 Native Messaging), pièces jointes chiffrées et Send, interface 8 langues |
-| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | Service Autofill système (6 modes URI), **Android 14+ Credential Manager** (mots de passe & Passkeys), verrouillage auto sur horloge monotone dans Rust FFI, BiometricPrompt matériel et PIN local Argon2id (V1/V2), import/export **FIDO CXP** et JSON chiffré, interface 8 langues, support complet V1/V2 et organisations |
+| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | Service Autofill système (6 modes URI), **Android 14+ Credential Manager** (mots de passe & Passkeys), verrouillage auto sur horloge monotone dans Rust FFI, BiometricPrompt matériel et PIN local Argon2id (V1/V2), import/export **FIDO CXF (Android 14+)** et JSON chiffré, interface 8 langues, support complet V1/V2 et organisations |
 | **CLI native** (`crates/cli` → `aw`) | Binaire Rust pur | 19 sous-commandes (`status`, `login`, `sync`, `list`, `get`, `run`, `wallet`, `totp`, `gen`, `send`, `export`, etc.) en V1/V2 ; réutilise l'état déverrouillé du Bureau via IPC local authentifié 256 bits ou fonctionne en mode autonome ; `aw run --env-file .env -- <cmd>` injecte `aw://<item>/<field>` uniquement en mémoire |
 
 ### Modèles, portefeuilles crypto et générateurs
@@ -59,7 +59,7 @@ Aster Warden implémente nativement les deux protocoles de chiffrement de compte
 - **Générateur BIP-39 hors ligne** : Phrases de 12/24 mots et paires de clés pour **EVM** (Ethereum/L2), **Solana** et **Bitcoin** (Native SegWit Bech32).
 - **Générateurs unifiés** : Mots de passe aléatoires, phrases secrètes EFF, codes PIN, identifiants et empreintes **Argon2id PHC**.
 - **Interface en 8 langues** : English, Español, Français, Deutsch, 简体中文, 繁體中文, 한국어 et 日本語 sur tous les clients et le site web.
-- **Portabilité ouverte** : Import/export pour **Bitwarden JSON chiffré/clair**, **FIDO CXP**, **Bitwarden CSV**, **1Password (`.1pux` / CSV)** et **Chrome CSV**.
+- **Portabilité ouverte** : Import/export multiplateforme sur Bureau et Android pour **Bitwarden JSON chiffré/clair**, **1Password (`.1pux` / CSV)**, **Bitwarden CSV** et **Chrome CSV**, ainsi que **FIDO CXF JSON sur Android 14+ (API 34+)** (remarque : le protocole FIDO CXP dépend de la prise en charge du système d'exploitation et n'est pas disponible sur toutes les plateformes).
 
 ---
 
@@ -68,7 +68,7 @@ Aster Warden implémente nativement les deux protocoles de chiffrement de compte
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Cœur Rust zéro connaissance (V1/V2, SQLite WAL, SignalR, modèles, portefeuilles, CXP)
+│   ├── core/            # Cœur Rust zéro connaissance (V1/V2, SQLite WAL, SignalR, modèles, portefeuilles, CXF)
 │   ├── ipc/             # Pont IPC local authentifié (jeton 256 bits)
 │   ├── engine/          # Démon Rust autonome pour Bureau (JSON-RPC + IPC + SSH Agent + Native Messaging)
 │   ├── cli/             # Binaire natif CLI `aw`

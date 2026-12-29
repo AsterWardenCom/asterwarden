@@ -1376,6 +1376,9 @@ export const SettingsStudio: React.FC<{
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFormat, setExportFormat] = useState<'encrypted_json' | 'json' | 'csv' | '1pux' | '1password_csv' | 'chrome_csv'>('encrypted_json');
   const [exportPwd, setExportPwd] = useState('');
+  const [exportMasterPwd, setExportMasterPwd] = useState('');
+  const [exportMasterErr, setExportMasterErr] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
   const [importPwd, setImportPwd] = useState('');
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
   type SettingsSection = 'account' | 'general' | 'security' | 'integrations' | 'data' | 'about';
@@ -1518,11 +1521,33 @@ export const SettingsStudio: React.FC<{
     }
   };
 
+  const closeExportModal = () => {
+    setShowExportModal(false);
+    setExportMasterPwd('');
+    setExportMasterErr(null);
+  };
+
   const handleExport = async (
     format: 'json' | 'csv' | 'encrypted_json' | '1pux' | '1password_csv' | 'chrome_csv',
   ) => {
+    if (exportBusy) return;
+    if (!exportMasterPwd) {
+      setExportMasterErr(L('请输入主密码', 'Please enter your master password'));
+      return;
+    }
     if (format === 'encrypted_json' && exportPwd.length < 4) {
       onToast(L('请设置至少 4 位加密导出密码', 'Please set an export password (4+ chars)'));
+      return;
+    }
+    setExportBusy(true);
+    setExportMasterErr(null);
+    try {
+      await window.asterwarden.invoke('verify_master_password', {
+        password: exportMasterPwd,
+      });
+    } catch (e) {
+      setExportMasterErr(e instanceof Error ? e.message : L('主密码错误', 'Invalid master password'));
+      setExportBusy(false);
       return;
     }
     const defaultName =
@@ -1537,22 +1562,26 @@ export const SettingsStudio: React.FC<{
               : format === 'chrome_csv'
                 ? 'asterwarden-chrome.csv'
                 : 'asterwarden-bitwarden.csv';
-    const savePath = await window.asterwarden.pickSaveFile({
-      title: L('选择密码库导出路径', 'Choose Vault Export Location'),
-      defaultPath: defaultName,
-    });
-    if (!savePath) return;
     try {
+      const savePath = await window.asterwarden.pickSaveFile({
+        title: L('选择密码库导出路径', 'Choose Vault Export Location'),
+        defaultPath: defaultName,
+      });
+      if (!savePath) return;
       const res = await window.asterwarden.invoke<{ path: string; count: number }>('export_vault', {
         format,
         password: exportPwd,
         savePath,
       });
       setExportPwd('');
+      setExportMasterPwd('');
+      setExportMasterErr(null);
       setShowExportModal(false);
       onToast(`${L('已导出项目', 'Exported items')}: ${res.count} -> ${res.path}`);
     } catch (e) {
       onToast(`${L('导出失败', 'Export failed')}: ${e}`);
+    } finally {
+      setExportBusy(false);
     }
   };
 
@@ -2391,7 +2420,7 @@ export const SettingsStudio: React.FC<{
           {showExportModal && (
             <div
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
-              onClick={() => setShowExportModal(false)}
+              onClick={closeExportModal}
             >
               <div
                 className="w-full max-w-md rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] shadow-2xl p-5 space-y-4"
@@ -2477,18 +2506,41 @@ export const SettingsStudio: React.FC<{
                   />
                 )}
 
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {L('主密码', 'Master Password')}
+                  </label>
+                  <input
+                    type="password"
+                    value={exportMasterPwd}
+                    onChange={(e) => {
+                      setExportMasterPwd(e.target.value);
+                      if (exportMasterErr) setExportMasterErr(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleExport(exportFormat);
+                    }}
+                    placeholder={L('重新输入主密码...', 'Re-enter master password...')}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white"
+                  />
+                  {exportMasterErr && (
+                    <div className="text-[11px] text-rose-500">{exportMasterErr}</div>
+                  )}
+                </div>
+
                 <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setShowExportModal(false)}
+                    onClick={closeExportModal}
                     className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
                   >
                     {L('取消', 'Cancel')}
                   </button>
                   <button
                     type="button"
+                    disabled={exportBusy}
                     onClick={() => void handleExport(exportFormat)}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {L('开始导出', 'Export')}

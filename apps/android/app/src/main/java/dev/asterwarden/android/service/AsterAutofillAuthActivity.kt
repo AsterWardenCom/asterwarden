@@ -63,29 +63,6 @@ class AsterAutofillAuthActivity : FragmentActivity() {
         otpId = getAutofillIdExtra(EXTRA_OTP_ID)
 
         val directItemId = intent.getStringExtra(EXTRA_DIRECT_ITEM_ID)
-        if (!directItemId.isNullOrBlank()) {
-            lifecycleScope.launch {
-                val snap = runCatching { NativeBridge.enforceAutoLock() }
-                    .getOrElse { runCatching { NativeBridge.getSnapshot() }.getOrNull() }
-                val item = if (snap?.status == "unlocked") {
-                    snap.items.find {
-                        it.id == directItemId &&
-                            it.archivedDate.isNullOrBlank() &&
-                            it.deletedDate.isNullOrBlank()
-                    }
-                } else {
-                    null
-                }
-                if (item != null) {
-                    completeFillWithItem(item)
-                } else {
-                    setResult(Activity.RESULT_CANCELED)
-                    finish()
-                }
-            }
-            return
-        }
-
         val webDomain = intent.getStringExtra(EXTRA_WEB_DOMAIN)
         val pkgName = intent.getStringExtra(EXTRA_PACKAGE)
 
@@ -95,6 +72,10 @@ class AsterAutofillAuthActivity : FragmentActivity() {
             var query by remember { mutableStateOf(webDomain ?: "") }
             var password by remember { mutableStateOf("") }
             var error by remember { mutableStateOf<String?>(null) }
+            var pendingRepromptItem by remember { mutableStateOf<VaultItem?>(null) }
+            var repromptPassword by remember { mutableStateOf("") }
+            var repromptError by remember { mutableStateOf<String?>(null) }
+            var repromptVerifying by remember { mutableStateOf(false) }
 
             val i18n = remember(prefs.language) { AppI18n(prefs.language) }
 
@@ -102,6 +83,32 @@ class AsterAutofillAuthActivity : FragmentActivity() {
                 prefs = NativeBridge.loadPrefs()
                 snapshot = runCatching { NativeBridge.enforceAutoLock() }
                     .getOrElse { runCatching { NativeBridge.getSnapshot() }.getOrDefault(VaultSnapshot()) }
+                if (!directItemId.isNullOrBlank()) {
+                    val directItem = if (snapshot.status == "unlocked") {
+                        snapshot.items.find {
+                            it.id == directItemId &&
+                                it.archivedDate.isNullOrBlank() &&
+                                it.deletedDate.isNullOrBlank()
+                        }
+                    } else {
+                        null
+                    }
+                    when {
+                        directItem == null -> {
+                            setResult(Activity.RESULT_CANCELED)
+                            finish()
+                            return@LaunchedEffect
+                        }
+                        directItem.reprompt -> {
+                            pendingRepromptItem = directItem
+                            return@LaunchedEffect
+                        }
+                        else -> {
+                            completeFillWithItem(directItem)
+                            return@LaunchedEffect
+                        }
+                    }
+                }
                 if (snapshot.status == "locked" && BiometricKeystoreManager.isEnrolled(this@AsterAutofillAuthActivity)) {
                     BiometricKeystoreManager.unlockWithPrompt(
                         activity = this@AsterAutofillAuthActivity,
@@ -122,7 +129,96 @@ class AsterAutofillAuthActivity : FragmentActivity() {
 
             AsterWardenTheme(themePref = prefs.theme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    if (snapshot.status != "unlocked") {
+                    if (pendingRepromptItem != null) {
+                        val targetItem = pendingRepromptItem!!
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = i18n.l("需要验证主密码", "Master Password Required"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = targetItem.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            OutlinedTextField(
+                                value = repromptPassword,
+                                onValueChange = { repromptPassword = it; repromptError = null },
+                                label = { Text(i18n.l("主密码", "Master Password")) },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                enabled = !repromptVerifying,
+                                isError = repromptError != null,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            if (repromptError != null) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    repromptError!!,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!directItemId.isNullOrBlank()) {
+                                            setResult(Activity.RESULT_CANCELED)
+                                            finish()
+                                        } else {
+                                            pendingRepromptItem = null
+                                            repromptPassword = ""
+                                            repromptError = null
+                                        }
+                                    },
+                                    enabled = !repromptVerifying,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text(i18n.l("取消", "Cancel"))
+                                }
+                                Button(
+                                    onClick = {
+                                        val pwd = repromptPassword
+                                        if (pwd.isEmpty() || repromptVerifying) return@Button
+                                        repromptVerifying = true
+                                        repromptError = null
+                                        lifecycleScope.launch {
+                                            runCatching { NativeBridge.authorizeItemReprompt(targetItem.id, pwd) }
+                                                .onSuccess { fullItem ->
+                                                    repromptPassword = ""
+                                                    completeFillWithItem(fullItem)
+                                                }
+                                                .onFailure { err ->
+                                                    repromptError = i18n.localizeError(err.message)
+                                                }
+                                            repromptVerifying = false
+                                        }
+                                    },
+                                    enabled = repromptPassword.isNotEmpty() && !repromptVerifying,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text(i18n.l("验证并填充", "Verify & Fill"))
+                                }
+                            }
+                        }
+                    } else if (snapshot.status != "unlocked") {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -229,7 +325,13 @@ class AsterAutofillAuthActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                lifecycleScope.launch { completeFillWithItem(item) }
+                                                if (item.reprompt) {
+                                                    pendingRepromptItem = item
+                                                    repromptPassword = ""
+                                                    repromptError = null
+                                                } else {
+                                                    lifecycleScope.launch { completeFillWithItem(item) }
+                                                }
                                             },
                                         shape = RoundedCornerShape(14.dp),
                                     ) {

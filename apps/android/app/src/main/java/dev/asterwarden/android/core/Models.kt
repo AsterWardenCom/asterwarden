@@ -437,6 +437,22 @@ data class DevicePollResult(
 )
 
 @Serializable
+data class CxfExportLossReport(
+    val passwordHistoryEntries: Int = 0,
+    val archivedItems: Int = 0,
+    val repromptItems: Int = 0,
+    val attachmentCount: Int = 0,
+    val identityItems: Int = 0,
+) {
+    fun hasLosses(): Boolean =
+        passwordHistoryEntries > 0 ||
+            archivedItems > 0 ||
+            repromptItems > 0 ||
+            attachmentCount > 0 ||
+            identityItems > 0
+}
+
+@Serializable
 data class IncomingAuthRequest(
     val id: String = "",
     val publicKey: String = "",

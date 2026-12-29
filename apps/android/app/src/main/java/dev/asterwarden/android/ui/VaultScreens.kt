@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -39,6 +40,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2232,7 +2236,14 @@ fun ItemDetailScreen(
     collections: List<VaultCollection> = emptyList(),
     onShareToOrg: ((String, List<String>) -> Unit)? = null,
     onUpdateCollections: ((List<String>) -> Unit)? = null,
+    requiresReprompt: Boolean = false,
+    onAuthorizeReprompt: (suspend (String) -> Result<VaultItem>)? = null,
 ) {
+    val scope = rememberCoroutineScope()
+    var repromptPassword by remember(item.id, requiresReprompt) { mutableStateOf("") }
+    var repromptPasswordVisible by remember(item.id, requiresReprompt) { mutableStateOf(false) }
+    var repromptVerifying by remember(item.id, requiresReprompt) { mutableStateOf(false) }
+    var repromptError by remember(item.id, requiresReprompt) { mutableStateOf<String?>(null) }
     var revealPwd by remember(item.id) { mutableStateOf(false) }
     var revealCardNum by remember(item.id) { mutableStateOf(false) }
     var revealCardCvv by remember(item.id) { mutableStateOf(false) }
@@ -2383,7 +2394,11 @@ fun ItemDetailScreen(
         )
     }
 
-    LaunchedEffect(item.id, item.login?.totp) {
+    LaunchedEffect(item.id, item.login?.totp, requiresReprompt) {
+        if (requiresReprompt) {
+            totp = null
+            return@LaunchedEffect
+        }
         val secret = item.login?.totp
         if (secret.isNullOrBlank()) {
             totp = null
@@ -2410,7 +2425,7 @@ fun ItemDetailScreen(
                     }
                 },
                 actions = {
-                    if (!readOnly) {
+                    if (!readOnly && !requiresReprompt) {
                     IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
                         Icon(
                             if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder,
@@ -2486,6 +2501,138 @@ fun ItemDetailScreen(
             )
         },
     ) { pad ->
+        if (requiresReprompt) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CompactCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = AsterBlue.copy(alpha = 0.12f),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = AsterBlue,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            i18n.l("需要验证主密码", "Master Password Required"),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            i18n.l(
+                                "此项目已启用主密码二次确认，请输入主密码以查看、复制或编辑敏感内容。",
+                                "This item requires master password verification before viewing, copying, or editing sensitive details.",
+                            ),
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = repromptPassword,
+                            onValueChange = {
+                                repromptPassword = it
+                                repromptError = null
+                            },
+                            label = { Text(i18n.l("主密码", "Master Password"), fontSize = 12.sp) },
+                            visualTransformation = if (repromptPasswordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                IconButton(onClick = { repromptPasswordVisible = !repromptPasswordVisible }) {
+                                    Icon(
+                                        if (repromptPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            enabled = !repromptVerifying,
+                            isError = repromptError != null,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (repromptError != null) {
+                            Text(
+                                repromptError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onBack,
+                                enabled = !repromptVerifying,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Text(i18n.l("取消", "Cancel"), fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    val pwd = repromptPassword
+                                    if (pwd.isEmpty() || repromptVerifying || onAuthorizeReprompt == null) return@Button
+                                    repromptVerifying = true
+                                    repromptError = null
+                                    scope.launch {
+                                        val res = onAuthorizeReprompt(pwd)
+                                        res.onSuccess {
+                                            repromptPassword = ""
+                                            repromptError = null
+                                        }.onFailure { err ->
+                                            repromptError = i18n.localizeError(err.message)
+                                        }
+                                        repromptVerifying = false
+                                    }
+                                },
+                                enabled = repromptPassword.isNotEmpty() && !repromptVerifying && onAuthorizeReprompt != null,
+                                colors = ButtonDefaults.buttonColors(containerColor = AsterBlue, contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                if (repromptVerifying) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Text(i18n.l("验证并查看", "Verify & View"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()

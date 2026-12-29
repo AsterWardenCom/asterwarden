@@ -91,6 +91,13 @@ private sealed class ScreenRoute(val depth: Int, val routeKey: String) {
     ) : ScreenRoute(3, "item_editor")
 }
 
+private data class AuthorizedRepromptEntry(
+    val accountId: String?,
+    val revisionDate: String?,
+    val localVersion: Long?,
+    val item: VaultItem,
+)
+
 private const val MAX_IMPORT_FILE_BYTES = 50L * 1024L * 1024L // 50 MiB
 
 private suspend fun readBoundedTextFromUri(
@@ -197,6 +204,7 @@ class MainActivity : FragmentActivity() {
             var tab by remember { mutableStateOf("vault") }
             var selectedItem by remember { mutableStateOf<VaultItem?>(null) }
             var editingItem by remember { mutableStateOf<VaultItem?>(null) }
+            var authorizedRepromptItems by remember { mutableStateOf<Map<String, AuthorizedRepromptEntry>>(emptyMap()) }
             var isCreating by remember { mutableStateOf(false) }
             var createDefaultType by remember { mutableStateOf("Login") }
             var createDefaultTemplateId by remember { mutableStateOf<String?>(null) }
@@ -257,6 +265,7 @@ class MainActivity : FragmentActivity() {
                 if (snapshot.status != "unlocked") {
                     selectedItem = null
                     editingItem = null
+                    authorizedRepromptItems = emptyMap()
                     isCreating = false
                     activeVaultBucket = null
                     settingsSubRoute = null
@@ -266,6 +275,7 @@ class MainActivity : FragmentActivity() {
                     importPasswordError = null
                     NativeBridge.stopRealtime()
                 } else if (!wasUnlocked) {
+                    authorizedRepromptItems = emptyMap()
                     // Vault just unlocked: start SignalR foreground push & immediately pull fresh updates if cache > 5s old
                     NativeBridge.startRealtime()
                     val nowSec = System.currentTimeMillis() / 1000L
@@ -273,6 +283,30 @@ class MainActivity : FragmentActivity() {
                     if (snapshot.account?.isDemo != true && nowSec - lastSyncSec >= 5L) {
                         doSync(true)
                     }
+                }
+            }
+
+            // Immediately clear or prune reprompt authorizations on account switch, lock, or revision change
+            LaunchedEffect(snapshot.status, snapshot.accountId, snapshot.items, snapshot.trashedItems) {
+                if (snapshot.status != "unlocked") {
+                    if (authorizedRepromptItems.isNotEmpty()) authorizedRepromptItems = emptyMap()
+                    return@LaunchedEffect
+                }
+                if (authorizedRepromptItems.isEmpty()) return@LaunchedEffect
+                val allById = HashMap<String, VaultItem>(snapshot.items.size + snapshot.trashedItems.size).apply {
+                    snapshot.items.forEach { put(it.id, it) }
+                    snapshot.trashedItems.forEach { put(it.id, it) }
+                }
+                val filtered = authorizedRepromptItems.filter { (id, entry) ->
+                    val current = allById[id]
+                    current != null &&
+                        current.reprompt &&
+                        entry.accountId == snapshot.accountId &&
+                        entry.revisionDate == current.revisionDate &&
+                        entry.localVersion == current.localVersion
+                }
+                if (filtered.size != authorizedRepromptItems.size) {
+                    authorizedRepromptItems = filtered
                 }
             }
 
@@ -344,6 +378,7 @@ class MainActivity : FragmentActivity() {
                                         if (updated.status != "unlocked") {
                                             selectedItem = null
                                             editingItem = null
+                                            authorizedRepromptItems = emptyMap()
                                             isCreating = false
                                             activeVaultBucket = null
                                             settingsSubRoute = null
@@ -389,7 +424,12 @@ class MainActivity : FragmentActivity() {
                                 stream.flush()
                             }
                         }
-                        val msg = if (res.skippedCount > 0) {
+                        val msg = if (fmt == "cxf" && res.lossReport?.hasLosses() == true) {
+                            i18n.l(
+                                "已导出 {n} 项凭证（CXF 不含密码历史及部分 Bitwarden 元数据，完整备份请使用 Bitwarden 加密 JSON）",
+                                "Exported {n} items (CXF omits password history & some Bitwarden metadata; use Bitwarden Encrypted JSON for full backups)",
+                            ).replace("{n}", res.count.toString())
+                        } else if (res.skippedCount > 0) {
                             i18n.l(
                                 "已导出 {n} 项凭证（跳过 {s} 项非登录条目）",
                                 "Exported {n} items ({s} skipped)",
@@ -690,9 +730,36 @@ class MainActivity : FragmentActivity() {
                                     val latest = snapshot.items.find { it.id == route.item.id }
                                         ?: snapshot.trashedItems.find { it.id == route.item.id }
                                         ?: route.item
+                                    val authorizedEntry = authorizedRepromptItems[latest.id]
+                                    val isRepromptAuthorized = !latest.reprompt || (
+                                        authorizedEntry != null &&
+                                            authorizedEntry.accountId == snapshot.accountId &&
+                                            authorizedEntry.revisionDate == latest.revisionDate &&
+                                            authorizedEntry.localVersion == latest.localVersion
+                                    )
+                                    val displayItem = if (latest.reprompt && isRepromptAuthorized) {
+                                        authorizedEntry!!.item
+                                    } else {
+                                        latest
+                                    }
                                     val isV2ReadOnly = snapshot.readOnly || (snapshot.encryptionVersion == 2 && !snapshot.v2Write)
                                     ItemDetailScreen(
-                                        item = latest,
+                                        item = displayItem,
+                                        requiresReprompt = latest.reprompt && !isRepromptAuthorized,
+                                        onAuthorizeReprompt = { masterPwd ->
+                                            runCatching {
+                                                val full = NativeBridge.authorizeItemReprompt(latest.id, masterPwd)
+                                                authorizedRepromptItems = authorizedRepromptItems + (
+                                                    latest.id to AuthorizedRepromptEntry(
+                                                        accountId = snapshot.accountId,
+                                                        revisionDate = latest.revisionDate,
+                                                        localVersion = latest.localVersion,
+                                                        item = full,
+                                                    )
+                                                )
+                                                full
+                                            }
+                                        },
                                         readOnly = isV2ReadOnly,
                                         hasPremium = snapshot.hasPremium,
                                         folders = snapshot.folders,
@@ -702,7 +769,11 @@ class MainActivity : FragmentActivity() {
                                         iconBaseUrl = iconBaseUrl,
                                         showFavicons = prefs.showFavicons,
                                         onBack = { selectedItem = null },
-                                        onEdit = { editingItem = latest },
+                                        onEdit = {
+                                            if (!latest.reprompt || isRepromptAuthorized) {
+                                                editingItem = displayItem
+                                            }
+                                        },
                                         onShareToOrg = { orgId, colIds ->
                                             scope.launch {
                                                 runCatching { NativeBridge.shareItemToOrg(latest.id, orgId, colIds) }
@@ -844,9 +915,11 @@ class MainActivity : FragmentActivity() {
                                         onLogout = {
                                             scope.launch {
                                                 BiometricKeystoreManager.clearEnrollment(this@MainActivity)
+                                                authorizedRepromptItems = emptyMap()
                                                 runCatching { NativeBridge.logout() }.onSuccess {
                                                     snapshot = it
                                                     selectedItem = null
+                                                    editingItem = null
                                                     settingsSubRoute = null
                                                 }
                                             }
@@ -1015,9 +1088,11 @@ class MainActivity : FragmentActivity() {
                                                             onOpenDeviceRequests = { settingsSubRoute = SettingsSubRoute.DeviceRequests },
                                                             onLock = {
                                                                 scope.launch {
+                                                                    authorizedRepromptItems = emptyMap()
                                                                     runCatching { NativeBridge.lock() }.onSuccess {
                                                                         snapshot = it
                                                                         selectedItem = null
+                                                                        editingItem = null
                                                                         settingsSubRoute = null
                                                                     }
                                                                 }
@@ -1108,8 +1183,11 @@ class MainActivity : FragmentActivity() {
                                                             },
                                                             onLock = {
                                                                 scope.launch {
+                                                                    authorizedRepromptItems = emptyMap()
                                                                     runCatching { NativeBridge.lock() }.onSuccess {
                                                                         snapshot = it
+                                                                        selectedItem = null
+                                                                        editingItem = null
                                                                         activeVaultBucket = null
                                                                         settingsSubRoute = null
                                                                     }

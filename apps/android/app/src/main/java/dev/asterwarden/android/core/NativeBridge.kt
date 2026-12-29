@@ -112,6 +112,21 @@ object NativeBridge {
     suspend fun getSnapshot(): VaultSnapshot =
         invoke("get_snapshot") { json.decodeFromJsonElement(it) }
 
+    suspend fun authorizeItemReprompt(itemId: String, masterPassword: String): VaultItem =
+        invoke(
+            "authorize_item_reprompt",
+            buildJsonObject {
+                put("itemId", itemId)
+                put("masterPassword", masterPassword)
+            },
+        ) { json.decodeFromJsonElement(it.jsonObject["item"]!!) }
+
+    suspend fun getAuthorizedItem(itemId: String): VaultItem =
+        invoke(
+            "get_authorized_item",
+            buildJsonObject { put("itemId", itemId) },
+        ) { json.decodeFromJsonElement(it.jsonObject["item"]!!) }
+
     suspend fun login(
         server: ServerConfig,
         email: String,
@@ -637,6 +652,8 @@ object NativeBridge {
         val isBase64: Boolean,
         val exportedCount: Int? = null,
         val skippedCount: Int = 0,
+        val lossReport: CxfExportLossReport? = null,
+        val warnings: List<String> = emptyList(),
     )
 
     suspend fun exportVault(format: String, password: String = ""): ExportVaultResult =
@@ -651,12 +668,20 @@ object NativeBridge {
             val exported = o["exportedCount"]?.jsonPrimitive?.content?.toIntOrNull()
             val skipped = o["skippedCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
             val count = exported ?: (o["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)
+            val lossReport = o["lossReport"]?.let { elem ->
+                runCatching { json.decodeFromJsonElement<CxfExportLossReport>(elem) }.getOrNull()
+            }
+            val warnings = o["warnings"]?.let { elem ->
+                runCatching { json.decodeFromJsonElement<List<String>>(elem) }.getOrNull()
+            }.orEmpty()
             ExportVaultResult(
                 content = o["content"]?.jsonPrimitive?.content ?: "",
                 count = count,
                 isBase64 = o["isBase64"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false,
                 exportedCount = exported,
                 skippedCount = skipped,
+                lossReport = lossReport,
+                warnings = warnings,
             )
         }
 

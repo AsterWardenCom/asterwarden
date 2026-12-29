@@ -8,6 +8,9 @@
 import { VaultEngine } from '../background/vault-engine';
 import {
   IncomingAuthRequest,
+  ItemDetailResult,
+  PopupSyncStatus,
+  SaveItemOptions,
   ServerConfig,
   TwoFactorProviderType,
   UserSettings,
@@ -75,6 +78,23 @@ async function sendRuntime<T>(msg: RuntimeRequest): Promise<RuntimeResponse<T>> 
       case 'GET_STATE':
       case 'POLL_DESKTOP_SYNC':
         return { ok: true, data: (await engine.getState(msg.type === 'GET_STATE')) as T };
+      case 'GET_POPUP_SYNC_STATUS':
+        return { ok: true, data: (await engine.getPopupSyncStatus()) as T };
+      case 'GET_ITEM_DETAIL':
+        return { ok: true, data: (await engine.getItemDetail(msg.payload.itemId)) as T };
+      case 'AUTHORIZE_ITEM_REPROMPT':
+        return {
+          ok: true,
+          data: (await engine.authorizeItemReprompt(
+            msg.payload.itemId,
+            msg.payload.masterPassword
+          )) as T,
+        };
+      case 'DISMISS_UNCONFIRMED_OP':
+        return {
+          ok: true,
+          data: (await engine.dismissUnconfirmedOp(msg.payload.opId)) as T,
+        };
       case 'LOGIN': {
         const res = await engine.login(msg.payload);
         if (!res.ok) {
@@ -100,12 +120,23 @@ async function sendRuntime<T>(msg: RuntimeRequest): Promise<RuntimeResponse<T>> 
         return { ok: true, data: (await engine.lock()) as T };
       case 'LOGOUT':
         return { ok: true, data: (await engine.logout()) as T };
-      case 'SWITCH_ACCOUNT':
-        return { ok: true, data: (await engine.switchAccount(msg.payload.accountId)).state as T };
+      case 'SWITCH_ACCOUNT': {
+        const res = await engine.switchAccount(msg.payload.accountId, msg.payload.server);
+        if (!res.found) {
+          return { ok: false, error: '未找到匹配的已保存账号' };
+        }
+        return { ok: true, data: res.state as T };
+      }
       case 'SYNC':
         return { ok: true, data: (await engine.sync()) as T };
       case 'SAVE_ITEM':
-        return { ok: true, data: (await engine.saveItem(msg.payload.item, msg.payload.id)) as T };
+        return {
+          ok: true,
+          data: (await engine.saveItem(msg.payload.item, msg.payload.id, {
+            expectedRevisionDate: msg.payload.expectedRevisionDate,
+            expectedAccountKey: msg.payload.expectedAccountKey,
+          })) as T,
+        };
       case 'SET_ARCHIVED':
         return { ok: true, data: (await engine.setArchived(msg.payload.id, msg.payload.archived)) as T };
       case 'DELETE_ITEM':
@@ -219,7 +250,17 @@ export async function getActiveTabInfo(): Promise<{ url: string; title: string }
 export const vaultClient = {
   isExtension: isChromeExtension,
   getState: () => sendRuntime<VaultStateSnapshot>({ type: 'GET_STATE' }),
+  getPopupSyncStatus: () => sendRuntime<PopupSyncStatus>({ type: 'GET_POPUP_SYNC_STATUS' }),
   pollDesktopSync: () => sendRuntime<VaultStateSnapshot>({ type: 'POLL_DESKTOP_SYNC' }),
+  getItemDetail: (itemId: string) =>
+    sendRuntime<ItemDetailResult>({ type: 'GET_ITEM_DETAIL', payload: { itemId } }),
+  authorizeItemReprompt: (itemId: string, masterPassword: string) =>
+    sendRuntime<VaultItem>({
+      type: 'AUTHORIZE_ITEM_REPROMPT',
+      payload: { itemId, masterPassword },
+    }),
+  dismissUnconfirmedOp: (opId: string) =>
+    sendRuntime<VaultStateSnapshot>({ type: 'DISMISS_UNCONFIRMED_OP', payload: { opId } }),
   login: (payload: {
     server: ServerConfig;
     email: string;
@@ -246,13 +287,25 @@ export const vaultClient = {
     sendRuntime<boolean>({ type: 'AUTOFILL_CARD_OR_IDENTITY', payload: { itemId } }),
   lock: () => sendRuntime<VaultStateSnapshot>({ type: 'LOCK' }),
   logout: () => sendRuntime<VaultStateSnapshot>({ type: 'LOGOUT' }),
-  switchAccount: (accountId: string) =>
-    sendRuntime<VaultStateSnapshot>({ type: 'SWITCH_ACCOUNT', payload: { accountId } }),
+  switchAccount: (accountId: string, server?: ServerConfig) =>
+    sendRuntime<VaultStateSnapshot>({ type: 'SWITCH_ACCOUNT', payload: { accountId, server } }),
   sync: () => sendRuntime<VaultStateSnapshot>({ type: 'SYNC' }),
   checkRevisionSync: () =>
     sendRuntime<{ changed: boolean; state: VaultStateSnapshot }>({ type: 'CHECK_REVISION_SYNC' }),
-  saveItem: (item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>, id?: string) =>
-    sendRuntime<VaultStateSnapshot>({ type: 'SAVE_ITEM', payload: { item, id } }),
+  saveItem: (
+    item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>,
+    id?: string,
+    options?: SaveItemOptions
+  ) =>
+    sendRuntime<VaultStateSnapshot>({
+      type: 'SAVE_ITEM',
+      payload: {
+        item,
+        id,
+        expectedRevisionDate: options?.expectedRevisionDate,
+        expectedAccountKey: options?.expectedAccountKey,
+      },
+    }),
   setArchived: (id: string, archived: boolean) =>
     sendRuntime<VaultStateSnapshot>({ type: 'SET_ARCHIVED', payload: { id, archived } }),
   deleteItem: (id: string) =>

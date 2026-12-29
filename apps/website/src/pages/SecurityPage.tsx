@@ -3,7 +3,11 @@ import { Chip } from '@heroui/react';
 import { Cpu, Lock, Shield } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { SecurityFlowCanvas } from '../components/SecurityFlowCanvas';
-import { ContactReveal } from '../components/SiteLayout';
+import {
+  GitHubSupportLink,
+  GITHUB_PULLS_URL,
+  GITHUB_SECURITY_ADVISORIES_URL,
+} from '../components/SiteLayout';
 
 export const SecurityPage: React.FC = () => {
   const { L } = useI18n();
@@ -34,10 +38,10 @@ export const SecurityPage: React.FC = () => {
       descEn: 'Local ES256 (ECDSA P-256) key generation for registration plus ES256, RS256, and Ed25519 signing, stored encrypted with monotonic signature counters.',
     },
     {
-      layerZh: 'FIDO CXP & 离线派生',
-      layerEn: 'FIDO CXP & Local Derivation',
-      descZh: '支持 FIDO Credential Exchange Protocol (CXP / CXF) 凭据交换、RFC 6238 TOTP 与 BIP-39 / BIP-32 / SLIP-0010 钱包派生，全程本地离线计算。',
-      descEn: 'FIDO Credential Exchange Protocol (CXP / CXF), RFC 6238 TOTP, and BIP-39 / BIP-32 / SLIP-0010 wallet derivation computed strictly offline.',
+      layerZh: 'FIDO CXF（Android 14+）与离线派生',
+      layerEn: 'FIDO CXF (Android 14+) & Local Derivation',
+      descZh: '在支持系统级凭据交换的 Android 14+ (API 34+) 上支持 FIDO CXF (Credential Exchange Format) JSON 导入导出（注：FIDO CXP 并非所有操作系统均支持）；同时全程本地离线计算 RFC 6238 TOTP 与 BIP-39 / BIP-32 / SLIP-0010 钱包派生。',
+      descEn: 'Supports FIDO CXF (Credential Exchange Format) JSON import/export on Android 14+ (API 34+)—OS-level FIDO CXP is not supported by all operating systems—alongside strictly offline RFC 6238 TOTP and BIP-39 / BIP-32 / SLIP-0010 wallet derivation.',
     },
     {
       layerZh: '加密 Send',
@@ -183,8 +187,17 @@ export const SecurityPage: React.FC = () => {
                 </li>
                 <li>
                   <strong className="text-white">{L('安全反馈通道：', 'Vulnerability Disclosure: ')}</strong>
-                  {L('如发现安全隐患请私下联系：', 'Report security findings privately via ')}
-                  <ContactReveal labelZh="点击显示安全反馈邮箱" labelEn="security contact address" />
+                  {L(
+                    '如发现安全隐患，请通过 GitHub Security Advisories 私下提交安全报告，或提交修复 PR：',
+                    'Report security findings privately via GitHub Security Advisories or submit a fix PR: '
+                  )}
+                  <GitHubSupportLink
+                    href={GITHUB_SECURITY_ADVISORIES_URL}
+                    labelZh="GitHub Security Advisories"
+                    labelEn="GitHub Security Advisories"
+                  />
+                  {' · '}
+                  <GitHubSupportLink href={GITHUB_PULLS_URL} labelZh="提交 PR" labelEn="Pull Requests" />
                 </li>
               </ul>
             </div>

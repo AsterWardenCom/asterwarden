@@ -51,7 +51,7 @@ Aster Warden은 Bitwarden의 두 세대 계정 암호화 프로토콜을 모두 
 | :--- | :--- | :--- |
 | **데스크톱** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 3단 가상화 금고, 전역 빠른 검색 단축키, 내장 **OpenSSH Agent**(키별 토글, `.pub` 내보내기, SSH Config 생성, 승인 알림음), **데스크톱 ↔ 확장 프로그램 양방향 실시간 동기화 및 생체 인증 브리지**(V1/V2), **`aw` CLI** 원클릭 PATH 등록, 8개 언어 UI, SHA-256 업데이트 검증 |
 | **브라우저 확장 프로그램** (`apps/extension`) | Manifest V3 + React + `@noble/*` | 가상화 목록, 요청 시 인라인 자동 완성, **WebAuthn 패스키 생성 및 로그인**, 실시간 TOTP 링, Argon2id PHC 생성기, **데스크톱 실시간 연동 및 생체 인증 잠금 해제**(V1/V2 Native Messaging), 암호화 첨부 파일 및 Send, 8개 언어 UI |
-| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 시스템 자동 완성 서비스(6모드 URI 매칭), **Android 14+ Credential Manager**(비밀번호 및 패스키 조회/생성), Rust FFI 단조 시계 자동 잠금, 하드웨어 BiometricPrompt 및 Argon2id 로컬 PIN(V1/V2), **FIDO CXP** 및 암호화 JSON 가져오기/내보내기, 8개 언어 UI, V1/V2 및 조직 완전 지원 |
+| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 시스템 자동 완성 서비스(6모드 URI 매칭), **Android 14+ Credential Manager**(비밀번호 및 패스키 조회/생성), Rust FFI 단조 시계 자동 잠금, 하드웨어 BiometricPrompt 및 Argon2id 로컬 PIN(V1/V2), **FIDO CXF (Android 14+)** 및 암호화 JSON 가져오기/내보내기, 8개 언어 UI, V1/V2 및 조직 완전 지원 |
 | **네이티브 CLI** (`crates/cli` → `aw`) | 순수 Rust 단일 바이너리 | 19개 하위 명령(`status`, `login`, `sync`, `list`, `get`, `run`, `wallet`, `totp`, `gen`, `send`, `export` 등) V1/V2 양방향 지원. 256-bit 인증 로컬 IPC로 데스크톱 잠금 해제 상태를 공유하거나 헤드리스 서버에서 단독 실행. `aw run --env-file .env -- <cmd>`로 `aw://<item>/<field>`를 자식 프로세스 메모리에만 주입 |
 
 ### 확장 템플릿, 암호화폐 지갑 및 생성기
@@ -59,7 +59,7 @@ Aster Warden은 Bitwarden의 두 세대 계정 암호화 프로토콜을 모두 
 - **오프라인 BIP-39 암호화폐 지갑 생성**: **EVM**(Ethereum/L2), **Solana**, **Bitcoin**(Native SegWit Bech32)용 12/24단어 니모닉 및 키페어 로컬 생성.
 - **통합 생성기**: 고엔트로피 비밀번호, EFF 암호문, PIN, 사용자 이름 및 **Argon2id PHC** 해시 생성기.
 - **8개 언어 현지화**: English, Español, Français, Deutsch, 简体中文, 繁體中文, 한국어, 日本語를 전 플랫폼과 공식 웹사이트에서 기본 지원.
-- **개방형 데이터 이동성**: **Bitwarden 암호화/평문 JSON**, **FIDO CXP**, **Bitwarden CSV**, **1Password (`.1pux` / CSV)**, **Chrome CSV** 양방향 가져오기/내보내기 지원.
+- **개방형 데이터 이동성**: 데스크톱 및 Android에서 **Bitwarden 암호화/평문 JSON**, **1Password (`.1pux` / CSV)**, **Bitwarden CSV**, **Chrome CSV** 양방향 가져오기/내보내기를 지원하며, **Android 14+ (API 34+)**에서는 **FIDO CXF JSON**도 추가로 지원합니다(참고: OS 수준 FIDO CXP는 운영체제 지원에 따라 달라지며 모든 시스템에서 사용 가능한 것은 아닙니다).
 
 ---
 
@@ -68,7 +68,7 @@ Aster Warden은 Bitwarden의 두 세대 계정 암호화 프로토콜을 모두 
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Rust 영지식 엔진 (V1/V2 암호화, SQLite WAL, SignalR, 템플릿, 지갑, CXP)
+│   ├── core/            # Rust 영지식 엔진 (V1/V2 암호화, SQLite WAL, SignalR, 템플릿, 지갑, CXF)
 │   ├── ipc/             # 로컬 루프백 인증 IPC 브리지 (256-bit 토큰)
 │   ├── engine/          # 데스크톱 독립 Rust 데몬 (JSON-RPC stdio + IPC + OpenSSH Agent + Native Messaging)
 │   ├── cli/             # `aw` 네이티브 Rust CLI
