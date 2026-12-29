@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Button, Chip, Kbd, Tabs } from '@heroui/react';
+import { Button, buttonVariants, Chip, Kbd, Tabs } from '@heroui/react';
 import {
   ArrowRight,
   Building2,
   Chrome,
   Download,
+  ExternalLink,
   KeyRound,
   Layers,
   Monitor,
@@ -23,6 +24,9 @@ import { SecurityFlowCanvas } from '../components/SecurityFlowCanvas';
 import { TemplateExplorer } from '../components/TemplateExplorer';
 import { CliHelpTerminal } from '../components/CliHelpTerminal';
 import { DownloadDialog } from '../components/DownloadDialog';
+
+const CHROME_WEB_STORE_URL =
+  'https://chromewebstore.google.com/detail/bjcfncfbjfcbofbicmbbbapdkcahfjbk';
 
 export const HomePage: React.FC = () => {
   const { L } = useI18n();
@@ -580,16 +584,18 @@ export const HomePage: React.FC = () => {
                 {L('Manifest V3 · Passkey 创建与登录 · 桌面端生物解锁桥接', 'Manifest V3 · Passkeys create & login · Biometric bridge')}
               </p>
               <div className="mt-5 flex flex-col gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  fullWidth
-                  onPress={() => setDownloadTarget(L('Chrome 应用商店扩展 (MV3)', 'Chrome Web Store (MV3)'))}
-                  className="justify-between rounded-md font-semibold"
+                <a
+                  href={CHROME_WEB_STORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${buttonVariants({ variant: 'primary', size: 'sm', fullWidth: true })} justify-between rounded-md font-semibold no-underline`}
                 >
-                  <span>Chrome Web Store</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>Chrome Web Store</span>
+                    <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                  </span>
                   <span className="font-mono text-[11px] opacity-80">MV3</span>
-                </Button>
+                </a>
                 <Button
                   variant="secondary"
                   size="sm"
