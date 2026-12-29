@@ -22,12 +22,13 @@ import { AsterSelect } from './AsterSelect';
 import { ConfirmDialog } from './ConfirmDialog';
 import { WindowControls } from './WindowControls';
 import { useI18n } from '../i18n';
-import type {
-  AuthChallenge,
-  AuthRequestState,
-  BiometricAvailability,
-  ServerConfig,
-  VaultSnapshot,
+import {
+  IS_MAC,
+  type AuthChallenge,
+  type AuthRequestState,
+  type BiometricAvailability,
+  type ServerConfig,
+  type VaultSnapshot,
 } from '../types';
 
 interface AuthScreenProps {
@@ -507,7 +508,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="h-full w-full flex flex-col bg-gradient-to-br from-slate-50 via-blue-50/40 to-slate-100 dark:from-[#090d14] dark:via-[#0e1523] dark:to-[#090d14] relative overflow-hidden">
-      {/* Minimal Drag Titlebar (custom controls on Linux) */}
+      {/* Minimal Drag Titlebar (macOS keeps traffic lights clean without overlapping logo/title; Linux renders window controls) */}
       <div
         onDoubleClick={() => {
           if (window.asterwarden?.platform === 'linux') {
@@ -516,10 +517,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }}
         className="h-9 w-full app-drag flex items-center pl-4 pr-0 gap-2 shrink-0 bg-[var(--aw-sidebar)] border-b border-[var(--aw-border)]/70"
       >
-        <AsterLogo size={18} />
-        <span className="text-xs font-semibold tracking-tight text-slate-600 dark:text-slate-400">
-          Aster Warden
-        </span>
+        {!(window.asterwarden?.platform === 'darwin' || IS_MAC) && (
+          <>
+            <AsterLogo size={18} />
+            <span className="text-xs font-semibold tracking-tight text-slate-600 dark:text-slate-400">
+              Aster Warden
+            </span>
+          </>
+        )}
         <WindowControls />
       </div>
 

@@ -82,7 +82,7 @@ import type {
   VaultItemSummary,
   VaultSnapshot,
 } from './types';
-import { formatLocalTime, itemSubtitle, MOD_SHORT } from './types';
+import { formatLocalTime, IS_MAC, itemSubtitle, MOD_SHORT } from './types';
 import { playApprovalSound, warmupApprovalAudio } from './lib/sound';
 import {
   APPROVAL_COOLDOWN_MS,
@@ -1974,7 +1974,7 @@ export const App: React.FC = () => {
       setLanguagePref={changeLanguagePref}
     >
     <div className="h-full w-full flex flex-col bg-[var(--aw-sidebar)] text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* MINIMAL FRAMELESS TITLEBAR (seamless border edge-to-edge; custom controls on Linux) */}
+      {/* MINIMAL FRAMELESS TITLEBAR (macOS keeps traffic lights clean without overlapping logo/title; Linux renders window controls) */}
       <div
         onDoubleClick={() => {
           if (window.asterwarden?.platform === 'linux') {
@@ -1983,10 +1983,14 @@ export const App: React.FC = () => {
         }}
         className="h-9 w-full app-drag flex items-center pl-3.5 pr-0 gap-2 border-b border-[var(--aw-border)] shrink-0 bg-[var(--aw-sidebar)]"
       >
-        <AsterLogo size={18} />
-        <span className="text-xs font-semibold tracking-tight text-slate-700 dark:text-slate-300">
-          Aster Warden
-        </span>
+        {!(window.asterwarden?.platform === 'darwin' || IS_MAC) && (
+          <>
+            <AsterLogo size={18} />
+            <span className="text-xs font-semibold tracking-tight text-slate-700 dark:text-slate-300">
+              Aster Warden
+            </span>
+          </>
+        )}
         <WindowControls />
       </div>
       {readOnly && (

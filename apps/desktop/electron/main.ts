@@ -781,8 +781,52 @@ function createWindowIcon(): Electron.NativeImage {
 
 let trayLocked = true;
 let lastSshPrompt = 0;
+
+function createMacMenuBarIcon(locked: boolean): Electron.NativeImage {
+  const name16 = locked ? 'icon-16-locked.png' : 'icon-16.png';
+  const name32 = locked ? 'icon-32-locked.png' : 'icon-32.png';
+  const path16 = resolveAssetPath(name16);
+  const path32 = resolveAssetPath(name32);
+
+  // Build a proper 16x16pt HiDPI image (1x=16px, 2x=32px) so macOS's 22pt menu bar
+  // renders a crisp, standard-sized icon instead of an oversized 32x32pt block.
+  if (path16 || path32) {
+    try {
+      const icon = nativeImage.createEmpty();
+      if (path16) {
+        icon.addRepresentation({
+          scaleFactor: 1.0,
+          width: 16,
+          height: 16,
+          buffer: fs.readFileSync(path16),
+        });
+      }
+      if (path32) {
+        icon.addRepresentation({
+          scaleFactor: 2.0,
+          width: 32,
+          height: 32,
+          buffer: fs.readFileSync(path32),
+        });
+      }
+      if (!icon.isEmpty()) return icon;
+    } catch {
+      // Fall through to resize fallback below
+    }
+  }
+
+  const fallback = resolveAssetIcon(name32);
+  if (!fallback.isEmpty()) {
+    return fallback.resize({ width: 16, height: 16, quality: 'best' });
+  }
+  return resolveAssetIcon(name16);
+}
+
 function createTrayIcon(): Electron.NativeImage {
-  // Windows Tray works best with crisp native PNG (16px/32px for DPI scaling)
+  if (process.platform === 'darwin') {
+    return createMacMenuBarIcon(trayLocked);
+  }
+  // Windows & Linux Tray works best with crisp native PNG (16px/32px for DPI scaling)
   if (trayLocked) {
     const locked = resolveAssetIcon('icon-32-locked.png');
     if (!locked.isEmpty()) return locked;

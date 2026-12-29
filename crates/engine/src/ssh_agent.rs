@@ -967,15 +967,18 @@ mod tests {
         use super::bind_hardened_unix_socket;
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::env::temp_dir().join(format!(
-            "aw-ssh-sock-test-{}-{}",
+        // Use a short `/tmp` directory so the socket path stays well below macOS's 104-byte SUN_LEN
+        // limit (macOS `std::env::temp_dir()` under `/var/folders/.../T/` already consumes ~50 bytes).
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let base = std::path::PathBuf::from("/tmp").join(format!(
+            "aw-s-{}-{}",
             std::process::id(),
-            uuid::Uuid::new_v4().simple()
+            short_id
         ));
         std::fs::create_dir_all(&base).unwrap();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let sock_path = base.join("agent.sock");
+        let sock_path = base.join("a.sock");
         let listener = bind_hardened_unix_socket(&sock_path).expect("bind hardened unix socket");
         let dir_mode = std::fs::symlink_metadata(&base).unwrap().permissions().mode() & 0o777;
         let sock_mode = std::fs::symlink_metadata(&sock_path)

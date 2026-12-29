@@ -145,3 +145,16 @@ test('Linux main window exposes Minimize/Maximize/Close controls via trusted IPC
     assert.match(mainSrc, new RegExp(`ipcMain\\.handle\\('${ch}'`));
   }
 });
+
+test('macOS hides overlapping titlebar logo/name and sizes menu bar tray icon to 16pt HiDPI', () => {
+  const appSrc = fs.readFileSync(path.join(desktopRoot, 'src/App.tsx'), 'utf8');
+  const authSrc = fs.readFileSync(path.join(desktopRoot, 'src/components/AuthScreen.tsx'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(desktopRoot, 'electron/main.ts'), 'utf8');
+
+  assert.match(appSrc, /!\(window\.asterwarden\?\.platform === 'darwin' \|\| IS_MAC\)/);
+  assert.match(authSrc, /!\(window\.asterwarden\?\.platform === 'darwin' \|\| IS_MAC\)/);
+
+  assert.match(mainSrc, /if \(process\.platform === 'darwin'\)\s*\{\s*return createMacMenuBarIcon\(trayLocked\);/);
+  assert.match(mainSrc, /scaleFactor:\s*1\.0,\s*width:\s*16,\s*height:\s*16/);
+  assert.match(mainSrc, /scaleFactor:\s*2\.0,\s*width:\s*32,\s*height:\s*32/);
+});
