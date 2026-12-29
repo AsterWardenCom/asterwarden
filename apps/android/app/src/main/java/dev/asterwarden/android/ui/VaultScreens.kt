@@ -3064,7 +3064,7 @@ fun ItemDetailScreen(
                                 ) {
                                     Icon(Icons.Default.Lock, null, tint = AsterAmber, modifier = Modifier.size(14.dp))
                                     Text(
-                                        i18n.l("非 Bitwarden Premium 用户无法使用此功能", "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments"),
+                                        i18n.l("非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能", "Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments"),
                                         fontSize = 11.5.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

@@ -9067,13 +9067,13 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "fr": "Demander à nouveau le mot de passe principal pour voir ou copier les secrets",
     "de": "Master-Passwort erneut abfragen, bevor Geheimnisse angezeigt oder kopiert werden"
   },
-  "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments": {
-    "zh-TW": "非 Bitwarden Premium 使用者無法使用此功能",
-    "ja": "添付ファイルのアップロードには Bitwarden Premium（またはセルフホスト Vaultwarden）が必要です",
-    "ko": "첨부 파일 업로드에는 Bitwarden Premium(또는 자체 호스팅 Vaultwarden)이 필요합니다",
-    "es": "Requiere Bitwarden Premium (o Vaultwarden autoalojado) para subir archivos adjuntos",
-    "fr": "Nécessite Bitwarden Premium (ou Vaultwarden auto-hébergé) pour téléverser des pièces jointes",
-    "de": "Erfordert Bitwarden Premium (oder selbst gehostetes Vaultwarden) zum Hochladen von Anhängen"
+  "Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments": {
+    "zh-TW": "非 Bitwarden Premium / Vaultwarden 自託管使用者無法使用此功能",
+    "ja": "Bitwarden Premium またはセルフホスト版 Vaultwarden ユーザーのみ添付ファイルをアップロードできます",
+    "ko": "Bitwarden Premium 또는 자체 호스팅 Vaultwarden 사용자만 첨부 파일을 업로드할 수 있습니다",
+    "es": "Solo disponible para usuarios de Bitwarden Premium o Vaultwarden autoalojado",
+    "fr": "Réservé aux utilisateurs Bitwarden Premium ou Vaultwarden auto-hébergé",
+    "de": "Nur für Bitwarden-Premium- oder selbstgehostete Vaultwarden-Nutzer verfügbar"
   },
   "End-to-end encrypted file storage for certificates, keys, and documents": {
     "zh-TW": "支援端對端加密儲存憑證、金鑰等檔案",

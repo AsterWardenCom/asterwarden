@@ -1501,14 +1501,32 @@ fun SettingsScreen(
                         Text(i18n.l("核心版本", "Core Version"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Rust Core v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(i18n.l("服务端兼容", "Server Compatibility"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         Text(
-                            "$resolvedServerVer · $encVerLabel (Bitwarden V1 & V2)",
+                            i18n.l("服务端版本", "Server Version"),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "$resolvedServerVer · $encVerLabel",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(i18n.l("协议支持", "Protocol Support"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Bitwarden V1 & V2",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
                         )
                     }
                     HorizontalDivider(

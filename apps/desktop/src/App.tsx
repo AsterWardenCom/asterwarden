@@ -1443,8 +1443,8 @@ export const App: React.FC = () => {
       if (/premium/i.test(msg)) {
         showToast(
           L(
-            '非 Bitwarden Premium 用户无法使用此功能',
-            'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+            '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+            'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments',
           ),
         );
       } else {

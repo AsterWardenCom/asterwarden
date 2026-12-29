@@ -2,7 +2,9 @@
 
 > **开源免费的 Rust 密码与通行密钥管理器套件 —— 原生兼容 [Bitwarden](https://bitwarden.com) 云端与自托管 [Vaultwarden](https://github.com/dani-garcia/vaultwarden)（完整支持 Account Encryption V1 & V2）。**
 
-**[官方网站](https://www.asterwarden.com)** · **[English README](README.md)** · **[架构文档](ARCHITECTURE.md)** · **[安全政策](SECURITY.md)** · **[版本发布](https://github.com/AsterWardenCom/asterwarden/releases)** · **[开源协议 (AGPL-3.0)](LICENSE)**
+**[官方网站](https://www.asterwarden.com)** · **[架构文档](ARCHITECTURE.md)** · **[安全政策](SECURITY.md)** · **[版本发布](https://github.com/AsterWardenCom/asterwarden/releases)** · **[开源协议 (AGPL-3.0)](LICENSE)**
+
+[English](README.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 ---
 
@@ -24,7 +26,7 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 | 协议 / 能力 | 兼容状态 |
 | :--- | :--- |
 | **Account Encryption V1**（`PBKDF2-SHA256` / `Argon2id` + `AES-256-CBC` + `HMAC-SHA256`） | 完整双向读写 |
-| **Account Encryption V2**（`COSE_Key` / `XAES-256-GCM` + `CoseEncrypt0`） | 完整双向读写（五种原生项目、扩展模板、文件夹与组织集合） |
+| **Account Encryption V2**（`COSE_Key` / `XAES-256-GCM` + `CoseEncrypt0`） | 完整双向读写（五种原生项目、扩展模板、加密附件、文件夹、组织集合、生物识别 / PIN 解锁与设备登录审批） |
 | **五种原生项目类型** | 登录账号（含 TOTP 与 Passkey）、支付卡、身份资料、安全笔记、SSH 密钥 |
 | **组织与多级集合** | 完整支持组织集合树、集合过滤与项目分配 |
 | **Encrypted Send** | 端到端加密文本与文件限时分享 |
@@ -49,9 +51,9 @@ Aster Warden 原生维护 Bitwarden 两代账户加密协议，登录时自动�
 
 | 客户端 | 技术栈 | 核心能力 |
 | :--- | :--- | :--- |
-| **桌面端** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 三栏虚拟滚动密码库、全局快捷键速搜、内置 **OpenSSH Agent**（每次签名弹窗确认）、Chrome/Edge 生物识别桥接、安装包内置 **`aw` CLI** 并支持自动/一键配置 PATH、8 国语言界面、红点升级与 SHA-256 校验安装 |
-| **浏览器扩展** (`apps/extension`) | Manifest V3 + React + `@noble/*` | 虚拟滚动列表、按需内联自动填充、**WebAuthn Passkey 创建与登录**、实时 TOTP 倒计时环、Argon2id PHC 哈希生成器、Native Messaging 桌面生物解锁联动、加密 Send、8 国语言界面 |
-| **Android App** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 系统自动填充服务（6 模式 URI 匹配）、**Android 14+ Credential Manager**（密码与 Passkey 获取/创建）、Rust 单调时钟自动锁定、硬件生物识别解锁、**FIDO CXP** 与加密 JSON 导入导出、8 国语言界面、完整 V1/V2 与组织集合支持 |
+| **桌面端** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 三栏虚拟滚动密码库、全局快捷键速搜、内置 **OpenSSH Agent**（单密钥开关、`.pub` 导出、SSH Config 生成与审批提示音）、**桌面端 ↔ 插件双向实时同步与生物识别桥接**（V1/V2）、安装包内置 **`aw` CLI** 一键配置 PATH、8 国语言界面、SHA-256 校验更新 |
+| **浏览器扩展** (`apps/extension`) | Manifest V3 + React + `@noble/*` | 虚拟滚动列表、按需内联自动填充、**WebAuthn Passkey 创建与登录**、实时 TOTP 倒计时环、Argon2id PHC 哈希生成器、**桌面端实时联动与生物识别解锁**（V1/V2 Native Messaging）、加密附件与 Send、8 国语言界面 |
+| **Android App** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | 系统自动填充服务（6 模式 URI 匹配）、**Android 14+ Credential Manager**（密码与 Passkey 获取/创建）、Rust 单调时钟自动锁定、硬件生物识别与 Argon2id 本地 PIN（V1/V2）、**FIDO CXP** 与加密 JSON 导入导出、8 国语言界面、完整 V1/V2 与组织集合支持 |
 | **原生 CLI** (`crates/cli` → `aw`) | 纯 Rust 单二进制 | 19 条子命令（`status` / `login` / `sync` / `list` / `get` / `run` / `wallet` / `totp` / `gen` / `send` / `export` 等），支持 V1/V2 双向读写；自动通过 256-bit 鉴权本地 IPC 复用桌面端解锁态，或无桌面独立运行；`aw run --env-file .env -- <cmd>` 将 `aw://<item>/<field>` 仅在子进程内存中注入（零落盘） |
 
 ### 扩展模板、加密钱包与数据迁移

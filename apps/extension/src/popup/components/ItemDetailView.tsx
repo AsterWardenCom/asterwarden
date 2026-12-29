@@ -849,8 +849,8 @@ export function ItemDetailView({
                     title={
                       requiresPremiumForUpload
                         ? L(
-                            '非 Bitwarden Premium 用户无法使用此功能',
-                            'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                            '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                            'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments'
                           )
                         : undefined
                     }
@@ -866,8 +866,8 @@ export function ItemDetailView({
             {requiresPremiumForUpload && onUploadAttachment && item.edit && (
               <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400/90">
                 {L(
-                  '非 Bitwarden Premium 用户无法使用此功能',
-                  'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                  '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                  'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments'
                 )}
               </p>
             )}
