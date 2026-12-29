@@ -58,6 +58,23 @@ test('Ubuntu 24.04/26.04 .deb scripts configure chrome-sandbox and AppArmor user
   assert.match(afterRemove, /APPARMOR_PROFILE="\/etc\/apparmor\.d\/aster-warden"/);
   assert.match(afterRemove, /apparmor_parser -R "\$APPARMOR_PROFILE"/);
   assert.match(afterRemove, /rm -f "\$APPARMOR_PROFILE"/);
+
+  // Hicolor icon cache & desktop database refresh
+  assert.match(afterInstall, /gtk-update-icon-cache -f -t \/usr\/share\/icons\/hicolor/);
+  assert.match(afterInstall, /update-desktop-database \/usr\/share\/applications/);
+  assert.match(afterRemove, /gtk-update-icon-cache -f -t \/usr\/share\/icons\/hicolor/);
+
+  // Standard multi-size Linux hicolor icons (16..512) & StartupWMClass/syncDesktopName
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopRoot, 'package.json'), 'utf8'));
+  assert.equal(pkg.build?.linux?.icon, 'build/icons');
+  assert.equal(pkg.build?.linux?.syncDesktopName, true);
+  assert.equal(pkg.build?.linux?.desktop?.entry?.StartupWMClass, 'aster-warden');
+  for (const size of ['16x16.png', '32x32.png', '48x48.png', '128x128.png', '256x256.png', '512x512.png']) {
+    assert.ok(
+      fs.existsSync(path.join(desktopRoot, 'build/icons', size)),
+      `Missing standard Linux hicolor icon apps/desktop/build/icons/${size}`,
+    );
+  }
 });
 
 test('Linux XDG autostart uses APPIMAGE path, escapes Exec safely, and toggles cleanly', () => {

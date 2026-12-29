@@ -505,8 +505,13 @@ mod dpapi {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
     use sha2::{Digest, Sha256};
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::process::{Command, Stdio};
+    use std::ptr;
+    use std::sync::OnceLock;
     use zeroize::{Zeroize, Zeroizing};
 
     fn profile_id() -> String {
@@ -515,12 +520,258 @@ mod dpapi {
         ))
     }
 
-    fn lookup_key() -> Result<SymmetricKey, String> {
+    fn decode_b64_key(raw_text: &str) -> Result<SymmetricKey, String> {
+        let mut decoded = B64
+            .decode(raw_text.trim())
+            .map_err(|_| "Invalid base64 in Linux keyring key".to_string())?;
+        let key = SymmetricKey::from_bytes(&decoded).map_err(|e| e.to_string());
+        decoded.zeroize();
+        key
+    }
+
+    /// Runtime `dlopen` binding to `libsecret-1.so.0` + `libglib-2.0.so.0` (both preinstalled on
+    /// Ubuntu Desktop and required by Electron). Uses the exact `org.freedesktop.Secret.Generic`
+    /// schema (`SECRET_SCHEMA_DONT_MATCH_NAME = 2`) so keys are 100% interoperable with
+    /// `secret-tool` without requiring the `libsecret-tools` CLI package to be installed.
+    mod libsecret_dl {
+        use super::*;
+
+        const RTLD_LAZY: c_int = 0x0001;
+        const RTLD_LOCAL: c_int = 0x0000;
+        const SECRET_SCHEMA_DONT_MATCH_NAME: c_int = 2;
+
+        #[link(name = "dl")]
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+
+        type GHashTableNew = unsafe extern "C" fn(*const c_void, *const c_void) -> *mut c_void;
+        type GHashTableInsert =
+            unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int;
+        type GHashTableUnref = unsafe extern "C" fn(*mut c_void);
+        type GClearError = unsafe extern "C" fn(*mut *mut c_void);
+        type SecretSchemaNewv =
+            unsafe extern "C" fn(*const c_char, c_int, *mut c_void) -> *mut c_void;
+        type SecretSchemaUnref = unsafe extern "C" fn(*mut c_void);
+        type SecretPasswordLookupvSync = unsafe extern "C" fn(
+            *const c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut *mut c_void,
+        ) -> *mut c_char;
+        type SecretPasswordStorevSync = unsafe extern "C" fn(
+            *const c_void,
+            *mut c_void,
+            *const c_char,
+            *const c_char,
+            *const c_char,
+            *mut c_void,
+            *mut *mut c_void,
+        ) -> c_int;
+        type SecretPasswordFree = unsafe extern "C" fn(*mut c_char);
+
+        struct Api {
+            g_str_hash: *const c_void,
+            g_str_equal: *const c_void,
+            g_hash_table_new: GHashTableNew,
+            g_hash_table_insert: GHashTableInsert,
+            g_hash_table_unref: GHashTableUnref,
+            g_clear_error: GClearError,
+            secret_schema_newv: SecretSchemaNewv,
+            secret_schema_unref: SecretSchemaUnref,
+            secret_password_lookupv_sync: SecretPasswordLookupvSync,
+            secret_password_storev_sync: SecretPasswordStorevSync,
+            secret_password_free: SecretPasswordFree,
+        }
+
+        unsafe impl Send for Api {}
+        unsafe impl Sync for Api {}
+
+        unsafe fn load_sym(handle: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+            let sym = unsafe { dlsym(handle, name.as_ptr() as *const c_char) };
+            if sym.is_null() {
+                None
+            } else {
+                Some(sym)
+            }
+        }
+
+        fn api() -> Option<&'static Api> {
+            static API: OnceLock<Option<Api>> = OnceLock::new();
+            API.get_or_init(|| unsafe {
+                // Intentionally never dlclose GLib / libsecret (GObject registers static types).
+                let glib = dlopen(c"libglib-2.0.so.0".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
+                let secret = dlopen(c"libsecret-1.so.0".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
+                if glib.is_null() || secret.is_null() {
+                    return None;
+                }
+                Some(Api {
+                    g_str_hash: load_sym(glib, b"g_str_hash\0")?,
+                    g_str_equal: load_sym(glib, b"g_str_equal\0")?,
+                    g_hash_table_new: std::mem::transmute::<*mut c_void, GHashTableNew>(
+                        load_sym(glib, b"g_hash_table_new\0")?,
+                    ),
+                    g_hash_table_insert: std::mem::transmute::<*mut c_void, GHashTableInsert>(
+                        load_sym(glib, b"g_hash_table_insert\0")?,
+                    ),
+                    g_hash_table_unref: std::mem::transmute::<*mut c_void, GHashTableUnref>(
+                        load_sym(glib, b"g_hash_table_unref\0")?,
+                    ),
+                    g_clear_error: std::mem::transmute::<*mut c_void, GClearError>(load_sym(
+                        glib,
+                        b"g_clear_error\0",
+                    )?),
+                    secret_schema_newv: std::mem::transmute::<*mut c_void, SecretSchemaNewv>(
+                        load_sym(secret, b"secret_schema_newv\0")?,
+                    ),
+                    secret_schema_unref: std::mem::transmute::<*mut c_void, SecretSchemaUnref>(
+                        load_sym(secret, b"secret_schema_unref\0")?,
+                    ),
+                    secret_password_lookupv_sync: std::mem::transmute::<
+                        *mut c_void,
+                        SecretPasswordLookupvSync,
+                    >(load_sym(secret, b"secret_password_lookupv_sync\0")?),
+                    secret_password_storev_sync: std::mem::transmute::<
+                        *mut c_void,
+                        SecretPasswordStorevSync,
+                    >(load_sym(secret, b"secret_password_storev_sync\0")?),
+                    secret_password_free: std::mem::transmute::<*mut c_void, SecretPasswordFree>(
+                        load_sym(secret, b"secret_password_free\0")?,
+                    ),
+                })
+            })
+            .as_ref()
+        }
+
+        unsafe fn build_schema_and_attrs(
+            a: &Api,
+            profile_c: &CStr,
+        ) -> Option<(*mut c_void, *mut c_void)> {
+            unsafe {
+                let schema_attrs = (a.g_hash_table_new)(a.g_str_hash, a.g_str_equal);
+                if schema_attrs.is_null() {
+                    return None;
+                }
+                // SECRET_SCHEMA_ATTRIBUTE_STRING == 0 (encoded via GINT_TO_POINTER(0) == null)
+                (a.g_hash_table_insert)(
+                    schema_attrs,
+                    c"application".as_ptr() as *mut c_void,
+                    ptr::null_mut(),
+                );
+                (a.g_hash_table_insert)(
+                    schema_attrs,
+                    c"profile".as_ptr() as *mut c_void,
+                    ptr::null_mut(),
+                );
+                let schema = (a.secret_schema_newv)(
+                    c"org.freedesktop.Secret.Generic".as_ptr(),
+                    SECRET_SCHEMA_DONT_MATCH_NAME,
+                    schema_attrs,
+                );
+                (a.g_hash_table_unref)(schema_attrs);
+                if schema.is_null() {
+                    return None;
+                }
+
+                let attrs = (a.g_hash_table_new)(a.g_str_hash, a.g_str_equal);
+                if attrs.is_null() {
+                    (a.secret_schema_unref)(schema);
+                    return None;
+                }
+                (a.g_hash_table_insert)(
+                    attrs,
+                    c"application".as_ptr() as *mut c_void,
+                    c"asterwarden".as_ptr() as *mut c_void,
+                );
+                (a.g_hash_table_insert)(
+                    attrs,
+                    c"profile".as_ptr() as *mut c_void,
+                    profile_c.as_ptr() as *mut c_void,
+                );
+                Some((schema, attrs))
+            }
+        }
+
+        pub fn lookup(profile: &str) -> Result<Option<Zeroizing<String>>, String> {
+            let a = api().ok_or_else(|| "libsecret-1.so.0 unavailable".to_string())?;
+            let profile_c = CString::new(profile).map_err(|_| "Invalid profile id".to_string())?;
+            unsafe {
+                let Some((schema, attrs)) = build_schema_and_attrs(a, &profile_c) else {
+                    return Err("Failed to allocate libsecret lookup parameters".to_string());
+                };
+                let mut err: *mut c_void = ptr::null_mut();
+                let pw = (a.secret_password_lookupv_sync)(schema, attrs, ptr::null_mut(), &mut err);
+                (a.g_hash_table_unref)(attrs);
+                (a.secret_schema_unref)(schema);
+                if !err.is_null() {
+                    (a.g_clear_error)(&mut err);
+                    if !pw.is_null() {
+                        (a.secret_password_free)(pw);
+                    }
+                    return Err("Linux Secret Service (libsecret) lookup error".to_string());
+                }
+                if pw.is_null() {
+                    return Ok(None);
+                }
+                let text = CStr::from_ptr(pw)
+                    .to_str()
+                    .map(|s| Zeroizing::new(s.to_string()))
+                    .map_err(|_| "Invalid UTF-8 in Linux keyring key".to_string());
+                (a.secret_password_free)(pw);
+                text.map(Some)
+            }
+        }
+
+        pub fn store(profile: &str, secret_b64: &str) -> Result<(), String> {
+            let a = api().ok_or_else(|| "libsecret-1.so.0 unavailable".to_string())?;
+            let profile_c = CString::new(profile).map_err(|_| "Invalid profile id".to_string())?;
+            let secret_c = CString::new(secret_b64.as_bytes())
+                .map_err(|_| "Invalid secret payload".to_string())?;
+            let res = unsafe {
+                if let Some((schema, attrs)) = build_schema_and_attrs(a, &profile_c) {
+                    let mut err: *mut c_void = ptr::null_mut();
+                    let ok = (a.secret_password_storev_sync)(
+                        schema,
+                        attrs,
+                        c"default".as_ptr(),
+                        c"AsterWarden Local Store Key".as_ptr(),
+                        secret_c.as_ptr(),
+                        ptr::null_mut(),
+                        &mut err,
+                    );
+                    (a.g_hash_table_unref)(attrs);
+                    (a.secret_schema_unref)(schema);
+                    if !err.is_null() {
+                        (a.g_clear_error)(&mut err);
+                        Err("Linux Secret Service (libsecret) store error".to_string())
+                    } else if ok == 0 {
+                        Err("Linux Secret Service (libsecret) rejected store".to_string())
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    Err("Failed to allocate libsecret store parameters".to_string())
+                }
+            };
+            let mut bytes = secret_c.into_bytes_with_nul();
+            bytes.zeroize();
+            res
+        }
+    }
+
+    fn lookup_keyring_key() -> Result<SymmetricKey, String> {
         let profile = profile_id();
+        match libsecret_dl::lookup(&profile) {
+            Ok(Some(text)) => return decode_b64_key(&text),
+            Ok(None) => return Err("Linux Secret Service key not found".to_string()),
+            Err(_) => {}
+        }
+
         let mut out = Command::new("secret-tool")
             .args(["lookup", "application", "asterwarden", "profile", &profile])
             .output()
-            .map_err(|e| format!("Linux Secret Service (secret-tool) unavailable: {e}"))?;
+            .map_err(|e| format!("Linux Secret Service unavailable: {e}"))?;
         if !out.status.success() {
             out.stdout.zeroize();
             return Err("Linux Secret Service key not found or keyring locked".to_string());
@@ -530,18 +781,13 @@ mod dpapi {
             "Invalid UTF-8 in Linux keyring key".to_string()
         })?;
         out.stdout.zeroize();
-        let mut decoded = B64.decode(text.trim()).map_err(|_| {
-            text.zeroize();
-            "Invalid base64 in Linux keyring key".to_string()
-        })?;
+        let res = decode_b64_key(&text);
         text.zeroize();
-        let key = SymmetricKey::from_bytes(&decoded).map_err(|e| e.to_string());
-        decoded.zeroize();
-        key
+        res
     }
 
-    fn get_or_create_key() -> Result<SymmetricKey, String> {
-        if let Ok(existing) = lookup_key() {
+    fn get_or_create_keyring_key() -> Result<SymmetricKey, String> {
+        if let Ok(existing) = lookup_keyring_key() {
             return Ok(existing);
         }
         let profile = profile_id();
@@ -549,6 +795,10 @@ mod dpapi {
         let mut raw = key.to_bytes();
         let b64 = Zeroizing::new(B64.encode(&raw));
         raw.zeroize();
+
+        if libsecret_dl::store(&profile, &b64).is_ok() {
+            return Ok(key);
+        }
 
         let mut child = Command::new("secret-tool")
             .args([
@@ -563,7 +813,7 @@ mod dpapi {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Linux Secret Service (secret-tool) unavailable: {e}"))?;
+            .map_err(|e| format!("Linux Secret Service unavailable: {e}"))?;
 
         if let Some(mut stdin) = child.stdin.take() {
             stdin
@@ -579,22 +829,88 @@ mod dpapi {
         Ok(key)
     }
 
+    fn read_local_key_file(path: &std::path::Path) -> Result<SymmetricKey, String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("Local wrapping key missing: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err("Refusing symlink .local.key".to_string());
+        }
+        if (meta.permissions().mode() & 0o777) != 0o600 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Failed to enforce 0600 on .local.key: {e}"))?;
+        }
+        let mut bytes = fs::read(path).map_err(|e| format!("Failed to read .local.key: {e}"))?;
+        let key = SymmetricKey::from_bytes(&bytes).map_err(|e| e.to_string());
+        bytes.zeroize();
+        key
+    }
+
+    fn get_or_create_local_key_file(create: bool) -> Result<SymmetricKey, String> {
+        let dir = super::data_dir();
+        super::ensure_secure_dir(&dir).map_err(|e| format!("Insecure data_dir: {e}"))?;
+        let path = dir.join(".local.key");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => read_local_key_file(&path),
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                let key = SymmetricKey::generate();
+                let mut raw = key.to_bytes();
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                {
+                    Ok(mut f) => {
+                        let wres = f.write_all(&raw).and_then(|()| f.sync_all());
+                        raw.zeroize();
+                        wres.map_err(|err| format!("Failed to write .local.key: {err}"))?;
+                        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                        Ok(key)
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        raw.zeroize();
+                        read_local_key_file(&path)
+                    }
+                    Err(err) => {
+                        raw.zeroize();
+                        Err(format!("Failed to create .local.key: {err}"))
+                    }
+                }
+            }
+            Err(e) => Err(format!("Local wrapping key unavailable: {e}")),
+        }
+    }
+
     pub fn protect(plaintext: &str) -> Result<String, String> {
-        let key = get_or_create_key()?;
+        if let Ok(key) = get_or_create_keyring_key() {
+            let ct = encrypt_bytes(plaintext.as_bytes(), &key).map_err(|e| e.to_string())?;
+            return Ok(format!("keyring:{ct}"));
+        }
+        // Fallback for headless Linux / WSL / WMs without an active Secret Service daemon:
+        // still encrypts with a hardened 0600 key inside 0700 data_dir (never plaintext).
+        let key = get_or_create_local_key_file(true)?;
         let ct = encrypt_bytes(plaintext.as_bytes(), &key).map_err(|e| e.to_string())?;
-        Ok(format!("keyring:{ct}"))
+        Ok(format!("localkey:{ct}"))
     }
 
     pub fn unprotect(value: &str) -> Result<String, String> {
-        let ct = value
-            .strip_prefix("keyring:")
-            .ok_or_else(|| "Missing keyring prefix".to_string())?;
-        let key = lookup_key()?;
-        let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
-        let res = String::from_utf8(plain.clone())
-            .map_err(|_| "Invalid UTF-8 in keyring payload".to_string());
-        plain.zeroize();
-        res
+        if let Some(ct) = value.strip_prefix("keyring:") {
+            let key = lookup_keyring_key()?;
+            let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
+            let res = String::from_utf8(plain.clone())
+                .map_err(|_| "Invalid UTF-8 in keyring payload".to_string());
+            plain.zeroize();
+            return res;
+        }
+        if let Some(ct) = value.strip_prefix("localkey:") {
+            let key = get_or_create_local_key_file(false)?;
+            let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
+            let res = String::from_utf8(plain.clone())
+                .map_err(|_| "Invalid UTF-8 in localkey payload".to_string());
+            plain.zeroize();
+            return res;
+        }
+        Err("Missing keyring/localkey prefix".to_string())
     }
 }
 
