@@ -9874,5 +9874,37 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Repositorio de GitHub",
     "fr": "Dépôt GitHub",
     "de": "GitHub-Repository"
+  },
+  "Vault items": {
+    "zh-TW": "密碼庫項目列表",
+    "ja": "保管庫アイテム一覧",
+    "ko": "금고 항목 목록",
+    "es": "Elementos de la bóveda",
+    "fr": "Éléments du coffre",
+    "de": "Tresoreinträge"
+  },
+  "Sign in": {
+    "zh-TW": "登入",
+    "ja": "サインイン",
+    "ko": "로그인",
+    "es": "Iniciar sesión",
+    "fr": "Se connecter",
+    "de": "Anmelden"
+  },
+  "Disable": {
+    "zh-TW": "停用",
+    "ja": "無効化",
+    "ko": "비활성화",
+    "es": "Desactivar",
+    "fr": "Désactiver",
+    "de": "Deaktivieren"
+  },
+  "Some items could not be decrypted. Check sync status or verify in Web Vault.": {
+    "zh-TW": "部分項目未能解密，請檢查同步狀態或前往網頁端核對",
+    "ja": "一部のアイテムを復号できませんでした。同期状態を確認するか Web 保管庫で確認してください。",
+    "ko": "일부 항목을 복호화하지 못했습니다. 동기화 상태를 확인하거나 웹 금고에서 확인하세요.",
+    "es": "Algunos elementos no se pudieron descifrar. Revisa la sincronización o verifica en la bóveda web.",
+    "fr": "Certains éléments n'ont pas pu être déchiffrés. Vérifiez la synchronisation ou le coffre web.",
+    "de": "Einige Einträge konnten nicht entschlüsselt werden. Synchronisierung oder Web-Tresor prüfen."
   }
 };

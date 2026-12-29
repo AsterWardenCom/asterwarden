@@ -2,6 +2,20 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.8] - 2026-12-29
+
+### Added
+- **Per-SSH-Key Agent Toggle, `.pub` Export & SSH Config Generator (V1 & V2, All Platforms)**: Added per-key `aw:ssh_agent` opt-out filtering in `asterwarden-engine` (excluding disabled and archived SSH keys), one-click `.pub` public key export (`~/.ssh/<slug>.pub` on Desktop, file download on Extension), and copyable `IdentitiesOnly yes` SSH Config snippets across Desktop, Browser Extension, and Android.
+- **Full V2 Biometric & Local PIN Unlock Across Desktop and Android**: Removed legacy V1-only guards on biometric and Argon2id local PIN unlock, added `AWV2:` COSE key wrapping in Rust Core and `v2:` Keystore handoff in Mobile FFI, and added a complete Local PIN configuration UI (`enablePin` / `disablePin`) inside Android Security Settings.
+- **Desktop 2-Level Categorized Settings & Cross-Client About Links**: Reorganized Desktop Settings into 6 structured subpages (Account at top, General, Security & Unlock, Integrations, Data & Backup, About at bottom with update indicator), removed the duplicate encryption version badge next to the account name, dynamically displayed V1/V2 cipher protocols, and added Official Website and GitHub Repository links across Desktop, Extension, and Android.
+
+### Fixed
+- **Extension V2 Desktop-Sync Key Interop (`Trailing CBOR bytes: 1`)**: Normalized `bitwarden-crypto`'s PKCS7-style COSE key padding on export/import in Rust Core and added padded-key fallback parsing in Extension's `V2Session.fromSerializedKey()`.
+- **Live Desktop ↔ Extension State Sync While Popup Is Open**: Added non-activity-extending `POLL_DESKTOP_SYNC` polling with mutation serialization so account switches, locks, and unlocks sync immediately while the Extension popup stays open without interfering with auto-lock timers or input focus.
+- **Windows Hello Prompt Appearing Behind App Window**: Switched Windows biometric verification to an owned invisible `WS_EX_TOPMOST` STA helper window centered over the active foreground app with `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`, ensuring Windows Hello always opens in front of Desktop and Chrome/Edge.
+- **Windows Auto-Launch Detection, Titlebar Hover & Approval Chime First-Play**: Fixed `isAutoLaunchEnabled()` on Windows to inspect `executableWillLaunchAtLogin` and `launchItems` for custom-named Run keys, restored native Minimize/Maximize hover highlights with opaque `titleBarOverlay` colors, and replaced live Web Audio oscillators with preloaded bundled WAV chimes featuring a 280ms sub-audible DAC wake-up pre-roll.
+- **Website Privacy Policy 8-Language Localization & Zero-Data-Collection Wording**: Clarified Section 4 to state explicitly that Aster Warden collects and holds zero user data, upgraded the entire Privacy Policy page to full 8-language i18n, and closed all remaining missing i18n keys across Desktop, Extension, Android, and Website.
+
 ## [1.3.7] - 2026-12-29
 
 ### Added

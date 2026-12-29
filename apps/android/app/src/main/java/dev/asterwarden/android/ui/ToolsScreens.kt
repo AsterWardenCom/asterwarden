@@ -17,7 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -2116,6 +2118,8 @@ fun SecuritySettingsScreen(
     onUpdatePrefs: (MobilePrefs) -> Unit,
     onToast: (String) -> Unit,
     isV2: Boolean = false,
+    pinEnabled: Boolean = false,
+    onSnapshotUpdate: (VaultSnapshot) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2123,6 +2127,84 @@ fun SecuritySettingsScreen(
     var bioEnrolled by remember { mutableStateOf(BiometricKeystoreManager.isEnrolled(activity)) }
     val bioAvailable = remember { BiometricKeystoreManager.isHardwareAvailable(activity) }
     var showClear2faConfirm by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinDraft by remember { mutableStateOf("") }
+    var pinBusy by remember { mutableStateOf(false) }
+
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!pinBusy) {
+                    showPinDialog = false
+                    pinDraft = ""
+                }
+            },
+            title = {
+                Text(
+                    i18n.l("本地 PIN 码解锁", "Local PIN Unlock"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        i18n.l(
+                            "设置本地 PIN 码（Argon2id 加密保护，至少 4 位），锁屏后可免输主密码快速解锁。",
+                            "Set a local PIN (Argon2id protected, min 4 chars) to unlock quickly without re-entering your master password.",
+                        ),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = pinDraft,
+                        onValueChange = { pinDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        placeholder = {
+                            Text(i18n.l("输入至少 4 位 PIN 码", "Enter PIN (min 4 chars)"), fontSize = 12.5.sp)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !pinBusy && pinDraft.trim().length >= 4,
+                    onClick = {
+                        val trimmed = pinDraft.trim()
+                        pinBusy = true
+                        scope.launch {
+                            runCatching { NativeBridge.enablePin(trimmed) }
+                                .onSuccess { snap ->
+                                    onSnapshotUpdate(snap)
+                                    pinDraft = ""
+                                    showPinDialog = false
+                                    onToast(i18n.l("本地 PIN 码已启用", "Local PIN enabled"))
+                                }
+                                .onFailure { onToast(i18n.localizeError(it.message)) }
+                            pinBusy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AsterBlue, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                ) { Text(i18n.l("保存 PIN", "Save PIN"), fontSize = 12.5.sp) }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pinBusy,
+                    onClick = {
+                        showPinDialog = false
+                        pinDraft = ""
+                    },
+                ) {
+                    Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                }
+            },
+        )
+    }
 
     if (showClear2faConfirm) {
         AlertDialog(
@@ -2251,6 +2333,62 @@ fun SecuritySettingsScreen(
                             BiometricKeystoreManager.clearEnrollment(activity)
                             bioEnrolled = false
                             onToast(i18n.l("已关闭生物识别解锁", "Biometric unlock disabled"))
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                i18n.l("本地 PIN 码解锁", "Local PIN Unlock"),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                if (pinEnabled) i18n.l("已启用（Argon2id 保护）", "Enabled (Argon2id protected)")
+                                else i18n.l("未设置", "Not set"),
+                                fontSize = 11.sp,
+                                color = if (pinEnabled) AsterEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    pinDraft = ""
+                                    showPinDialog = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Text(
+                                    if (pinEnabled) i18n.l("更新", "Update") else i18n.l("设置", "Set"),
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                            if (pinEnabled) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { NativeBridge.disablePin() }
+                                                .onSuccess { snap ->
+                                                    onSnapshotUpdate(snap)
+                                                    onToast(i18n.l("已移除本地 PIN 码", "Local PIN removed"))
+                                                }
+                                                .onFailure { onToast(i18n.localizeError(it.message)) }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AsterRose),
+                                ) {
+                                    Text(i18n.l("清除", "Clear"), fontSize = 11.5.sp)
+                                }
+                            }
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

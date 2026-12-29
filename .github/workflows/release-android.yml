@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.7)'
+        description: 'Release tag version (e.g. v1.3.8)'
         required: true
-        default: 'v1.3.7'
+        default: 'v1.3.8'
       publish_release:
         description: 'Attach APK to GitHub Release (uncheck for artifact-only build)'
         type: boolean

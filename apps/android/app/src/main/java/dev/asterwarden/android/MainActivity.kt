@@ -869,6 +869,8 @@ class MainActivity : FragmentActivity() {
                                     SecuritySettingsScreen(
                                         activity = this@MainActivity,
                                         isV2 = snapshot.encryptionVersion == 2,
+                                        pinEnabled = snapshot.pinEnabled,
+                                        onSnapshotUpdate = { snapshot = it },
                                         prefs = prefs,
                                         i18n = i18n,
                                         onBack = { settingsSubRoute = null },
