@@ -713,7 +713,7 @@ export const GeneratorStudio: React.FC<{
   const [minSymbols, setMinSymbols] = useState(1);
   const [avoidAmbiguous, setAvoidAmbiguous] = useState(false);
 
-  const [wordCount, setWordCount] = useState(4);
+  const [wordCount, setWordCount] = useState(5);
   const [separator, setSeparator] = useState('-');
   const [capitalize, setCapitalize] = useState(false);
   const [includeNumber, setIncludeNumber] = useState(false);
@@ -1163,8 +1163,8 @@ export const GeneratorStudio: React.FC<{
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={wordCount <= 3}
-                  onClick={() => setWordCount((n) => Math.max(3, n - 1))}
+                  disabled={wordCount <= 4}
+                  onClick={() => setWordCount((n) => Math.max(4, n - 1))}
                   className="w-7 h-7 rounded-full bg-blue-600 disabled:bg-slate-200 dark:disabled:bg-slate-800 text-white disabled:text-slate-400 font-bold cursor-pointer"
                 >
                   −
@@ -1325,11 +1325,13 @@ export const SettingsStudio: React.FC<{
   themePref: ThemePreference;
   clipboardClearSecs: number;
   autoLockMins: number;
+  showFavicons?: boolean;
   updateState?: DesktopUpdateState | null;
   onOpenUpdateModal?: () => void;
   onChangeTheme: (pref: ThemePreference) => void;
   onChangeClipboardSecs: (s: number) => void;
   onChangeAutoLockMins: (m: number) => void;
+  onChangeShowFavicons?: (enabled: boolean) => void;
   onSnapshotUpdate: (snap: VaultSnapshot) => void;
   onLock: () => void;
   onLogout: () => void;
@@ -1340,11 +1342,13 @@ export const SettingsStudio: React.FC<{
   themePref,
   clipboardClearSecs,
   autoLockMins,
+  showFavicons = false,
   updateState,
   onOpenUpdateModal,
   onChangeTheme,
   onChangeClipboardSecs,
   onChangeAutoLockMins,
+  onChangeShowFavicons,
   onSnapshotUpdate,
   onLock,
   onLogout,
@@ -1369,6 +1373,7 @@ export const SettingsStudio: React.FC<{
     lockOnSleep: true,
     hardwareAcceleration: true,
     globalHotkey: 'CommandOrControl+Shift+Space',
+    showFavicons: false,
   });
   const [gpuChanged, setGpuChanged] = useState(false);
   const [pinDraft, setPinDraft] = useState('');
@@ -1383,6 +1388,16 @@ export const SettingsStudio: React.FC<{
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
   type SettingsSection = 'account' | 'general' | 'security' | 'integrations' | 'data' | 'about';
   const [activeSection, setActiveSection] = useState<SettingsSection>('account');
+
+  useEffect(() => {
+    setShowExportModal(false);
+    setExportPwd('');
+    setExportMasterPwd('');
+    setExportMasterErr(null);
+    setImportPwd('');
+    setPinDraft('');
+    setConfirmAction(null);
+  }, [snapshot.accountId, snapshot.status]);
 
   useEffect(() => {
     window.asterwarden
@@ -1515,7 +1530,7 @@ export const SettingsStudio: React.FC<{
         'install_native_messaging',
         { extensionId: extIdDraft },
       );
-      onToast(`${L('Chrome / Edge Native Messaging 配对成功！', 'Chrome / Edge Native Messaging paired!')} (${res.manifestPath})`);
+      onToast(`${L('浏览器 Native Messaging 配对成功！', 'Browser Native Messaging paired!')} (${res.manifestPath})`);
     } catch (e) {
       onToast(String(e));
     }
@@ -1523,6 +1538,7 @@ export const SettingsStudio: React.FC<{
 
   const closeExportModal = () => {
     setShowExportModal(false);
+    setExportPwd('');
     setExportMasterPwd('');
     setExportMasterErr(null);
   };
@@ -1571,6 +1587,7 @@ export const SettingsStudio: React.FC<{
       const res = await window.asterwarden.invoke<{ path: string; count: number }>('export_vault', {
         format,
         password: exportPwd,
+        masterPassword: exportMasterPwd,
         savePath,
       });
       setExportPwd('');
@@ -1876,6 +1893,29 @@ export const SettingsStudio: React.FC<{
                     ]}
                   />
                 </div>
+                <label className="flex items-center justify-between gap-4 pt-2 border-t border-[var(--aw-border)]/70 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      {L('显示网站图标 (Favicon)', 'Show Website Favicons')}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {L(
+                        '默认关闭以保护隐私；开启后仅通过独立引擎代理获取公网域名图标（自动跳过内网与演示条目）',
+                        'Off by default for privacy. When enabled, fetches public-domain icons via the isolated engine only',
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(showFavicons)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setShellPrefs((prev) => ({ ...prev, showFavicons: next }));
+                      onChangeShowFavicons?.(next);
+                    }}
+                    className="accent-blue-600 w-4 h-4 shrink-0"
+                  />
+                </label>
               </div>
 
               <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3.5">
@@ -2096,19 +2136,31 @@ export const SettingsStudio: React.FC<{
               <div className="p-5 rounded-2xl bg-[var(--aw-card)] border border-[var(--aw-border)] space-y-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
                   <Chrome className="w-4 h-4 text-blue-500" />
-                  <span>{L('Chrome / Edge 插件生物识别联动 (Native Messaging)', 'Chrome / Edge Biometric Pairing (Native Messaging)')}</span>
+                  <span>
+                    {window.asterwarden?.platform === 'linux'
+                      ? L('浏览器插件联动 (Native Messaging)', 'Browser Extension Sync (Native Messaging)')
+                      : L(
+                          'Chrome / Brave / Edge 插件联动 (Native Messaging)',
+                          'Chrome / Brave / Edge Extension Pairing (Native Messaging)',
+                        )}
+                  </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {L(
-                    '注册本地 Native Messaging 宿主后，Chrome 插件可直接复用桌面端的 Windows Hello 解锁状态，无需在浏览器重复输入主密码。',
-                    'Registers the local Native Messaging host so the browser extension can unlock via desktop biometrics.',
-                  )}
+                  {window.asterwarden?.platform === 'linux'
+                    ? L(
+                        '注册本地 Native Messaging 宿主后，Chrome / Brave / Chromium / Edge 扩展可与桌面端同步账号与锁定状态。（提示：Linux 下 Snap / Flatpak 沙箱版浏览器会拦截本地通信，建议使用官方 .deb / APT 版浏览器。）',
+                        'Registers the local Native Messaging host so Chrome / Brave / Chromium / Edge extensions sync account and lock state with Desktop. (Note: Snap / Flatpak sandboxed browsers block Native Messaging on Linux; use the official .deb / APT package.)',
+                      )
+                    : L(
+                        '注册本地 Native Messaging 宿主后，Chrome / Brave / Edge 插件可与桌面端同步账号状态并调用系统生物识别解锁。',
+                        'Registers the local Native Messaging host so Chrome / Brave / Edge extensions can sync account state and unlock via desktop biometrics.',
+                      )}
                 </p>
                 <div className="flex gap-2">
                   <input
                     value={extIdDraft}
                     onChange={(e) => setExtIdDraft(e.target.value)}
-                    placeholder={L('粘贴 Chrome 插件 ID（在 chrome://extensions 查看）', 'Paste Chrome Extension ID from chrome://extensions')}
+                    placeholder={L('粘贴浏览器插件 ID（在扩展管理页面查看）', 'Paste Extension ID from browser extensions page')}
                     className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] text-xs text-slate-900 dark:text-white font-mono"
                   />
                   <button
@@ -2396,7 +2448,10 @@ export const SettingsStudio: React.FC<{
                   ],
                   [
                     L('内存清零策略', 'Memory Zeroization'),
-                    L('ZeroizeOnDrop + 锁定/休眠/锁屏即时覆写清零全部明文与密钥', 'ZeroizeOnDrop + instant wipe on lock/sleep/screen-lock'),
+                    L(
+                      'Rust 引擎使用 ZeroizeOnDrop 在锁定/休眠/锁屏时覆写清零密钥；Electron 渲染层受 V8 GC 约束，不保存主密钥',
+                      'Rust engine enforces ZeroizeOnDrop on lock/sleep/screen-lock; Electron renderer is subject to V8 GC and holds no master keys',
+                    ),
                   ],
                   [
                     L('实时推送同步', 'Real-Time Sync'),

@@ -50,7 +50,7 @@ impl Default for GeneratorOptions {
             min_numbers: 1,
             min_symbols: 1,
             avoid_ambiguous: false,
-            word_count: 4,
+            word_count: 5,
             separator: '-',
             capitalize: false,
             include_number: false,
@@ -79,20 +79,16 @@ pub struct UsernameGeneratorOptions {
     pub alias_domain: Option<String>,
 }
 
-const WORDLIST: &[&str] = &[
-    "alpine", "amber", "anchor", "arctic", "aspen", "aster", "atlas", "aurora", "bamboo",
-    "beacon", "birch", "boulder", "breeze", "canyon", "cascade", "cedar", "citrus", "clover",
-    "cobalt", "comet", "compass", "copper", "coral", "cosmos", "crimson", "crystal", "cypress",
-    "dolphin", "eclipse", "ember", "emerald", "falcon", "fjord", "flint", "forest", "garnet",
-    "geyser", "glacier", "granite", "harbor", "harvest", "horizon", "indigo", "island", "ivory",
-    "jasper", "juniper", "kestrel", "lagoon", "lantern", "laurel", "lotus", "lunar", "maple",
-    "marble", "meadow", "meteor", "monarch", "nebula", "nectar", "nimbus", "oasis", "obsidian",
-    "ocean", "onyx", "opal", "oracle", "orchid", "osprey", "phoenix", "planet", "polar", "prism",
-    "quartz", "radiant", "raven", "redwood", "river", "rocket", "ruby", "saffron", "sapphire",
-    "saturn", "sequoia", "sierra", "silver", "skyline", "solstice", "spruce", "starlight",
-    "summit", "sunrise", "timber", "topaz", "tundra", "valley", "velvet", "vertex", "vesper",
-    "violet", "voyager", "walnut", "willow", "zenith", "zephyr", "zircon",
-];
+fn eff_words() -> &'static [&'static str] {
+    static EFF_WORDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    EFF_WORDS.get_or_init(|| {
+        include_str!("eff_wordlist.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect()
+    })
+}
 
 fn random_alnum(len: usize) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -103,8 +99,9 @@ fn random_alnum(len: usize) -> String {
 }
 
 fn pick_word(capitalize: bool) -> String {
+    let words = eff_words();
     let mut rng = rand::rngs::OsRng;
-    let w = WORDLIST[rng.gen_range(0..WORDLIST.len())];
+    let w = words[rng.gen_range(0..words.len())];
     if capitalize {
         let mut c = w.chars();
         match c.next() {
@@ -127,7 +124,7 @@ pub fn generate_secret(opts: &GeneratorOptions) -> String {
                 .collect()
         }
         GeneratorMode::Passphrase => {
-            let count = opts.word_count.clamp(3, 20);
+            let count = opts.word_count.clamp(4, 20);
             let mut words: Vec<String> = (0..count).map(|_| pick_word(opts.capitalize)).collect();
             if opts.include_number && !words.is_empty() {
                 let idx = rng.gen_range(0..words.len());
@@ -225,6 +222,37 @@ pub fn generate_secret(opts: &GeneratorOptions) -> String {
     }
 }
 
+fn build_alias_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent(concat!("AsterWarden/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("别名 HTTP 客户端初始化失败: {e}"))
+}
+
+fn validate_alias_base_url(raw: Option<&str>, default_url: &str) -> Result<String, String> {
+    let trimmed = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_url)
+        .trim_end_matches('/');
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| format!("别名服务 URL 无效: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("别名服务 URL 不得包含内嵌凭据".into());
+    }
+    if parsed.scheme() != "https" {
+        return Err("出于安全考虑，别名服务 URL 必须使用 HTTPS".into());
+    }
+    Ok(format!(
+        "{}{}",
+        parsed.origin().ascii_serialization(),
+        parsed.path().trim_end_matches('/')
+    ))
+}
+
 pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String, String> {
     let mut rng = rand::rngs::OsRng;
     let site_slug: String = opts
@@ -275,14 +303,11 @@ pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
                 .ok_or_else(|| "请填写 SimpleLogin API Key".to_string())?;
-            let base = opts
-                .service_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("https://app.simplelogin.io")
-                .trim_end_matches('/');
-            let client = reqwest::Client::new();
+            let base = validate_alias_base_url(
+                opts.service_url.as_deref(),
+                "https://app.simplelogin.io",
+            )?;
+            let client = build_alias_http_client()?;
             let resp = client
                 .post(format!("{base}/api/alias/random/new"))
                 .header("Authentication", token)
@@ -308,20 +333,17 @@ pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
                 .ok_or_else(|| "请填写 addy.io (AnonAddy) API Token".to_string())?;
-            let base = opts
-                .service_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("https://app.addy.io")
-                .trim_end_matches('/');
+            let base = validate_alias_base_url(
+                opts.service_url.as_deref(),
+                "https://app.addy.io",
+            )?;
             let domain = opts
                 .alias_domain
                 .as_deref()
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .ok_or_else(|| "请填写 addy.io 别名域名".to_string())?;
-            let client = reqwest::Client::new();
+            let client = build_alias_http_client()?;
             let resp = client
                 .post(format!("{base}/api/v1/aliases"))
                 .bearer_auth(token)
@@ -349,7 +371,7 @@ pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
                 .ok_or_else(|| "请填写 DuckDuckGo Email Protection API Token".to_string())?;
-            let client = reqwest::Client::new();
+            let client = build_alias_http_client()?;
             let resp = client
                 .post("https://quack.duckduckgo.com/api/email/addresses")
                 .bearer_auth(token)
@@ -372,7 +394,7 @@ pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
                 .ok_or_else(|| "请填写 Fastmail API Token".to_string())?;
-            let client = reqwest::Client::new();
+            let client = build_alias_http_client()?;
             let sess: serde_json::Value = client
                 .get("https://api.fastmail.com/jmap/session")
                 .bearer_auth(token)
@@ -428,6 +450,43 @@ pub async fn generate_username(opts: &UsernameGeneratorOptions) -> Result<String
     }
 }
 
+fn strength_label(bits: u32) -> &'static str {
+    match bits {
+        0..=35 => "极弱",
+        36..=51 => "较弱",
+        52..=69 => "中等",
+        70..=94 => "强",
+        _ => "极强",
+    }
+}
+
+pub fn evaluate_secret_strength_bits(
+    secret: &str,
+    opts: Option<&GeneratorOptions>,
+) -> (u32, &'static str) {
+    if secret.is_empty() {
+        return (0, "空密码");
+    }
+    if let Some(o) = opts {
+        if o.mode == GeneratorMode::Passphrase {
+            let split_count = if !o.separator.is_ascii_alphanumeric() {
+                secret.split(o.separator).filter(|s| !s.is_empty()).count()
+            } else {
+                0
+            };
+            let word_count = if split_count >= 2 {
+                split_count
+            } else {
+                o.word_count.clamp(4, 20)
+            };
+            let base_bits = (word_count as f64 * (eff_words().len() as f64).log2()).round() as u32;
+            let bits = base_bits + if o.include_number { 3 } else { 0 };
+            return (bits, strength_label(bits));
+        }
+    }
+    evaluate_strength_bits(secret)
+}
+
 pub fn evaluate_strength_bits(password: &str) -> (u32, &'static str) {
     if password.is_empty() {
         return (0, "空密码");
@@ -446,14 +505,7 @@ pub fn evaluate_strength_bits(password: &str) -> (u32, &'static str) {
         pool += 32;
     }
     let bits = (password.len() as f64 * (pool.max(2) as f64).log2()).round() as u32;
-    let label = match bits {
-        0..=35 => "极弱",
-        36..=51 => "较弱",
-        52..=69 => "中等",
-        70..=94 => "强",
-        _ => "极强",
-    };
-    (bits, label)
+    (bits, strength_label(bits))
 }
 
 /// Salted PHC verifier for service configuration, independent from the vault KDF.
@@ -511,4 +563,101 @@ fn generated_phc_verifies_and_is_salted() {
             .verify_password(b"example", &decoded_custom)
             .is_ok()
     );
+}
+
+#[test]
+fn alias_url_validation_requires_https_without_userinfo() {
+    assert_eq!(
+        validate_alias_base_url(None, "https://app.simplelogin.io").unwrap(),
+        "https://app.simplelogin.io"
+    );
+    assert_eq!(
+        validate_alias_base_url(Some("https://sl.example.com/"), "https://app.simplelogin.io")
+            .unwrap(),
+        "https://sl.example.com"
+    );
+    assert!(
+        validate_alias_base_url(Some("http://app.simplelogin.io"), "https://app.simplelogin.io")
+            .is_err()
+    );
+    assert!(
+        validate_alias_base_url(
+            Some("https://user@app.simplelogin.io"),
+            "https://app.simplelogin.io"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn alias_http_client_disables_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+    });
+
+    let client = build_alias_http_client().unwrap();
+    let resp = client.get(format!("http://{addr}/test")).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 302);
+    let _ = srv.await;
+}
+
+#[test]
+fn eff_wordlist_passphrase_defaults_clamping_and_entropy() {
+    let words = eff_words();
+    assert_eq!(words.len(), 7776);
+
+    let defaults = GeneratorOptions::default();
+    assert_eq!(defaults.word_count, 5);
+
+    // Clamping below 4 enforces minimum 4 words
+    let opts_low = GeneratorOptions {
+        mode: GeneratorMode::Passphrase,
+        word_count: 2,
+        separator: '-',
+        capitalize: false,
+        include_number: false,
+        ..GeneratorOptions::default()
+    };
+    let secret_low = generate_secret(&opts_low);
+    let parts_low: Vec<&str> = secret_low.split('-').collect();
+    assert_eq!(parts_low.len(), 4);
+    for w in &parts_low {
+        assert!(words.contains(w), "word {w} not in EFF 7,776 wordlist");
+    }
+    let (bits_4, _) = evaluate_secret_strength_bits(&secret_low, Some(&opts_low));
+    assert_eq!(bits_4, 52);
+
+    // Default 5-word passphrase entropy = ~65 bits
+    let opts_5 = GeneratorOptions {
+        mode: GeneratorMode::Passphrase,
+        word_count: 5,
+        separator: '-',
+        capitalize: false,
+        include_number: false,
+        ..GeneratorOptions::default()
+    };
+    let secret_5 = generate_secret(&opts_5);
+    assert_eq!(secret_5.split('-').count(), 5);
+    let (bits_5, label_5) = evaluate_secret_strength_bits(&secret_5, Some(&opts_5));
+    assert_eq!(bits_5, 65);
+    assert_eq!(label_5, "中等");
+
+    // include_number adds 3 bits
+    let opts_5_num = GeneratorOptions {
+        include_number: true,
+        ..opts_5
+    };
+    let secret_5_num = generate_secret(&opts_5_num);
+    let (bits_5_num, _) = evaluate_secret_strength_bits(&secret_5_num, Some(&opts_5_num));
+    assert_eq!(bits_5_num, 68);
 }

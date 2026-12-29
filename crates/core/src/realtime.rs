@@ -10,12 +10,103 @@ use serde_json::Value;
 use std::future::Future;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::header::AUTHORIZATION, Message},
+};
 
 use crate::api::resolve_endpoints;
 use crate::types::ServerConfig;
 
 const RECORD_SEP: char = '\x1e';
+
+pub(crate) fn sanitize_ws_error(raw: &str) -> String {
+    // First strip any query parameters from ws/http URLs (e.g. ?access_token=...&foo=bar)
+    let mut no_query = String::with_capacity(raw.len());
+    let mut slice = raw;
+    while let Some(qpos) = slice.find('?') {
+        let prefix = &slice[..qpos];
+        let looks_like_url = prefix.contains("ws://")
+            || prefix.contains("wss://")
+            || prefix.contains("http://")
+            || prefix.contains("https://")
+            || prefix.ends_with("/hub");
+        if looks_like_url {
+            no_query.push_str(prefix);
+            no_query.push_str("?[REDACTED]");
+            let after = &slice[qpos + 1..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']'))
+                .unwrap_or(after.len());
+            slice = &after[end..];
+        } else {
+            no_query.push_str(&slice[..qpos + 1]);
+            slice = &slice[qpos + 1..];
+        }
+    }
+    no_query.push_str(slice);
+
+    let mut out = String::with_capacity(no_query.len());
+    let mut rest = no_query.as_str();
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let tok_pos = lower.find("access_token=");
+        let bearer_pos = lower.find("bearer ");
+        match (tok_pos, bearer_pos) {
+            (Some(tp), bp) if bp.is_none_or(|b| tp <= b) => {
+                out.push_str(&rest[..tp]);
+                out.push_str("access_token=[REDACTED]");
+                let after = &rest[tp + "access_token=".len()..];
+                let end = after
+                    .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ')' | ']'))
+                    .unwrap_or(after.len());
+                rest = &after[end..];
+            }
+            (_, Some(bp)) => {
+                out.push_str(&rest[..bp]);
+                out.push_str("Bearer [REDACTED]");
+                let after = &rest[bp + "bearer ".len()..];
+                let end = after
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | ','))
+                    .unwrap_or(after.len());
+                rest = &after[end..];
+            }
+            _ => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn build_ws_request(
+    ws_base: &str,
+    access_token: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
+    let url = format!("{}/hub", ws_base.trim_end_matches('/'));
+    let mut req = url
+        .into_client_request()
+        .map_err(|e| sanitize_ws_error(&e.to_string()))?;
+    let auth_val = format!("Bearer {access_token}")
+        .parse()
+        .map_err(|_| "无效的 WebSocket 认证头".to_string())?;
+    req.headers_mut().insert(AUTHORIZATION, auth_val);
+    Ok(req)
+}
+
+pub(crate) fn is_msgpack_auth_request(bin: &[u8]) -> bool {
+    if bin.len() <= 4 {
+        return false;
+    }
+    let is_receive_msg = bin.windows(14).any(|w| w == b"ReceiveMessage");
+    if !is_receive_msg {
+        return false;
+    }
+    // MessagePack `"Type": 15` or `"type": 15` (UpdateType::AuthRequest)
+    bin.windows(6)
+        .any(|w| w == [0xa4, b'T', b'y', b'p', b'e', 0x0f] || w == [0xa4, b't', b'y', b'p', b'e', 0x0f])
+}
 
 #[derive(Debug, Clone)]
 pub enum RealtimeEvent {
@@ -86,15 +177,23 @@ pub fn spawn_realtime_listener_with_provider<F, Fut>(
                 continue;
             };
 
-            let url = format!(
-                "{}/hub?access_token={}",
-                ws_base.trim_end_matches('/'),
-                url::form_urlencoded::byte_serialize(access_token.as_bytes()).collect::<String>()
-            );
+            let req = match build_ws_request(&ws_base, &access_token) {
+                Ok(r) => r,
+                Err(msg) => {
+                    let _ = event_tx.send(RealtimeEvent::Disconnected(msg));
+                    let wait = Duration::from_secs(backoff_secs);
+                    backoff_secs = (backoff_secs * 2).min(60);
+                    tokio::select! {
+                        _ = stop_rx.changed() => break,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    continue;
+                }
+            };
 
             let connect_res = tokio::select! {
                 _ = stop_rx.changed() => break,
-                res = connect_async(&url) => res,
+                res = connect_async(req) => res,
             };
 
             match connect_res {
@@ -165,17 +264,10 @@ pub fn spawn_realtime_listener_with_provider<F, Fut>(
                                                 continue;
                                             }
                                             // Vaultwarden/Bitwarden MessagePack `ReceiveMessage` invocation
-                                            let is_receive_msg = bin
-                                                .windows(14)
-                                                .any(|w| w == b"ReceiveMessage");
-                                            if !is_receive_msg {
+                                            if !bin.windows(14).any(|w| w == b"ReceiveMessage") {
                                                 continue;
                                             }
-                                            // In MessagePack, `"Type": 15` (UpdateType::AuthRequest) encodes as `[0xa4, 'T', 'y', 'p', 'e', 0x0f]`
-                                            let is_auth_request = bin
-                                                .windows(6)
-                                                .any(|w| w == [0xa4, b'T', b'y', b'p', b'e', 0x0f]);
-                                            if is_auth_request {
+                                            if is_msgpack_auth_request(&bin) {
                                                 let _ = event_tx.send(RealtimeEvent::AuthRequestPush {
                                                     request_id: None,
                                                 });
@@ -200,7 +292,7 @@ pub fn spawn_realtime_listener_with_provider<F, Fut>(
                     }
                 }
                 Err(e) => {
-                    let _ = event_tx.send(RealtimeEvent::Disconnected(e.to_string()));
+                    let _ = event_tx.send(RealtimeEvent::Disconnected(sanitize_ws_error(&e.to_string())));
                 }
             }
 
@@ -212,4 +304,45 @@ pub fn spawn_realtime_listener_with_provider<F, Fut>(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ws_request_uses_bearer_header_without_query_token() {
+        let req = build_ws_request("wss://vault.example.com/notifications", "secret-jwt-123").unwrap();
+        assert_eq!(req.uri().to_string(), "wss://vault.example.com/notifications/hub");
+        assert!(req.uri().query().is_none());
+        assert_eq!(
+            req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
+            Some("Bearer secret-jwt-123")
+        );
+    }
+
+    #[test]
+    fn sanitize_ws_error_strips_tokens_and_query_secrets() {
+        let raw = "HTTP error connecting to wss://vault.example.com/hub?access_token=super-secret-jwt&foo=bar with Authorization: Bearer top-secret-bearer";
+        let sanitized = sanitize_ws_error(raw);
+        assert!(!sanitized.contains("super-secret-jwt"));
+        assert!(!sanitized.contains("top-secret-bearer"));
+        assert!(!sanitized.contains("foo=bar"));
+        assert!(sanitized.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn msgpack_detects_both_uppercase_and_lowercase_type_15() {
+        let mut upper = b"ReceiveMessage".to_vec();
+        upper.extend_from_slice(&[0xa4, b'T', b'y', b'p', b'e', 0x0f]);
+        assert!(is_msgpack_auth_request(&upper));
+
+        let mut lower = b"ReceiveMessage".to_vec();
+        lower.extend_from_slice(&[0xa4, b't', b'y', b'p', b'e', 0x0f]);
+        assert!(is_msgpack_auth_request(&lower));
+
+        let mut sync_push = b"ReceiveMessage".to_vec();
+        sync_push.extend_from_slice(&[0xa4, b't', b'y', b'p', b'e', 0x02]);
+        assert!(!is_msgpack_auth_request(&sync_push));
+    }
 }

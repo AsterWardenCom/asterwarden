@@ -6,6 +6,7 @@
 import {
   SymmetricCryptoKey,
   decryptToBytes,
+  decryptToBytesAuthenticated,
   decryptToString,
   encryptBytes,
   encryptString,
@@ -37,7 +38,7 @@ import {
 } from './types';
 
 export interface KeyRing {
-  userKey: SymmetricCryptoKey;
+  userKey: SymmetricCryptoKey | null;
   orgKeys: Map<string, SymmetricCryptoKey>;
 }
 
@@ -52,7 +53,7 @@ export async function buildKeyRing(
 
   if (sync.profile.privateKey && sync.profile.organizations?.length) {
     try {
-      const privateKeyPkcs8 = await decryptToBytes(sync.profile.privateKey, userKey);
+      const privateKeyPkcs8 = await decryptToBytesAuthenticated(sync.profile.privateKey, userKey);
       for (const org of sync.profile.organizations as RawOrganization[]) {
         if (!org.key || !org.enabled) continue;
         try {
@@ -399,8 +400,15 @@ export async function encryptCipherRequest(
   const effectiveOrgId = existingRaw ? (existingRaw.organizationId ?? item.organizationId ?? null) : (item.organizationId ?? null);
 
   const baseKey = effectiveOrgId
-    ? keyRing.orgKeys.get(effectiveOrgId) ?? keyRing.userKey
+    ? keyRing.orgKeys.get(effectiveOrgId) ?? null
     : keyRing.userKey;
+  if (!baseKey) {
+    throw new Error(
+      effectiveOrgId
+        ? '未找到目标组织的加密密钥'
+        : '缺少 V1 用户主密钥，无法加密个人项目'
+    );
+  }
 
   let cipherKey = baseKey;
   let encryptedCipherKey: string | null = null;

@@ -189,7 +189,7 @@ fun GeneratorScreen(
     var minSymbols by remember { mutableIntStateOf(1) }
     var avoidAmbiguous by remember { mutableStateOf(false) }
 
-    var wordCount by remember { mutableIntStateOf(4) }
+    var wordCount by remember { mutableIntStateOf(5) }
     var separator by remember { mutableStateOf("-") }
     var capitalize by remember { mutableStateOf(false) }
     var includeNumber by remember { mutableStateOf(false) }
@@ -566,7 +566,7 @@ fun GeneratorScreen(
                             ToggleRow(i18n.l("避免易混淆的字符", "Avoid ambiguous chars"), avoidAmbiguous) { avoidAmbiguous = it }
                         }
                         "passphrase" -> {
-                            StepperRow(i18n.l("单词个数", "Number of words"), wordCount, 3, 20) { wordCount = it }
+                            StepperRow(i18n.l("单词个数", "Number of words"), wordCount, 4, 20) { wordCount = it }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -712,30 +712,29 @@ fun SendScreen(
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        (context.applicationContext as? dev.asterwarden.android.AsterWardenApp)?.setTransientExternalFlowActive(false)
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val (fName, fSize) = withContext(Dispatchers.IO) {
                 var resolvedName = "file"
-                var resolvedSize = 0L
                 runCatching {
                     context.contentResolver.query(
                         uri,
-                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
                         null,
                         null,
                         null,
                     )?.use { cursor ->
                         val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (cursor.moveToFirst()) {
-                            if (nameIdx >= 0) resolvedName = cursor.getString(nameIdx) ?: resolvedName
-                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) resolvedSize = cursor.getLong(sizeIdx)
+                        if (cursor.moveToFirst() && nameIdx >= 0) {
+                            resolvedName = cursor.getString(nameIdx) ?: resolvedName
                         }
                     }
                 }
+                val resolvedSize = TempCacheCleaner.queryContentSizeBytes(context.contentResolver, uri) ?: 0L
                 resolvedName to resolvedSize
             }
-            if (fSize > 100L * 1024L * 1024L) {
+            if (!TempCacheCleaner.isWithinSizeLimit(fSize, TempCacheCleaner.MAX_ATTACHMENT_OR_SEND_BYTES)) {
                 onToast(i18n.l("文件大小超过 100 MB 限制", "File exceeds 100 MB limit"))
                 return@launch
             }
@@ -888,9 +887,15 @@ fun SendScreen(
                                     try {
                                         val snap = if (isFile) {
                                             val uri = selectedFileUri!!
-                                            val maxSendBytes = 100L * 1024L * 1024L
+                                            val maxSendBytes = TempCacheCleaner.MAX_ATTACHMENT_OR_SEND_BYTES
                                             val cannotReadMsg = i18n.l("无法读取所选文件", "Cannot read selected file")
                                             val tooLargeMsg = i18n.l("文件大小超过 100 MB 限制", "File exceeds 100 MB limit")
+                                            val reportedSize = withContext(Dispatchers.IO) {
+                                                TempCacheCleaner.queryContentSizeBytes(context.contentResolver, uri)
+                                            }
+                                            if (!TempCacheCleaner.isWithinSizeLimit(reportedSize, maxSendBytes)) {
+                                                throw java.io.IOException(tooLargeMsg)
+                                            }
                                             val tempFile = File(context.cacheDir, "send_upload_${System.currentTimeMillis()}.tmp")
                                             try {
                                                 withContext(Dispatchers.IO) {
@@ -996,7 +1001,10 @@ fun SendScreen(
 
                 if (isFile) {
                     OutlinedButton(
-                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        onClick = {
+                            (context.applicationContext as? dev.asterwarden.android.AsterWardenApp)?.setTransientExternalFlowActive(true)
+                            filePicker.launch(arrayOf("*/*"))
+                        },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.2.dp, AsterBlue),
                         modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -1572,6 +1580,22 @@ fun SettingsScreen(
     }
 }
 
+internal const val MIN_ENCRYPTED_EXPORT_PASSWORD_LENGTH = 10
+
+internal fun validateVaultExportInput(
+    format: String,
+    exportPassword: String,
+    masterPassword: String,
+): String? {
+    if (format == "encrypted_json" && exportPassword.length < MIN_ENCRYPTED_EXPORT_PASSWORD_LENGTH) {
+        return "export_password_too_short"
+    }
+    if (masterPassword.isEmpty()) {
+        return "master_password_required"
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountSettingsScreen(
@@ -1580,7 +1604,7 @@ fun AccountSettingsScreen(
     syncing: Boolean,
     onBack: () -> Unit,
     onSync: () -> Unit,
-    onExportFormat: (format: String, password: String) -> Unit,
+    onExportFormat: (format: String, password: String, masterPassword: String) -> Unit,
     onImportVault: () -> Unit,
     onLogout: () -> Unit,
     onToast: (String) -> Unit,
@@ -1588,6 +1612,7 @@ fun AccountSettingsScreen(
     var showExportPicker by remember { mutableStateOf(false) }
     var selectedExportFormat by remember { mutableStateOf("encrypted_json") }
     var exportPassword by remember { mutableStateOf("") }
+    var exportMasterPassword by remember { mutableStateOf("") }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var acknowledgeUnsyncedLoss by remember { mutableStateOf(false) }
 
@@ -1741,7 +1766,11 @@ fun AccountSettingsScreen(
             )
         }
         AlertDialog(
-            onDismissRequest = { showExportPicker = false },
+            onDismissRequest = {
+                showExportPicker = false
+                exportPassword = ""
+                exportMasterPassword = ""
+            },
             title = { Text(i18n.l("选择导出格式", "Choose Export Format"), fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
@@ -1810,7 +1839,12 @@ fun AccountSettingsScreen(
                         OutlinedTextField(
                             value = exportPassword,
                             onValueChange = { exportPassword = it },
-                            label = { Text(i18n.l("设置导出加密密码", "Export encryption password"), fontSize = 11.5.sp) },
+                            label = {
+                                Text(
+                                    i18n.l("设置导出加密密码（至少 10 位）", "Export encryption password (10+ chars)"),
+                                    fontSize = 11.5.sp,
+                                )
+                            },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 13.sp),
@@ -1818,26 +1852,57 @@ fun AccountSettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = exportMasterPassword,
+                        onValueChange = { exportMasterPassword = it },
+                        label = { Text(i18n.l("验证主密码", "Verify Master Password"), fontSize = 11.5.sp) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (selectedExportFormat == "encrypted_json" && exportPassword.length < 4) {
-                            onToast(i18n.l("请设置至少 4 位导出加密密码", "Please set an export password (4+ chars)"))
-                            return@Button
+                        when (validateVaultExportInput(selectedExportFormat, exportPassword, exportMasterPassword)) {
+                            "export_password_too_short" -> {
+                                onToast(
+                                    i18n.l(
+                                        "请设置至少 $MIN_ENCRYPTED_EXPORT_PASSWORD_LENGTH 位导出加密密码",
+                                        "Please set an export password ($MIN_ENCRYPTED_EXPORT_PASSWORD_LENGTH+ chars)",
+                                    ),
+                                )
+                                return@Button
+                            }
+                            "master_password_required" -> {
+                                onToast(i18n.l("请输入主密码以确认导出", "Master password is required to export"))
+                                return@Button
+                            }
                         }
                         val fmt = selectedExportFormat
                         val pwd = exportPassword
+                        val masterPwd = exportMasterPassword
                         exportPassword = ""
+                        exportMasterPassword = ""
                         showExportPicker = false
-                        onExportFormat(fmt, pwd)
+                        onExportFormat(fmt, pwd, masterPwd)
                     },
+                    enabled = exportMasterPassword.isNotEmpty(),
                     shape = RoundedCornerShape(10.dp),
                 ) { Text(i18n.l("导出", "Export"), fontSize = 12.5.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { showExportPicker = false }) {
+                TextButton(
+                    onClick = {
+                        showExportPicker = false
+                        exportPassword = ""
+                        exportMasterPassword = ""
+                    },
+                ) {
                     Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
                 }
             },
@@ -2166,24 +2231,147 @@ fun AppearanceSettingsScreen(
 @Composable
 fun SecuritySettingsScreen(
     activity: FragmentActivity,
+    accountId: String,
     prefs: MobilePrefs,
     i18n: AppI18n,
     onBack: () -> Unit,
     onUpdatePrefs: (MobilePrefs) -> Unit,
     onToast: (String) -> Unit,
-    isV2: Boolean = false,
     pinEnabled: Boolean = false,
     onSnapshotUpdate: (VaultSnapshot) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    var bioEnrolled by remember { mutableStateOf(BiometricKeystoreManager.isEnrolled(activity)) }
+    var bioEnrolled by remember(accountId) {
+        mutableStateOf(BiometricKeystoreManager.isEnrolled(activity, accountId))
+    }
     val bioAvailable = remember { BiometricKeystoreManager.isHardwareAvailable(activity) }
+    var showBioPasswordDialog by remember { mutableStateOf(false) }
+    var bioMasterPwd by remember { mutableStateOf("") }
+    var bioMasterPwdError by remember { mutableStateOf<String?>(null) }
+    var bioBusy by remember { mutableStateOf(false) }
     var showClear2faConfirm by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
     var pinBusy by remember { mutableStateOf(false) }
+
+    if (showBioPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!bioBusy) {
+                    showBioPasswordDialog = false
+                    bioMasterPwd = ""
+                    bioMasterPwdError = null
+                }
+            },
+            title = {
+                Text(
+                    i18n.l("验证主密码以启用生物识别", "Verify Master Password"),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        i18n.l(
+                            "启用硬件生物识别解锁前，需要验证您的主密码以绑定当前账号密钥。",
+                            "Enter your master password to authorize hardware biometric key enrollment for this account.",
+                        ),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = bioMasterPwd,
+                        onValueChange = {
+                            bioMasterPwd = it
+                            bioMasterPwdError = null
+                        },
+                        label = { Text(i18n.l("主密码", "Master Password"), fontSize = 12.sp) },
+                        singleLine = true,
+                        enabled = !bioBusy,
+                        isError = bioMasterPwdError != null,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    if (bioMasterPwdError != null) {
+                        Text(
+                            bioMasterPwdError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !bioBusy && bioMasterPwd.isNotEmpty(),
+                    onClick = {
+                        val pwd = bioMasterPwd
+                        val cleanAccountId = accountId.trim()
+                        if (pwd.isEmpty() || cleanAccountId.isEmpty() || bioBusy) return@Button
+                        bioBusy = true
+                        bioMasterPwdError = null
+                        scope.launch {
+                            try {
+                                val key = NativeBridge.exportUserKeyForBiometric(pwd)
+                                bioMasterPwd = ""
+                                showBioPasswordDialog = false
+                                BiometricKeystoreManager.enrollWithPrompt(
+                                    activity = activity,
+                                    accountId = cleanAccountId,
+                                    userKeyB64 = key,
+                                    title = i18n.l("启用生物识别解锁", "Enable Biometric Unlock"),
+                                    subtitle = i18n.l("Android Keystore 硬件保护", "Hardware Keystore protection"),
+                                    cancelText = i18n.l("取消", "Cancel"),
+                                    onSuccess = {
+                                        bioEnrolled = true
+                                        onToast(i18n.l("已启用生物识别解锁", "Biometric unlock enabled"))
+                                    },
+                                    onError = { onToast(it) },
+                                )
+                            } catch (e: Throwable) {
+                                bioMasterPwdError = i18n.localizeError(e.message)
+                            } finally {
+                                bioMasterPwd = ""
+                                bioBusy = false
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AsterBlue, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    if (bioBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                        )
+                    } else {
+                        Text(i18n.l("继续", "Continue"), fontSize = 12.5.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !bioBusy,
+                    onClick = {
+                        showBioPasswordDialog = false
+                        bioMasterPwd = ""
+                        bioMasterPwdError = null
+                    },
+                ) {
+                    Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                }
+            },
+        )
+    }
 
     if (showPinDialog) {
         AlertDialog(
@@ -2204,8 +2392,8 @@ fun SecuritySettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         i18n.l(
-                            "设置本地 PIN 码（Argon2id 加密保护，至少 4 位），锁屏后可免输主密码快速解锁。",
-                            "Set a local PIN (Argon2id protected, min 4 chars) to unlock quickly without re-entering your master password.",
+                            "设置本地 PIN 码（Argon2id 加密保护，建议 6 位以上字母或数字，连续 5 次输错将自动清除）",
+                            "Set a local PIN (Argon2id protected, 6+ letters/numbers recommended; auto-wiped after 5 failed attempts)",
                         ),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2215,9 +2403,9 @@ fun SecuritySettingsScreen(
                         onValueChange = { pinDraft = it },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         placeholder = {
-                            Text(i18n.l("输入至少 4 位 PIN 码", "Enter PIN (min 4 chars)"), fontSize = 12.5.sp)
+                            Text(i18n.l("输入 PIN 码（建议 6 位以上，至少 4 位）", "Enter PIN (6+ recommended, min 4)"), fontSize = 12.5.sp)
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
@@ -2367,21 +2555,12 @@ fun SecuritySettingsScreen(
                         enabled = bioAvailable || bioEnrolled,
                     ) { enable ->
                         if (enable) {
-                            scope.launch {
-                                runCatching { NativeBridge.exportUserKeyForBiometric() }.onSuccess { key ->
-                                    BiometricKeystoreManager.enrollWithPrompt(
-                                        activity = activity,
-                                        userKeyB64 = key,
-                                        title = i18n.l("启用生物识别解锁", "Enable Biometric Unlock"),
-                                        subtitle = i18n.l("Android Keystore 硬件保护", "Hardware Keystore protection"),
-                                        cancelText = i18n.l("取消", "Cancel"),
-                                        onSuccess = {
-                                            bioEnrolled = true
-                                            onToast(i18n.l("已启用生物识别解锁", "Biometric unlock enabled"))
-                                        },
-                                        onError = { onToast(it) },
-                                    )
-                                }.onFailure { onToast(i18n.localizeError(it.message)) }
+                            if (accountId.isBlank()) {
+                                onToast(i18n.l("账号信息缺失，无法启用生物识别", "Missing account ID"))
+                            } else {
+                                bioMasterPwd = ""
+                                bioMasterPwdError = null
+                                showBioPasswordDialog = true
                             }
                         } else {
                             BiometricKeystoreManager.clearEnrollment(activity)

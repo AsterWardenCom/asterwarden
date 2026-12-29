@@ -145,6 +145,81 @@ pub enum LoginOutcome {
     Challenge(AuthChallenge),
 }
 
+pub const MAX_BINARY_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
+
+fn is_loopback_host(host: &str) -> bool {
+    let norm = host.trim().trim_start_matches('[').trim_end_matches(']');
+    norm.eq_ignore_ascii_case("localhost") || norm == "127.0.0.1" || norm == "::1"
+}
+
+fn validate_direct_upload_url(upload_url: &str, api_base: &str) -> Result<String, ApiError> {
+    let trimmed = upload_url.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::InvalidServer("上传地址为空".into()));
+    }
+    if trimmed.starts_with('/') {
+        if trimmed.starts_with("//") || trimmed.starts_with("/\\") {
+            return Err(ApiError::InvalidServer("拒绝相对协议或非法上传路径".into()));
+        }
+        return Ok(format!("{}{}", api_base.trim_end_matches('/'), trimmed));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ApiError::InvalidServer(format!("无效上传地址: {e}")))?;
+    let api_url = Url::parse(api_base)
+        .map_err(|e| ApiError::InvalidServer(format!("无效 API 地址: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::InvalidServer("上传地址不得包含内嵌凭据".into()));
+    }
+    let same_scheme = parsed.scheme().eq_ignore_ascii_case(api_url.scheme());
+    let same_host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        == api_url.host_str().map(|h| h.to_ascii_lowercase());
+    let same_port = parsed.port_or_known_default() == api_url.port_or_known_default();
+    if !same_scheme || !same_host || !same_port {
+        return Err(ApiError::InvalidServer(
+            "拒绝向非同源直传 upload_url 发送 Bearer 认证令牌".into(),
+        ));
+    }
+    Ok(parsed.to_string())
+}
+
+fn validate_external_upload_url(upload_url: &str, api_base: &str) -> Result<String, ApiError> {
+    let trimmed = upload_url.trim();
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ApiError::InvalidServer(format!("无效外链上传地址: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::InvalidServer("上传地址不得包含内嵌凭据".into()));
+    }
+    if parsed.scheme() == "https" {
+        return Ok(parsed.to_string());
+    }
+    let api_is_loopback = Url::parse(api_base)
+        .ok()
+        .and_then(|u| u.host_str().map(is_loopback_host))
+        .unwrap_or(false);
+    let target_is_loopback = parsed.host_str().is_some_and(is_loopback_host);
+    if parsed.scheme() == "http" && api_is_loopback && target_is_loopback {
+        return Ok(parsed.to_string());
+    }
+    Err(ApiError::InvalidServer("外链上传必须使用 HTTPS".into()))
+}
+
+fn validate_binary_download_url(raw_url: &str) -> Result<String, ApiError> {
+    let trimmed = raw_url.trim();
+    let parsed = Url::parse(trimmed)
+        .map_err(|e| ApiError::InvalidServer(format!("无效下载地址: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::InvalidServer("下载地址不得包含内嵌凭据".into()));
+    }
+    if parsed.scheme() == "https"
+        || (parsed.scheme() == "http" && parsed.host_str().is_some_and(is_loopback_host))
+    {
+        return Ok(parsed.to_string());
+    }
+    Err(ApiError::InvalidServer("二进制附件下载必须使用 HTTPS".into()))
+}
+
 #[derive(Clone)]
 pub struct BitwardenClient {
     http: reqwest::Client,
@@ -161,6 +236,7 @@ impl BitwardenClient {
         let http = reqwest::Client::builder()
             .user_agent(concat!("AsterWarden/", env!("CARGO_PKG_VERSION")))
             .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(30))
             .build()
@@ -209,6 +285,47 @@ impl BitwardenClient {
         }
     }
 
+pub(crate) fn parse_prelogin_kdf(val: &serde_json::Value) -> Result<KdfConfig, String> {
+    let kdf = match val.get("kdf").or_else(|| val.get("Kdf")) {
+        None | Some(serde_json::Value::Null) => 0u8,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| "Prelogin 返回无效的 kdf 参数".to_string())?,
+    };
+    let kdf_iterations = match val.get("kdfIterations").or_else(|| val.get("KdfIterations")) {
+        None | Some(serde_json::Value::Null) => 600_000u32,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| "Prelogin 返回无效的 kdfIterations 参数".to_string())?,
+    };
+    let kdf_memory = match val.get("kdfMemory").or_else(|| val.get("KdfMemory")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| "Prelogin 返回无效的 kdfMemory 参数".to_string())?,
+        ),
+    };
+    let kdf_parallelism = match val.get("kdfParallelism").or_else(|| val.get("KdfParallelism")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| "Prelogin 返回无效的 kdfParallelism 参数".to_string())?,
+        ),
+    };
+    let cfg = KdfConfig {
+        kdf,
+        kdf_iterations,
+        kdf_memory,
+        kdf_parallelism,
+    };
+    crate::crypto::validate_kdf_config(&cfg).map_err(|e| e.to_string())?;
+    Ok(cfg)
+}
+
     pub async fn prelogin(
         &self,
         server: &ServerConfig,
@@ -227,28 +344,7 @@ impl BitwardenClient {
         }
 
         let val: serde_json::Value = resp.json().await?;
-        Ok(KdfConfig {
-            kdf: val
-                .get("kdf")
-                .or_else(|| val.get("Kdf"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u8,
-            kdf_iterations: val
-                .get("kdfIterations")
-                .or_else(|| val.get("KdfIterations"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(600_000) as u32,
-            kdf_memory: val
-                .get("kdfMemory")
-                .or_else(|| val.get("KdfMemory"))
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32),
-            kdf_parallelism: val
-                .get("kdfParallelism")
-                .or_else(|| val.get("KdfParallelism"))
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32),
-        })
+        Self::parse_prelogin_kdf(&val).map_err(ApiError::Server)
     }
 
     fn password_version() -> &'static str {
@@ -942,9 +1038,10 @@ impl BitwardenClient {
         if !upload_url.is_empty() {
             if file_upload_type == 1 {
                 // Azure Blob direct PUT
+                let target_url = validate_external_upload_url(&upload_url, &ep.api)?;
                 let put_resp = self
                     .http
-                    .put(&upload_url)
+                    .put(&target_url)
                     .header("x-ms-blob-type", "BlockBlob")
                     .body(encrypted_blob)
                     .send()
@@ -952,11 +1049,7 @@ impl BitwardenClient {
                 Self::check_empty_response(put_resp).await?;
             } else {
                 // Direct multipart POST (Vaultwarden / self-hosted)
-                let target_url = if upload_url.starts_with("http") {
-                    upload_url
-                } else {
-                    format!("{}{}", ep.api, upload_url)
-                };
+                let target_url = validate_direct_upload_url(&upload_url, &ep.api)?;
                 let part = reqwest::multipart::Part::bytes(encrypted_blob)
                     .file_name(encrypted_file_name.to_string());
                 let form = reqwest::multipart::Form::new().part("data", part);
@@ -1093,11 +1186,46 @@ impl BitwardenClient {
     }
 
     pub async fn download_binary_url(&self, url: &str) -> Result<Vec<u8>, ApiError> {
-        let resp = self.http.get(url).send().await?;
+        self.download_binary_url_with_limit(url, MAX_BINARY_DOWNLOAD_BYTES)
+            .await
+    }
+
+    async fn download_binary_url_with_limit(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        let validated = validate_binary_download_url(url)?;
+        let mut resp = self.http.get(&validated).send().await?;
         if !resp.status().is_success() {
-            return Err(ApiError::Server(format!("附件下载失败 (HTTP {})", resp.status())));
+            return Err(ApiError::Server(format!(
+                "附件下载失败 (HTTP {})",
+                resp.status()
+            )));
         }
-        Ok(resp.bytes().await?.to_vec())
+        if let Some(len) = resp.content_length() {
+            if len > max_bytes as u64 {
+                return Err(ApiError::Server(format!(
+                    "二进制下载体积超过上限 ({} bytes)",
+                    max_bytes
+                )));
+            }
+        }
+        let mut out = Vec::with_capacity(
+            resp.content_length()
+                .map(|n| (n as usize).min(max_bytes))
+                .unwrap_or(0),
+        );
+        while let Some(chunk) = resp.chunk().await? {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(ApiError::Server(format!(
+                    "二进制下载体积超过上限 ({} bytes)",
+                    max_bytes
+                )));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 
     pub async fn upload_attachment_raw(
@@ -1143,21 +1271,24 @@ impl BitwardenClient {
 
             if !upload_url.is_empty() {
                 if file_upload_type == 1 {
+                    let target = validate_external_upload_url(upload_url, &ep.api)?;
                     let put_resp = self
                         .http
-                        .put(upload_url)
+                        .put(&target)
                         .header("x-ms-blob-type", "BlockBlob")
                         .body(encrypted_blob)
                         .send()
                         .await?;
                     Self::check_empty_response(put_resp).await?;
                 } else {
-                    let target = if upload_url.starts_with("http") {
-                        upload_url.to_string()
+                    let target = if upload_url.starts_with('/') {
+                        validate_direct_upload_url(upload_url, &ep.api)?
+                    } else if upload_url.contains("://") {
+                        validate_direct_upload_url(upload_url, &ep.api)?
                     } else if !att_id.is_empty() {
                         format!("{}/ciphers/{cipher_id}/attachment/{att_id}", ep.api)
                     } else {
-                        format!("{}{}", ep.api, upload_url)
+                        validate_direct_upload_url(upload_url, &ep.api)?
                     };
                     let part = reqwest::multipart::Part::bytes(encrypted_blob)
                         .file_name(encrypted_file_name.to_string());
@@ -1592,5 +1723,123 @@ mod snapshot_tests {
             opaque["ciphers"] = json!([{"id":"1","name":"2.name","type":1,"key":"7.cose"}]);
             assert!(read(opaque).is_err());
         }
+    }
+
+    #[test]
+    fn upload_and_download_url_guards_enforce_same_origin_and_https() {
+        let ep_api = "https://api.bitwarden.com";
+        assert_eq!(
+            validate_direct_upload_url("/ciphers/1/attachment/2", ep_api).unwrap(),
+            "https://api.bitwarden.com/ciphers/1/attachment/2"
+        );
+        assert_eq!(
+            validate_direct_upload_url("https://api.bitwarden.com/sends/file/1", ep_api).unwrap(),
+            "https://api.bitwarden.com/sends/file/1"
+        );
+        assert!(validate_direct_upload_url("//evil.com/steal", ep_api).is_err());
+        assert!(validate_direct_upload_url("https://evil.com/steal", ep_api).is_err());
+        assert!(validate_direct_upload_url("http://api.bitwarden.com/steal", ep_api).is_err());
+        assert!(validate_direct_upload_url("https://api.bitwarden.com:8443/steal", ep_api).is_err());
+        assert!(validate_direct_upload_url("https://user@api.bitwarden.com/steal", ep_api).is_err());
+
+        // External upload (fileUploadType == 1)
+        assert!(validate_external_upload_url("https://blob.core.windows.net/c/1", ep_api).is_ok());
+        assert!(validate_external_upload_url("http://127.0.0.1:9000/blob", ep_api).is_err());
+        assert!(
+            validate_external_upload_url("http://127.0.0.1:9000/blob", "http://127.0.0.1:8000/api")
+                .is_ok()
+        );
+        assert!(validate_external_upload_url("http://evil.com/blob", ep_api).is_err());
+
+        // Binary download URL
+        assert!(validate_binary_download_url("https://cdn.example.com/att").is_ok());
+        assert!(validate_binary_download_url("http://127.0.0.1:8080/att").is_ok());
+        assert!(validate_binary_download_url("http://evil.example.com/att").is_err());
+        assert!(validate_binary_download_url("file:///etc/passwd").is_err());
+    }
+
+    #[tokio::test]
+    async fn client_disables_redirects_and_caps_streaming_downloads() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /redirect") {
+                    let resp = "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let body = vec![b'A'; 4096];
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                }
+            }
+        });
+
+        let client = BitwardenClient::new();
+        // Redirect must NOT be followed
+        let redir_url = format!("http://{addr}/redirect");
+        let redir_err = client.download_binary_url(&redir_url).await.unwrap_err();
+        assert!(redir_err.to_string().contains("307"));
+
+        // Oversized download must be rejected at cap
+        let big_url = format!("http://{addr}/big");
+        let cap_err = client
+            .download_binary_url_with_limit(&big_url, 1024)
+            .await
+            .unwrap_err();
+        assert!(cap_err.to_string().contains("超过上限"));
+
+        let _ = server_task.await;
+    }
+
+    #[test]
+    fn parse_prelogin_kdf_enforces_strict_bounds_and_integer_overflow() {
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 0,
+            "kdfIterations": 600_000
+        }))
+        .is_ok());
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 1,
+            "kdfIterations": 3,
+            "kdfMemory": 64,
+            "kdfParallelism": 4
+        }))
+        .is_ok());
+
+        // Unknown KDF, low iterations, Argon2id u32*1024 overflow, and u32::MAX+1 truncation
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 2,
+            "kdfIterations": 600_000
+        }))
+        .is_err());
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 0,
+            "kdfIterations": 100
+        }))
+        .is_err());
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 1,
+            "kdfIterations": 3,
+            "kdfMemory": 4_194_304,
+            "kdfParallelism": 4
+        }))
+        .is_err());
+        assert!(BitwardenClient::parse_prelogin_kdf(&json!({
+            "kdf": 0,
+            "kdfIterations": 5_000_000_000u64
+        }))
+        .is_err());
     }
 }

@@ -9,6 +9,7 @@ pub mod generator;
 pub mod mapper;
 pub mod outbox;
 pub mod portability;
+pub mod psl;
 pub mod realtime;
 pub mod send;
 pub mod ssh_keygen;

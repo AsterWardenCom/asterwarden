@@ -6,9 +6,41 @@ import {
   resolveTemplateId,
   type VaultTemplateSpec,
 } from '@asterwarden/shared';
-import { CipherType, VaultItem } from '../../core/types';
-import { getDisplayHost } from '../../core/uri-match';
+import { CipherType, UriMatchType, VaultItem } from '../../core/types';
+import { isIpLiteral } from '../../core/psl';
+import { getDisplayHost, parseUrlSafe } from '../../core/uri-match';
 import { ExtTemplateIcon } from './TemplatePanels';
+
+const BLOCKED_FAVICON_SUFFIXES = [
+  '.local',
+  '.internal',
+  '.lan',
+  '.corp',
+  '.home',
+  '.arpa',
+  '.onion',
+  '.localhost',
+  '.localdomain',
+  '.example.org',
+];
+
+export function sanitizeAccentColor(raw: string | undefined, fallback = '#6366f1'): string {
+  return raw && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+export function extractSafeFaviconHost(
+  rawUri: string,
+  matchType?: UriMatchType | null
+): string | null {
+  if (!rawUri || matchType === UriMatchType.RegularExpression) return null;
+  const parsed = parseUrlSafe(rawUri);
+  if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return null;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || !host.includes('.') || host === 'localhost') return null;
+  if (isIpLiteral(host)) return null;
+  if (BLOCKED_FAVICON_SUFFIXES.some((suffix) => host.endsWith(suffix))) return null;
+  return host.replace(/^www\./i, '');
+}
 
 export function AsterLogo({ size = 36, className = '' }: { size?: number; className?: string }) {
   return (
@@ -90,13 +122,14 @@ export function ItemAvatar({
   // Extended Template Badge (unified with Desktop & Android!)
   const templateSpec = findTemplateSpec(resolveTemplateId(item), templates);
   if (templateSpec) {
+    const accent = sanitizeAccentColor(templateSpec.accent);
     const iconCls = size === 'lg' ? 'w-5 h-5' : 'w-4 h-4';
     if (size === 'lg') {
       return (
         <div
           className={`${dims} shrink-0 flex items-center justify-center text-white shadow-xs`}
           style={{
-            background: `linear-gradient(135deg, ${templateSpec.accent}, ${templateSpec.accent}cc)`,
+            background: `linear-gradient(135deg, ${accent}, ${accent}cc)`,
           }}
         >
           <ExtTemplateIcon icon={templateSpec.icon} className={iconCls} />
@@ -107,9 +140,9 @@ export function ItemAvatar({
       <div
         className={`${dims} shrink-0 flex items-center justify-center`}
         style={{
-          backgroundColor: `${templateSpec.accent}1f`,
-          border: `1px solid ${templateSpec.accent}33`,
-          color: templateSpec.accent,
+          backgroundColor: `${accent}1f`,
+          border: `1px solid ${accent}33`,
+          color: accent,
         }}
       >
         <ExtTemplateIcon icon={templateSpec.icon} className={iconCls} />
@@ -158,25 +191,21 @@ export function ItemAvatar({
   }
 
   // Login item: try Bitwarden icons server favicon if enabled
-  const rawUri = item.login?.uris[0]?.uri || '';
+  const firstUri = item.login?.uris[0];
+  const rawUri = firstUri?.uri || '';
   const host = getDisplayHost(rawUri);
-  const canFetchIcon =
-    showFavicons &&
-    !imgError &&
-    host &&
-    host.includes('.') &&
-    !host.endsWith('.local') &&
-    !host.endsWith('.example.org') &&
-    !host.includes('localhost');
+  const safeFaviconHost = extractSafeFaviconHost(rawUri, firstUri?.match);
+  const canFetchIcon = Boolean(showFavicons && !imgError && safeFaviconHost);
 
-  if (canFetchIcon) {
+  if (canFetchIcon && safeFaviconHost) {
     return (
       <div
         className={`${dims} shrink-0 flex items-center justify-center bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 shadow-xs overflow-hidden p-1.5`}
       >
         <img
-          src={`${iconBaseUrl}/${encodeURIComponent(host)}/icon.png`}
+          src={`${iconBaseUrl}/${encodeURIComponent(safeFaviconHost)}/icon.png`}
           alt=""
+          referrerPolicy="no-referrer"
           className="w-full h-full object-contain rounded-[4px]"
           loading="lazy"
           decoding="async"

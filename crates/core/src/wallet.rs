@@ -19,7 +19,7 @@ use ripemd::Ripemd160;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 use tiny_keccak::{Hasher, Keccak};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 type HmacSha512 = Hmac<Sha512>;
 
@@ -92,12 +92,11 @@ pub fn generate_wallet(
         24 => 32,
         other => return Err(format!("Word count must be 12 or 24 (got {other})")),
     };
-    let mut entropy = vec![0u8; entropy_len];
+    let mut entropy = Zeroizing::new(vec![0u8; entropy_len]);
     OsRng.fill_bytes(&mut entropy);
     let mnemonic = Mnemonic::from_entropy_in(Language::English, &entropy)
         .map_err(|e| format!("Failed to create BIP-39 mnemonic: {e}"))?;
-    entropy.zeroize();
-    let phrase = mnemonic.to_string();
+    let phrase = Zeroizing::new(mnemonic.to_string());
     derive_wallet_from_mnemonic(chain, &phrase, passphrase)
 }
 
@@ -109,15 +108,13 @@ pub fn derive_wallet_from_mnemonic(
 ) -> Result<GeneratedWallet, String> {
     let mnemonic = Mnemonic::parse_in_normalized(Language::English, mnemonic_phrase.trim())
         .map_err(|e| format!("Invalid BIP-39 mnemonic: {e}"))?;
-    let mut seed = mnemonic.to_seed(passphrase);
+    let seed = Zeroizing::new(mnemonic.to_seed(passphrase));
 
-    let result = match chain {
+    match chain {
         WalletChain::Evm => derive_evm(&seed, mnemonic.to_string()),
         WalletChain::Solana => derive_solana(&seed, mnemonic.to_string()),
         WalletChain::Bitcoin => derive_bitcoin(&seed, mnemonic.to_string()),
-    };
-    seed.zeroize();
-    result
+    }
 }
 
 fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {

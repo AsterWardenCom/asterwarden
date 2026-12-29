@@ -18,13 +18,13 @@ class ErrorBoundary extends React.Component<
 
   render() {
     if (this.state.error) {
+      const isDev = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
       return (
         <div className="h-full w-full flex flex-col items-center justify-center p-8 bg-slate-950 text-slate-100 text-center space-y-4">
           <div className="text-base font-bold text-rose-400">界面渲染遇到异常</div>
           <pre className="max-w-xl p-4 rounded-xl bg-slate-900 border border-slate-800 text-xs text-left overflow-auto text-slate-300">
             {this.state.error.message}
-            {'\n'}
-            {this.state.error.stack}
+            {isDev && this.state.error.stack ? `\n${this.state.error.stack}` : ''}
           </pre>
           <button
             onClick={() => window.location.reload()}

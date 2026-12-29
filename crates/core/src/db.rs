@@ -17,10 +17,13 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use zeroize::Zeroize;
 
-use crate::crypto::{decrypt_bytes, encrypt_bytes, make_master_key, stretch_master_key, SymmetricKey};
+use crate::crypto::{
+    decrypt_bytes_authenticated, derive_key_with_raw_salt, encrypt_bytes, make_master_key,
+    stretch_master_key, SymmetricKey,
+};
 use crate::store::{
-    data_dir, load_disk_state, protect_local_secret, state_file_path, unprotect_local_secret,
-    EncryptedDiskState, StoredTokens,
+    data_dir, ensure_secure_dir, load_disk_state, protect_local_secret, state_file_path,
+    unprotect_local_secret, EncryptedDiskState, StoredTokens,
 };
 use crate::types::{AccountMetadata, KdfConfig, ServerConfig, SyncResponse};
 
@@ -43,6 +46,8 @@ pub struct StoredAccountRecord {
     pub biometric_wrapped_key: Option<String>,
     pub pin_wrapped_key: Option<String>,
     pub pin_salt: Option<String>,
+    #[serde(default)]
+    pub pin_failed_attempts: u32,
     pub is_active: bool,
 }
 
@@ -61,6 +66,14 @@ pub struct PendingOpRecord {
     pub last_error: Option<String>,
 }
 
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        params![table],
+        |r| r.get(0),
+    )
+}
+
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -74,6 +87,13 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::R
 }
 
 fn ensure_schema_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "accounts")? && !table_has_column(conn, "accounts", "pin_failed_attempts")?
+    {
+        conn.execute(
+            "ALTER TABLE accounts ADD COLUMN pin_failed_attempts INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     if !table_has_column(conn, "pending_ops", "unconfirmed")? {
         conn.execute_batch(
             "ALTER TABLE pending_ops ADD COLUMN unconfirmed INTEGER NOT NULL DEFAULT 0;
@@ -106,16 +126,41 @@ fn ensure_schema_migrations(conn: &Connection) -> rusqlite::Result<()> {
 
 pub fn open_db() -> rusqlite::Result<Connection> {
     let path = db_file_path();
-    let conn = Connection::open(&path)?;
+    if let Some(parent) = path.parent() {
+        ensure_secure_dir(parent)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    }
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Refusing symlink SQLite database",
+                    ),
+                )));
+            }
+        }
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     }
 
+    let conn = Connection::open(&path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
 
@@ -129,6 +174,7 @@ pub fn open_db() -> rusqlite::Result<Connection> {
              biometric_wrapped_key TEXT,
              pin_wrapped_key TEXT,
              pin_salt TEXT,
+             pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
              is_demo INTEGER NOT NULL DEFAULT 0,
              is_active INTEGER NOT NULL DEFAULT 0,
              last_sync INTEGER,
@@ -170,6 +216,18 @@ pub fn open_db() -> rusqlite::Result<Connection> {
     )?;
 
     ensure_schema_migrations(&conn)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{}", path.display(), suffix));
+            if let Ok(meta) = std::fs::symlink_metadata(&sidecar) {
+                if !meta.file_type().is_symlink() {
+                    let _ = std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+    }
     migrate_legacy_json_if_needed(&conn);
     Ok(conn)
 }
@@ -193,6 +251,7 @@ fn migrate_legacy_json_if_needed(conn: &Connection) {
             biometric_wrapped_key: None,
             pin_wrapped_key: None,
             pin_salt: None,
+            pin_failed_attempts: 0,
             is_active: true,
         };
         if upsert_account_conn(conn, &rec).is_ok() {
@@ -221,25 +280,48 @@ pub fn account_id_for(email: &str, server: &ServerConfig) -> String {
     format!("{}@{}", email.trim().to_lowercase(), base)
 }
 
-fn protect_tokens_json(tokens: &Option<StoredTokens>) -> Option<String> {
-    let t = tokens.as_ref()?;
+fn protect_tokens_json(tokens: &Option<StoredTokens>) -> rusqlite::Result<Option<String>> {
+    let Some(t) = tokens.as_ref() else {
+        return Ok(None);
+    };
+    let access_token = protect_local_secret(&t.access_token)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e))))?;
+    let refresh_token = match t.refresh_token.as_deref() {
+        Some(rt) => Some(protect_local_secret(rt).map_err(|e| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e)))
+        })?),
+        None => None,
+    };
     let protected = StoredTokens {
-        access_token: protect_local_secret(&t.access_token),
-        refresh_token: t.refresh_token.as_deref().map(protect_local_secret),
+        access_token,
+        refresh_token,
         expires_at: t.expires_at,
     };
-    serde_json::to_string(&protected).ok()
+    let json = serde_json::to_string(&protected)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    Ok(Some(json))
 }
 
 fn unprotect_tokens_json(raw: Option<String>) -> Option<StoredTokens> {
     let s = raw?;
     let mut t: StoredTokens = serde_json::from_str(&s).ok()?;
-    t.access_token = unprotect_local_secret(&t.access_token);
-    t.refresh_token = t.refresh_token.as_deref().map(unprotect_local_secret);
+    t.access_token = unprotect_local_secret(&t.access_token).ok()?;
+    t.refresh_token = match t.refresh_token.as_deref() {
+        Some(rt) => Some(unprotect_local_secret(rt).ok()?),
+        None => None,
+    };
     Some(t)
 }
 
 fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite::Result<()> {
+    upsert_account_conn_inner(conn, rec, true)
+}
+
+fn upsert_account_conn_inner(
+    conn: &Connection,
+    rec: &StoredAccountRecord,
+    clear_deltas: bool,
+) -> rusqlite::Result<()> {
     // Enforce the boundary inside the transaction, including stale writers in other processes.
     let v2 = rec.encrypted_sync.v2.is_some();
     let conflict: bool = conn.query_row(
@@ -256,7 +338,7 @@ fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let sync_json = serde_json::to_string(&rec.encrypted_sync)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    let tokens_enc = protect_tokens_json(&rec.tokens);
+    let tokens_enc = protect_tokens_json(&rec.tokens)?;
     let now = Utc::now().timestamp();
 
     if rec.is_active {
@@ -266,8 +348,8 @@ fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite
     conn.execute(
         "INSERT INTO accounts (
             id, email, account_json, protected_user_key, tokens_enc, sync_json,
-            biometric_wrapped_key, pin_wrapped_key, pin_salt, is_demo, is_active, last_sync, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            biometric_wrapped_key, pin_wrapped_key, pin_salt, pin_failed_attempts, is_demo, is_active, last_sync, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         ON CONFLICT(id) DO UPDATE SET
             email = excluded.email,
             account_json = excluded.account_json,
@@ -277,6 +359,7 @@ fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite
             biometric_wrapped_key = excluded.biometric_wrapped_key,
             pin_wrapped_key = excluded.pin_wrapped_key,
             pin_salt = excluded.pin_salt,
+            pin_failed_attempts = excluded.pin_failed_attempts,
             is_demo = excluded.is_demo,
             is_active = excluded.is_active,
             last_sync = excluded.last_sync,
@@ -291,16 +374,19 @@ fn upsert_account_conn(conn: &Connection, rec: &StoredAccountRecord) -> rusqlite
             rec.biometric_wrapped_key,
             rec.pin_wrapped_key,
             rec.pin_salt,
+            rec.pin_failed_attempts as i64,
             if rec.account.is_demo { 1i64 } else { 0i64 },
             if rec.is_active { 1i64 } else { 0i64 },
             rec.account.last_sync,
             now,
         ],
     )?;
-    conn.execute(
-        "DELETE FROM account_cipher_deltas WHERE account_id = ?1",
-        params![rec.id],
-    )?;
+    if clear_deltas {
+        conn.execute(
+            "DELETE FROM account_cipher_deltas WHERE account_id = ?1",
+            params![rec.id],
+        )?;
+    }
     Ok(())
 }
 
@@ -313,6 +399,84 @@ pub fn upsert_account(rec: &StoredAccountRecord) -> std::io::Result<()> {
     tx.commit().map_err(std::io::Error::other)
 }
 
+/// Persist updated account/sync snapshot (e.g., cipher reconciliation or attachment deletion)
+/// WITHOUT clearing `account_cipher_deltas` (`local_version` counters on unrelated offline-edited ciphers).
+pub fn update_account_sync_preserve_deltas(rec: &StoredAccountRecord) -> std::io::Result<()> {
+    let conn = open_db().map_err(std::io::Error::other)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(std::io::Error::other)?;
+    upsert_account_conn_inner(&tx, rec, false).map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)
+}
+
+pub(crate) fn update_account_runtime_conn(
+    conn: &Connection,
+    rec: &StoredAccountRecord,
+) -> rusqlite::Result<()> {
+    let account_json = serde_json::to_string(&rec.account)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let tokens_enc = protect_tokens_json(&rec.tokens)?;
+    let now = Utc::now().timestamp();
+
+    let updated = conn.execute(
+        "UPDATE accounts SET
+            account_json = ?2,
+            protected_user_key = ?3,
+            tokens_enc = ?4,
+            biometric_wrapped_key = ?5,
+            pin_wrapped_key = ?6,
+            pin_salt = ?7,
+            pin_failed_attempts = ?8,
+            last_sync = ?9,
+            updated_at = ?10
+         WHERE id = ?1",
+        params![
+            rec.id,
+            account_json,
+            rec.protected_user_key,
+            tokens_enc,
+            rec.biometric_wrapped_key,
+            rec.pin_wrapped_key,
+            rec.pin_salt,
+            rec.pin_failed_attempts as i64,
+            rec.account.last_sync,
+            now,
+        ],
+    )?;
+    if updated == 0 {
+        return upsert_account_conn(conn, rec);
+    }
+    Ok(())
+}
+
+/// Update account runtime metadata (tokens, PIN, biometric, server_version, protected_user_key)
+/// WITHOUT touching `sync_json` or clearing `account_cipher_deltas` (`local_version` counters).
+pub fn update_account_runtime(rec: &StoredAccountRecord) -> std::io::Result<()> {
+    let conn = open_db().map_err(std::io::Error::other)?;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(std::io::Error::other)?;
+    update_account_runtime_conn(&tx, rec).map_err(std::io::Error::other)?;
+    tx.commit().map_err(std::io::Error::other)
+}
+
+/// Update only the `sends` array inside `sync_json` without clearing `account_cipher_deltas`.
+pub fn update_account_sends(account_id: &str, sends: &[crate::types::RawSend]) -> std::io::Result<()> {
+    let conn = open_db().map_err(std::io::Error::other)?;
+    let sends_json = serde_json::to_string(sends).map_err(std::io::Error::other)?;
+    let now = Utc::now().timestamp();
+    conn.execute(
+        "UPDATE accounts
+         SET sync_json = json_set(sync_json, '$.sends', json(?2)),
+             updated_at = ?3
+         WHERE id = ?1",
+        params![account_id, sends_json, now],
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
 fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAccountRecord> {
     let id: String = row.get(0)?;
     let account_json: String = row.get(1)?;
@@ -322,7 +486,8 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAccountReco
     let biometric_wrapped_key: Option<String> = row.get(5)?;
     let pin_wrapped_key: Option<String> = row.get(6)?;
     let pin_salt: Option<String> = row.get(7)?;
-    let is_active: i64 = row.get(8)?;
+    let pin_failed_attempts: i64 = row.get(8)?;
+    let is_active: i64 = row.get(9)?;
 
     let account: AccountMetadata = serde_json::from_str(&account_json).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
@@ -340,6 +505,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAccountReco
         biometric_wrapped_key,
         pin_wrapped_key,
         pin_salt,
+        pin_failed_attempts: pin_failed_attempts.max(0) as u32,
         is_active: is_active != 0,
     })
 }
@@ -417,7 +583,7 @@ pub fn load_all_accounts() -> Vec<StoredAccountRecord> {
     };
     let Ok(mut stmt) = conn.prepare(
         "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
-                biometric_wrapped_key, pin_wrapped_key, pin_salt, is_active
+                biometric_wrapped_key, pin_wrapped_key, pin_salt, pin_failed_attempts, is_active
          FROM accounts
          ORDER BY is_active DESC, updated_at DESC",
     ) else {
@@ -474,7 +640,7 @@ pub fn load_active_account() -> Option<StoredAccountRecord> {
     let mut rec = conn
         .query_row(
             "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
-                biometric_wrapped_key, pin_wrapped_key, pin_salt, is_active
+                biometric_wrapped_key, pin_wrapped_key, pin_salt, pin_failed_attempts, is_active
          FROM accounts ORDER BY is_active DESC, updated_at DESC LIMIT 1",
             [],
             row_to_account,
@@ -489,7 +655,7 @@ pub fn load_account_by_id(id: &str) -> Option<StoredAccountRecord> {
     let mut rec = conn
         .query_row(
             "SELECT id, account_json, protected_user_key, tokens_enc, sync_json,
-                biometric_wrapped_key, pin_wrapped_key, pin_salt, is_active
+                biometric_wrapped_key, pin_wrapped_key, pin_salt, pin_failed_attempts, is_active
          FROM accounts WHERE id = ?1",
             params![id],
             row_to_account,
@@ -700,23 +866,113 @@ pub fn remove_unconfirmed_write(marker_id: &str) -> std::io::Result<()> {
     set_app_setting(UNCONFIRMED_V2_WRITES_KEY, &json)
 }
 
+// --- Atomic PIN Attempt Tracking & Wipe ---
+
+pub const MAX_PIN_ATTEMPTS: u32 = 5;
+
+pub(crate) fn record_pin_attempt_and_check_limit_conn(
+    conn: &mut Connection,
+    account_id: &str,
+) -> Result<u32, String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("无法开启 PIN 校验事务: {e}"))?;
+    let current: Option<i64> = tx
+        .query_row(
+            "SELECT pin_failed_attempts FROM accounts WHERE id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取 PIN 失败计数失败: {e}"))?;
+    let Some(attempts) = current else {
+        return Err("尚未登录任何账号".to_string());
+    };
+    if attempts >= MAX_PIN_ATTEMPTS as i64 {
+        tx.execute(
+            "UPDATE accounts SET pin_wrapped_key = NULL, pin_salt = NULL, pin_failed_attempts = 0 WHERE id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("清除 PIN 失败: {e}"))?;
+        tx.commit().map_err(|e| format!("提交 PIN 清除事务失败: {e}"))?;
+        return Err("PIN_WIPED: 连续 5 次 PIN 验证失败，本地 PIN 已自动清除，请使用主密码解锁".to_string());
+    }
+    let next = attempts.max(0) + 1;
+    tx.execute(
+        "UPDATE accounts SET pin_failed_attempts = ?2 WHERE id = ?1",
+        params![account_id, next],
+    )
+    .map_err(|e| format!("更新 PIN 失败计数失败: {e}"))?;
+    tx.commit().map_err(|e| format!("提交 PIN 计数事务失败: {e}"))?;
+    Ok(next as u32)
+}
+
+pub fn record_pin_attempt_and_check_limit(account_id: &str) -> Result<u32, String> {
+    let mut conn = open_db().map_err(|e| format!("打开数据库失败: {e}"))?;
+    record_pin_attempt_and_check_limit_conn(&mut conn, account_id)
+}
+
+pub(crate) fn reset_pin_attempts_conn(conn: &Connection, account_id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE accounts SET pin_failed_attempts = 0 WHERE id = ?1",
+        params![account_id],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("重置 PIN 失败计数失败: {e}"))
+}
+
+pub fn reset_pin_attempts(account_id: &str) -> Result<(), String> {
+    let conn = open_db().map_err(|e| format!("打开数据库失败: {e}"))?;
+    reset_pin_attempts_conn(&conn, account_id)
+}
+
+pub(crate) fn wipe_pin_for_account_conn(conn: &Connection, account_id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE accounts SET pin_wrapped_key = NULL, pin_salt = NULL, pin_failed_attempts = 0 WHERE id = ?1",
+        params![account_id],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("清除本地 PIN 失败: {e}"))
+}
+
+pub fn wipe_pin_for_account(account_id: &str) -> Result<(), String> {
+    let conn = open_db().map_err(|e| format!("打开数据库失败: {e}"))?;
+    wipe_pin_for_account_conn(&conn, account_id)
+}
+
 // --- Hardware Biometric & PIN Key Wrapping (V1 64-byte UserKey & V2 COSE Key) ---
 
-pub fn wrap_bytes_for_biometric(raw: &[u8]) -> String {
-    let mut b64 = B64.encode(raw);
-    let wrapped = protect_local_secret(&b64);
-    b64.zeroize();
-    wrapped
+pub fn wrap_bytes_for_biometric(raw: &[u8]) -> Result<String, String> {
+    #[cfg(all(target_os = "android", not(any(test, feature = "test-keystore"))))]
+    {
+        let _ = raw;
+        return Err("Android biometric key wrapping must use AndroidKeyStore".to_string());
+    }
+    #[cfg(not(all(target_os = "android", not(any(test, feature = "test-keystore")))))]
+    {
+        let mut b64 = B64.encode(raw);
+        let wrapped = protect_local_secret(&b64);
+        b64.zeroize();
+        wrapped
+    }
 }
 
 pub fn unwrap_bytes_for_biometric(wrapped: &str) -> Option<Vec<u8>> {
-    let mut b64 = unprotect_local_secret(wrapped);
-    let bytes = B64.decode(b64.trim()).ok();
-    b64.zeroize();
-    bytes
+    #[cfg(all(target_os = "android", not(any(test, feature = "test-keystore"))))]
+    {
+        let _ = wrapped;
+        return None;
+    }
+    #[cfg(not(all(target_os = "android", not(any(test, feature = "test-keystore")))))]
+    {
+        let mut b64 = unprotect_local_secret(wrapped).ok()?;
+        let bytes = B64.decode(b64.trim()).ok();
+        b64.zeroize();
+        bytes
+    }
 }
 
-pub fn wrap_user_key_for_biometric(user_key: &SymmetricKey) -> String {
+pub fn wrap_user_key_for_biometric(user_key: &SymmetricKey) -> Result<String, String> {
     let mut raw = [0u8; 64];
     raw[..32].copy_from_slice(&user_key.enc_key);
     raw[32..].copy_from_slice(&user_key.mac_key);
@@ -745,16 +1001,28 @@ pub fn wrap_bytes_with_pin(raw: &[u8], pin: &str) -> Result<(String, String), St
     let mut salt = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     let salt_b64 = B64.encode(salt);
-    let mk = make_master_key(pin, &salt_b64, &pin_kdf_config()).map_err(|e| e.to_string())?;
+    let mk = derive_key_with_raw_salt(pin, &salt_b64, &pin_kdf_config())
+        .map_err(|e| e.to_string())?;
     let wrapping_key = stretch_master_key(&mk);
     let enc = encrypt_bytes(raw, &wrapping_key).map_err(|e| e.to_string())?;
     Ok((enc, salt_b64))
 }
 
 pub fn unwrap_bytes_with_pin(wrapped: &str, salt_b64: &str, pin: &str) -> Result<Vec<u8>, String> {
-    let mk = make_master_key(pin, salt_b64, &pin_kdf_config()).map_err(|e| e.to_string())?;
+    let kdf = pin_kdf_config();
+    let mk = derive_key_with_raw_salt(pin, salt_b64, &kdf).map_err(|e| e.to_string())?;
     let wrapping_key = stretch_master_key(&mk);
-    decrypt_bytes(wrapped, &wrapping_key).map_err(|_| "PIN 码错误".to_string())
+    if let Ok(plain) = decrypt_bytes_authenticated(wrapped, &wrapping_key) {
+        return Ok(plain);
+    }
+    if salt_b64.trim().to_lowercase() != salt_b64 {
+        let legacy_mk = make_master_key(pin, salt_b64, &kdf).map_err(|e| e.to_string())?;
+        let legacy_key = stretch_master_key(&legacy_mk);
+        if let Ok(plain) = decrypt_bytes_authenticated(wrapped, &legacy_key) {
+            return Ok(plain);
+        }
+    }
+    Err("PIN 码错误".to_string())
 }
 
 pub fn wrap_user_key_with_pin(user_key: &SymmetricKey, pin: &str) -> Result<(String, String), String> {
@@ -865,8 +1133,198 @@ mod migration_tests {
         let v2_unwrapped = unwrap_bytes_with_pin(&v2_pin_wrapped, &v2_salt, "13579").unwrap();
         assert_eq!(v2_unwrapped, v2_payload);
 
-        let bio_wrapped = wrap_bytes_for_biometric(&v2_payload);
+        let bio_wrapped = wrap_bytes_for_biometric(&v2_payload).unwrap();
         let bio_unwrapped = unwrap_bytes_for_biometric(&bio_wrapped).unwrap();
         assert_eq!(bio_unwrapped, v2_payload);
+        assert!(unwrap_bytes_for_biometric(&B64.encode(&v2_payload)).is_none());
+    }
+
+    #[test]
+    fn accounts_pin_failed_attempts_migration_and_atomic_wipe() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (
+                 id TEXT PRIMARY KEY,
+                 email TEXT NOT NULL,
+                 account_json TEXT NOT NULL,
+                 protected_user_key TEXT NOT NULL,
+                 tokens_enc TEXT,
+                 sync_json TEXT NOT NULL,
+                 biometric_wrapped_key TEXT,
+                 pin_wrapped_key TEXT,
+                 pin_salt TEXT,
+                 is_demo INTEGER NOT NULL DEFAULT 0,
+                 is_active INTEGER NOT NULL DEFAULT 0,
+                 last_sync INTEGER,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE pending_ops (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 account_id TEXT NOT NULL,
+                 op_type TEXT NOT NULL,
+                 target_id TEXT,
+                 payload_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 last_error TEXT
+             );
+             CREATE TABLE account_cipher_deltas (
+                 account_id TEXT NOT NULL,
+                 cipher_id TEXT NOT NULL,
+                 cipher_json TEXT,
+                 updated_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, cipher_id)
+             );
+             INSERT INTO accounts (id, email, account_json, protected_user_key, sync_json, pin_wrapped_key, pin_salt, updated_at)
+             VALUES ('acc-pin', 'a@b.c', '{}', '2.k', '{}', 'dpapi:wrapped', 'SaltB64==', 100);",
+        )
+        .unwrap();
+
+        ensure_schema_migrations(&conn).unwrap();
+        ensure_schema_migrations(&conn).unwrap();
+        assert!(table_has_column(&conn, "accounts", "pin_failed_attempts").unwrap());
+
+        for expected in 1..=5 {
+            let n = record_pin_attempt_and_check_limit_conn(&mut conn, "acc-pin").unwrap();
+            assert_eq!(n, expected);
+        }
+        // Reset restores counter to 0
+        reset_pin_attempts_conn(&conn, "acc-pin").unwrap();
+        let after_reset: i64 = conn
+            .query_row(
+                "SELECT pin_failed_attempts FROM accounts WHERE id = 'acc-pin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_reset, 0);
+
+        // 5 attempts then wipe
+        for _ in 0..5 {
+            record_pin_attempt_and_check_limit_conn(&mut conn, "acc-pin").unwrap();
+        }
+        let err = record_pin_attempt_and_check_limit_conn(&mut conn, "acc-pin").unwrap_err();
+        assert!(err.starts_with("PIN_WIPED:"));
+        let (wrapped, salt, attempts): (Option<String>, Option<String>, i64) = conn
+            .query_row(
+                "SELECT pin_wrapped_key, pin_salt, pin_failed_attempts FROM accounts WHERE id = 'acc-pin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(wrapped.is_none());
+        assert!(salt.is_none());
+        assert_eq!(attempts, 0);
+    }
+
+    #[test]
+    fn pin_unwrap_uses_raw_salt_and_supports_legacy_lowercase_fallback() {
+        let secret = b"64-byte-test-user-key-payload-0123456789abcdef0123456789abcdef!!";
+        let mixed_salt = "AbCdEfGhIjKlMnOpQrStUv==";
+        let legacy_mk = make_master_key("9136", mixed_salt, &pin_kdf_config()).unwrap();
+        let legacy_wk = stretch_master_key(&legacy_mk);
+        let legacy_wrapped = encrypt_bytes(secret, &legacy_wk).unwrap();
+
+        assert_eq!(
+            unwrap_bytes_with_pin(&legacy_wrapped, mixed_salt, "9136").unwrap(),
+            secret
+        );
+        assert!(unwrap_bytes_with_pin(&legacy_wrapped, mixed_salt, "0000").is_err());
+    }
+
+    #[test]
+    fn unprotect_tokens_json_fails_closed_on_unprefixed_plaintext() {
+        let raw_plain = r#"{"accessToken":"plain-access","refreshToken":"plain-refresh","expiresAt":9999}"#;
+        assert!(unprotect_tokens_json(Some(raw_plain.to_string())).is_none());
+    }
+
+    #[test]
+    fn update_account_runtime_preserves_account_cipher_deltas_local_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (
+                 id TEXT PRIMARY KEY,
+                 email TEXT NOT NULL,
+                 account_json TEXT NOT NULL,
+                 protected_user_key TEXT NOT NULL,
+                 tokens_enc TEXT,
+                 sync_json TEXT NOT NULL,
+                 biometric_wrapped_key TEXT,
+                 pin_wrapped_key TEXT,
+                 pin_salt TEXT,
+                 pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
+                 is_demo INTEGER NOT NULL DEFAULT 0,
+                 is_active INTEGER NOT NULL DEFAULT 0,
+                 last_sync INTEGER,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE pending_ops (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 account_id TEXT NOT NULL,
+                 op_type TEXT NOT NULL,
+                 target_id TEXT,
+                 payload_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 unconfirmed INTEGER NOT NULL DEFAULT 0,
+                 state_version INTEGER NOT NULL DEFAULT 1,
+                 last_error TEXT
+             );
+             CREATE TABLE account_cipher_deltas (
+                 account_id TEXT NOT NULL,
+                 cipher_id TEXT NOT NULL,
+                 cipher_json TEXT,
+                 updated_at INTEGER NOT NULL,
+                 local_version INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (account_id, cipher_id)
+             );",
+        )
+        .unwrap();
+
+        let (state, _) = crate::store::build_encrypted_demo_state().unwrap();
+        let mut rec = StoredAccountRecord {
+            id: "acc-delta-preserve".into(),
+            account: state.account,
+            protected_user_key: state.protected_user_key,
+            tokens: Some(StoredTokens {
+                access_token: "tok-1".into(),
+                refresh_token: Some("ref-1".into()),
+                expires_at: 1000,
+            }),
+            encrypted_sync: state.encrypted_sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            pin_failed_attempts: 0,
+            is_active: true,
+        };
+        upsert_account_conn(&conn, &rec).unwrap();
+
+        conn.execute(
+            "INSERT INTO account_cipher_deltas (account_id, cipher_id, cipher_json, updated_at, local_version)
+             VALUES (?1, 'c-1', NULL, 123, 7)",
+            params![rec.id],
+        )
+        .unwrap();
+
+        // Simulate token refresh + PIN + biometric updates
+        rec.tokens = Some(StoredTokens {
+            access_token: "tok-2".into(),
+            refresh_token: Some("ref-2".into()),
+            expires_at: 2000,
+        });
+        rec.biometric_wrapped_key = Some("dpapi:bio".into());
+        rec.pin_wrapped_key = Some("dpapi:pin".into());
+        rec.pin_salt = Some("salt==".into());
+        update_account_runtime_conn(&conn, &rec).unwrap();
+
+        let local_ver: i64 = conn
+            .query_row(
+                "SELECT local_version FROM account_cipher_deltas WHERE account_id = ?1 AND cipher_id = 'c-1'",
+                params![rec.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_ver, 7);
     }
 }

@@ -524,7 +524,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showFavicons: true,
   saveLoginPrompt: true,
   syncWithDesktop: true,
-  requireBiometricForDesktopSync: false,
+  requireBiometricForDesktopSync: true,
   blockedDomains: [],
 };
 

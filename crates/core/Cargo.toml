@@ -10,6 +10,7 @@ repository.workspace = true
 default = ["v2-create"]
 v2-create = ["v2-preview"]
 v2-preview = ["dep:bitwarden-core", "dep:bitwarden-crypto"]
+test-keystore = []
 
 [dependencies]
 bitwarden-core = { version = "=4.0.0", features = ["internal"], optional = true }
@@ -28,6 +29,7 @@ cbc.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 sha1.workspace = true
+sha1_11.workspace = true
 pbkdf2.workspace = true
 hkdf.workspace = true
 argon2.workspace = true
@@ -43,6 +45,7 @@ bech32.workspace = true
 hex.workspace = true
 subtle.workspace = true
 rand.workspace = true
+rand_10.workspace = true
 base64.workspace = true
 zeroize.workspace = true
 
@@ -63,3 +66,6 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"

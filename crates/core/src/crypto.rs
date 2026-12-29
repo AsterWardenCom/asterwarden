@@ -14,8 +14,8 @@ use base64::{engine::general_purpose::STANDARD as B64, engine::general_purpose::
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
-use rsa::{pkcs8::DecodePrivateKey, Oaep, RsaPrivateKey};
-use sha1::Sha1;
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -107,25 +107,80 @@ pub fn to_url_safe_base64(input: &str) -> String {
     B64URL.encode(input.as_bytes())
 }
 
-pub fn make_master_key(
-    password: &str,
-    email: &str,
-    kdf: &KdfConfig,
-) -> Result<MasterKey, CryptoError> {
-    let normalized_email = email.trim().to_lowercase();
-    let mut out = [0u8; 32];
+pub const MIN_PBKDF2_ITERATIONS: u32 = 5_000;
+pub const MAX_PBKDF2_ITERATIONS: u32 = 2_000_000;
+pub const MIN_ARGON2_MEMORY_MIB: u32 = 15;
+pub const MAX_ARGON2_MEMORY_MIB: u32 = 1024;
+pub const MIN_ARGON2_ITERATIONS: u32 = 2;
+pub const MAX_ARGON2_ITERATIONS: u32 = 10;
+pub const MIN_ARGON2_PARALLELISM: u32 = 1;
+pub const MAX_ARGON2_PARALLELISM: u32 = 16;
 
-    match KdfType::from_u8(kdf.kdf) {
+pub fn validate_kdf_config(kdf: &KdfConfig) -> Result<KdfType, CryptoError> {
+    let kind = KdfType::try_from_u8(kdf.kdf).map_err(CryptoError::KdfFailed)?;
+    match kind {
         KdfType::Pbkdf2Sha256 => {
-            let iters = kdf.kdf_iterations.max(5_000);
-            pbkdf2_hmac::<Sha256>(password.as_bytes(), normalized_email.as_bytes(), iters, &mut out);
+            if !(MIN_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&kdf.kdf_iterations) {
+                return Err(CryptoError::KdfFailed(format!(
+                    "PBKDF2 迭代次数超出安全范围 ({MIN_PBKDF2_ITERATIONS}..={MAX_PBKDF2_ITERATIONS}): {}",
+                    kdf.kdf_iterations
+                )));
+            }
         }
         KdfType::Argon2id => {
-            // Bitwarden spec: salt = SHA-256(lowercase email), m in KiB = kdf_memory * 1024
-            let salt = Sha256::digest(normalized_email.as_bytes());
-            let m_kib = kdf.kdf_memory.unwrap_or(64) * 1024;
-            let t_cost = kdf.kdf_iterations.max(1);
-            let p_cost = kdf.kdf_parallelism.unwrap_or(4).max(1);
+            let mem = kdf.kdf_memory.unwrap_or(64);
+            if !(MIN_ARGON2_MEMORY_MIB..=MAX_ARGON2_MEMORY_MIB).contains(&mem) {
+                return Err(CryptoError::KdfFailed(format!(
+                    "Argon2id 内存超出安全范围 ({MIN_ARGON2_MEMORY_MIB}..={MAX_ARGON2_MEMORY_MIB} MiB): {mem}"
+                )));
+            }
+            let _ = mem
+                .checked_mul(1024)
+                .ok_or_else(|| CryptoError::KdfFailed("Argon2id 内存参数溢出".into()))?;
+            if !(MIN_ARGON2_ITERATIONS..=MAX_ARGON2_ITERATIONS).contains(&kdf.kdf_iterations) {
+                return Err(CryptoError::KdfFailed(format!(
+                    "Argon2id 迭代次数超出安全范围 ({MIN_ARGON2_ITERATIONS}..={MAX_ARGON2_ITERATIONS}): {}",
+                    kdf.kdf_iterations
+                )));
+            }
+            let par = kdf.kdf_parallelism.unwrap_or(4);
+            if !(MIN_ARGON2_PARALLELISM..=MAX_ARGON2_PARALLELISM).contains(&par) {
+                return Err(CryptoError::KdfFailed(format!(
+                    "Argon2id 并行度超出安全范围 ({MIN_ARGON2_PARALLELISM}..={MAX_ARGON2_PARALLELISM}): {par}"
+                )));
+            }
+        }
+    }
+    Ok(kind)
+}
+
+pub fn derive_key_with_raw_salt(
+    password: &str,
+    raw_salt: &str,
+    kdf: &KdfConfig,
+) -> Result<MasterKey, CryptoError> {
+    let kind = validate_kdf_config(kdf)?;
+    let mut out = [0u8; 32];
+
+    match kind {
+        KdfType::Pbkdf2Sha256 => {
+            pbkdf2_hmac::<Sha256>(
+                password.as_bytes(),
+                raw_salt.as_bytes(),
+                kdf.kdf_iterations,
+                &mut out,
+            );
+        }
+        KdfType::Argon2id => {
+            // Bitwarden spec: salt = SHA-256(salt), m in KiB = kdf_memory * 1024
+            let salt = Sha256::digest(raw_salt.as_bytes());
+            let m_kib = kdf
+                .kdf_memory
+                .unwrap_or(64)
+                .checked_mul(1024)
+                .ok_or_else(|| CryptoError::KdfFailed("Argon2id 内存参数溢出".into()))?;
+            let t_cost = kdf.kdf_iterations;
+            let p_cost = kdf.kdf_parallelism.unwrap_or(4);
             let params = Params::new(m_kib, t_cost, p_cost, Some(32))
                 .map_err(|e| CryptoError::KdfFailed(e.to_string()))?;
             let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -136,6 +191,15 @@ pub fn make_master_key(
     }
 
     Ok(MasterKey(out))
+}
+
+pub fn make_master_key(
+    password: &str,
+    email: &str,
+    kdf: &KdfConfig,
+) -> Result<MasterKey, CryptoError> {
+    let normalized_email = email.trim().to_lowercase();
+    derive_key_with_raw_salt(password, &normalized_email, kdf)
 }
 
 /// Bitwarden HKDF-Expand-only stretching: `HMAC-SHA256(master_key, info || 0x01)`
@@ -231,6 +295,24 @@ pub fn encrypt_string(plaintext: &str, key: &SymmetricKey) -> Result<String, Cry
 }
 
 pub fn decrypt_bytes(enc_string: &str, key: &SymmetricKey) -> Result<Vec<u8>, CryptoError> {
+    decrypt_bytes_inner(enc_string, key, true)
+}
+
+/// Authenticated-only symmetric decryption (Type 2 `AesCbc256_HmacSha256_B64` ONLY).
+/// Unconditionally rejects unauthenticated Type 0 ciphertexts for key-wrapping, PIN,
+/// biometric, Send, and encrypted-JSON paths.
+pub fn decrypt_bytes_authenticated(
+    enc_string: &str,
+    key: &SymmetricKey,
+) -> Result<Vec<u8>, CryptoError> {
+    decrypt_bytes_inner(enc_string, key, false)
+}
+
+fn decrypt_bytes_inner(
+    enc_string: &str,
+    key: &SymmetricKey,
+    allow_legacy_type0: bool,
+) -> Result<Vec<u8>, CryptoError> {
     let (type_str, body) = enc_string
         .split_once('.')
         .ok_or_else(|| CryptoError::InvalidFormat("缺少加密类型前缀".into()))?;
@@ -269,7 +351,7 @@ pub fn decrypt_bytes(enc_string: &str, key: &SymmetricKey) -> Result<Vec<u8>, Cr
                 .decrypt_padded_vec_mut::<Pkcs7>(&ct)
                 .map_err(|_| CryptoError::AesDecrypt)
         }
-        0 => {
+        0 if allow_legacy_type0 => {
             if parts.len() != 2 {
                 return Err(CryptoError::InvalidFormat("Type 0 密文段数不正确".into()));
             }
@@ -280,6 +362,9 @@ pub fn decrypt_bytes(enc_string: &str, key: &SymmetricKey) -> Result<Vec<u8>, Cr
                 .decrypt_padded_vec_mut::<Pkcs7>(&ct)
                 .map_err(|_| CryptoError::AesDecrypt)
         }
+        0 => Err(CryptoError::InvalidFormat(
+            "密钥与安全关键路径拒绝未认证的 Type 0 密文".into(),
+        )),
         other => Err(CryptoError::InvalidFormat(format!("不支持的对称加密类型: {other}"))),
     }
 }
@@ -294,11 +379,24 @@ pub fn decrypt_string(enc: Option<&str>, key: &SymmetricKey) -> Result<String, C
     }
 }
 
+pub fn decrypt_string_authenticated(
+    enc: Option<&str>,
+    key: &SymmetricKey,
+) -> Result<String, CryptoError> {
+    match enc {
+        Some(s) if !s.is_empty() => {
+            let bytes = decrypt_bytes_authenticated(s, key)?;
+            String::from_utf8(bytes).map_err(|_| CryptoError::Utf8)
+        }
+        _ => Ok(String::new()),
+    }
+}
+
 pub fn decrypt_user_key(
     protected_user_key: &str,
     stretched_master_key: &SymmetricKey,
 ) -> Result<SymmetricKey, CryptoError> {
-    let mut raw = decrypt_bytes(protected_user_key, stretched_master_key)?;
+    let mut raw = decrypt_bytes_authenticated(protected_user_key, stretched_master_key)?;
     let key = SymmetricKey::from_bytes(&raw);
     raw.zeroize();
     key
@@ -311,20 +409,29 @@ pub fn rsa_decrypt(enc_string: &str, private_key_pkcs8: &[u8]) -> Result<Vec<u8>
     let enc_type: u8 = type_str
         .parse()
         .map_err(|_| CryptoError::InvalidFormat("无效 RSA 类型".into()))?;
-    let ct_b64 = body.split('|').next().unwrap_or("");
-    let ct = B64.decode(ct_b64.trim())?;
+    if !matches!(enc_type, 3 | 4) {
+        return Err(CryptoError::InvalidFormat(format!(
+            "不支持的 RSA 加密类型: {enc_type}"
+        )));
+    }
+    if body.contains('|') || body.trim().is_empty() {
+        return Err(CryptoError::InvalidFormat(
+            "RSA Type 3/4 密文包含意外的 '|' 分段或为空".into(),
+        ));
+    }
+    let ct = B64.decode(body.trim())?;
 
     let priv_key = RsaPrivateKey::from_pkcs8_der(private_key_pkcs8)
         .map_err(|e| CryptoError::RsaDecrypt(e.to_string()))?;
 
     match enc_type {
-        3 | 5 => priv_key
-            .decrypt(Oaep::new::<Sha256>(), &ct)
+        3 => priv_key
+            .oaep_decrypt::<rsa::sha2::Sha256>(&ct)
             .map_err(|e| CryptoError::RsaDecrypt(e.to_string())),
-        4 | 6 => priv_key
-            .decrypt(Oaep::new::<Sha1>(), &ct)
+        4 => priv_key
+            .oaep_decrypt::<sha1_11::Sha1>(&ct)
             .map_err(|e| CryptoError::RsaDecrypt(e.to_string())),
-        other => Err(CryptoError::InvalidFormat(format!("不支持的 RSA 加密类型: {other}"))),
+        _ => unreachable!(),
     }
 }
 
@@ -398,5 +505,138 @@ mod tests {
             compute_fingerprint_phrase(user_id, key),
             "turban-deftly-anime-chatroom-unselfish"
         );
+    }
+
+    #[test]
+    fn kdf_bounds_validation_rejects_unknown_types_low_high_and_overflow() {
+        // Unknown KDF >= 2 rejected
+        assert!(validate_kdf_config(&KdfConfig {
+            kdf: 2,
+            kdf_iterations: 600_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        })
+        .is_err());
+
+        // PBKDF2 bounds
+        for bad in [0, 1, 4_999, 2_000_001] {
+            let cfg = KdfConfig {
+                kdf: 0,
+                kdf_iterations: bad,
+                kdf_memory: None,
+                kdf_parallelism: None,
+            };
+            assert!(validate_kdf_config(&cfg).is_err());
+            assert!(make_master_key("pw", "a@b.c", &cfg).is_err());
+        }
+
+        // Argon2id overflow and bounds
+        for bad_cfg in [
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 3,
+                kdf_memory: Some(4_194_304),
+                kdf_parallelism: Some(4),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 3,
+                kdf_memory: Some(14),
+                kdf_parallelism: Some(4),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 3,
+                kdf_memory: Some(1025),
+                kdf_parallelism: Some(4),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 1,
+                kdf_memory: Some(64),
+                kdf_parallelism: Some(4),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 11,
+                kdf_memory: Some(64),
+                kdf_parallelism: Some(4),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 3,
+                kdf_memory: Some(64),
+                kdf_parallelism: Some(0),
+            },
+            KdfConfig {
+                kdf: 1,
+                kdf_iterations: 3,
+                kdf_memory: Some(64),
+                kdf_parallelism: Some(17),
+            },
+        ] {
+            assert!(validate_kdf_config(&bad_cfg).is_err());
+            assert!(make_master_key("pw", "a@b.c", &bad_cfg).is_err());
+            assert!(derive_key_with_raw_salt("pw", "RawSalt==", &bad_cfg).is_err());
+        }
+    }
+
+    #[test]
+    fn derive_key_with_raw_salt_preserves_case_and_whitespace() {
+        let kdf = KdfConfig {
+            kdf: 0,
+            kdf_iterations: 5_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let mk_mixed = derive_key_with_raw_salt("Secret123!", "AbCdEf==", &kdf).unwrap();
+        let mk_lower = derive_key_with_raw_salt("Secret123!", "abcdef==", &kdf).unwrap();
+        let mk_padded = derive_key_with_raw_salt("Secret123!", " AbCdEf== ", &kdf).unwrap();
+        assert_ne!(mk_mixed.0, mk_lower.0);
+        assert_ne!(mk_mixed.0, mk_padded.0);
+    }
+
+    #[test]
+    fn authenticated_decryption_rejects_type0_while_legacy_decrypt_bytes_allows_it() {
+        use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let key = SymmetricKey::generate();
+        let iv = [7u8; 16];
+        let ct = Aes256CbcEnc::new(&key.enc_key.into(), &iv.into())
+            .encrypt_padded_vec_mut::<Pkcs7>(b"legacy-payload");
+        let type0 = format!("0.{}|{}", B64.encode(iv), B64.encode(ct));
+
+        // Legacy cipher field decryption remains compatible
+        assert_eq!(decrypt_bytes(&type0, &key).unwrap(), b"legacy-payload");
+        // Key-wrapping / security-critical paths MUST reject Type 0
+        assert!(decrypt_bytes_authenticated(&type0, &key).is_err());
+        assert!(decrypt_string_authenticated(Some(&type0), &key).is_err());
+        assert!(decrypt_user_key(&type0, &key).is_err());
+    }
+
+    #[test]
+    fn rsa_decrypt_rejects_type5_type6_and_unexpected_pipe_segments() {
+        use rsa::pkcs8::EncodePrivateKey;
+        let priv_key = RsaPrivateKey::new(&mut rand_10::rngs::SysRng, 2048).unwrap();
+        let pub_key = priv_key.to_public_key();
+        let priv_der = priv_key.to_pkcs8_der().unwrap();
+        let ct_sha256 = pub_key.oaep_encrypt::<rsa::sha2::Sha256>(b"org-key-1").unwrap();
+        let ct_sha1 = pub_key.oaep_encrypt::<sha1_11::Sha1>(b"org-key-2").unwrap();
+
+        let t3 = format!("3.{}", B64.encode(&ct_sha256));
+        let t4 = format!("4.{}", B64.encode(&ct_sha1));
+        assert_eq!(rsa_decrypt(&t3, priv_der.as_bytes()).unwrap(), b"org-key-1");
+        assert_eq!(rsa_decrypt(&t4, priv_der.as_bytes()).unwrap(), b"org-key-2");
+
+        // Type 5 & 6 MUST be unconditionally rejected
+        let t5 = format!("5.{}|extra", B64.encode(&ct_sha256));
+        let t6 = format!("6.{}|extra", B64.encode(&ct_sha1));
+        assert!(rsa_decrypt(&t5, priv_der.as_bytes()).is_err());
+        assert!(rsa_decrypt(&t6, priv_der.as_bytes()).is_err());
+
+        // Unexpected '|' segments on Type 3/4 MUST be rejected
+        let t3_pipe = format!("3.{}|unexpected", B64.encode(&ct_sha256));
+        let t4_pipe = format!("4.{}|unexpected", B64.encode(&ct_sha1));
+        assert!(rsa_decrypt(&t3_pipe, priv_der.as_bytes()).is_err());
+        assert!(rsa_decrypt(&t4_pipe, priv_der.as_bytes()).is_err());
     }
 }

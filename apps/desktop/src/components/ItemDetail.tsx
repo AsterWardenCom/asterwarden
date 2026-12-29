@@ -58,6 +58,7 @@ interface ItemDetailProps {
   hasPremium?: boolean;
   item: VaultItem;
   iconBaseUrl: string;
+  showFavicons?: boolean;
   isTrashed: boolean;
   folders: VaultFolder[];
   organizations: VaultOrganization[];
@@ -103,6 +104,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
   readOnly,
   hasPremium = true,
   iconBaseUrl,
+  showFavicons = false,
   isTrashed,
   folders,
   organizations,
@@ -267,7 +269,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         {/* Header Bar */}
         <div className="aw-detail-head flex items-start justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
-            <ItemAvatar item={item} iconBaseUrl={iconBaseUrl} templates={templates} size="lg" />
+            <ItemAvatar item={item} iconBaseUrl={iconBaseUrl} showFavicons={showFavicons} templates={templates} size="lg" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 title={item.name} className="text-xl font-bold text-slate-900 dark:text-white break-all line-clamp-2">

@@ -2,6 +2,22 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.9] - 2026-12-29
+
+### Security
+- **Full v1.3.8 Security Audit Closure (93/93 Findings: 6 Critical, 32 High, 33 Medium, 17 Low, 5 Informational)**:
+  - **Rust Core / Engine / IPC / CLI / Mobile FFI**: Enforced V1 unlock MAC verification (`verify_v1_user_key`) and account-scoped FFI unlock; locked down `aw serve` to loopback with 256-bit constant-time Bearer auth, Host/Origin/header limits, and concurrency caps; disabled redirects and enforced HTTPS/same-origin attachment & alias guards; added attachment filename sanitization, full `item.reprompt` & export master-password enforcement, fail-closed OS secret wrapping without `/tmp` fallback, atomic 5-attempt PIN lockout, strict KDF bounds, case-preserving export salts with legacy fallback, hardened SSH Agent Windows DACL / Unix `0o700`/`0o600` socket checks, IPC 16 MiB/timeout/concurrency limits, sleep-aware monotonic auto-lock, FFI `catch_unwind` + zeroizing free, and stdin/interactive CLI secret input.
+  - **Browser Extension (MV3)**: Eliminated `VaultStateSnapshot` leakage and stripped Passkey private keys from non-signing payloads; restricted `DESKTOP_WEBAUTHN_RELAY` to top-level `/webauthn-connector.html` with strict origin/port/nonce checks; aligned embedded PSL matching across Rust/Extension/Android; raised passphrase defaults to 5 words / 60-bit minimum; hardened session isolation, WebAuthn/CBOR/V2 parsing, and desktop biometric handoff (`requireBiometric: true`).
+  - **Electron Desktop & CI/CD**: Added Ed25519 canonical signing and fail-closed verification for `latest.json` plus split URL/redirect/extension allowlists and `0o700` staging; upgraded to Electron `45.8.2` + `electron-builder@26.18.0` + `@electron/fuses@2.1.3` with strict Fuses, `assertTrustedIpcSender` across all IPC handlers, minimal Quick Access preload, bounded engine stderr/backoff, strict CSP & proxied favicons, approval queue cooldowns, absolute PowerShell paths, deterministic root `package-lock.json`, SemVer release tag validation, and 40-char Commit SHA pinning across all GitHub Actions workflows.
+  - **Android**: Added signed-browser allowlist verification (`BrowserAllowlist`), Digital Asset Links verification (`AssetLinksVerifier`), fresh biometric UV checks for Passkeys, `FLAG_SECURE` on sensitive activities, masked `isPasswordInputType` fix, redacted OTP notifications (`VISIBILITY_SECRET`), WebAuthn callback TTL gating, R8 minification & ProGuard rules, and stripped native JNI libraries.
+
+### Fixed
+- **Ubuntu 24.04 / 26.04 `.deb` Startup**: Updated `linux-after-install.sh` and `linux-after-remove.sh` to set `chrome-sandbox` to `root:root` `4755` and install/unload an AppArmor ABI 4.0 `userns` profile (`/etc/apparmor.d/aster-warden`).
+- **Linux / AppImage Window Controls**: Added native-style Minimize, Maximize/Restore, and Close buttons (plus titlebar double-click maximize) on Linux via trusted main-window IPC (`window:minimize`, `window:toggle-maximize`, `window:close`, `window:is-maximized`).
+- **Linux / AppImage Auto-Launch**: Implemented XDG Autostart (`~/.config/autostart/aster-warden.desktop`) using persistent `APPIMAGE` paths with Freedesktop `Exec` escaping and automatic path refresh on launch.
+- **Linux / AppImage ↔ Brave & Chromium Native Messaging**: Added persistent AppImage host binary copying and startup refresh in `asterwarden-engine`, multi-browser Native Messaging manifest registration (Chrome, Brave, Chromium, Edge, Vivaldi on Linux and macOS), and Linux Snap/Flatpak sandbox guidance.
+- **Browser Extension Linux Platform Adaptation**: Detected `win`/`mac`/`linux` via `chrome.runtime.getPlatformInfo` + `navigator`, hiding Windows Hello unlock buttons on Linux in both the popup lock screen and inline Passkey overlays while showing accurate `Touch ID` / `Windows Hello` labels on macOS / Windows.
+
 ## [1.3.8] - 2026-12-29
 
 ### Added

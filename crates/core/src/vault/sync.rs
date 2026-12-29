@@ -871,7 +871,7 @@ impl VaultService {
                     "Local pending item could not be resolved".into(),
                 ));
             };
-            let display_name = current_item.map(|i| i.name).unwrap_or_else(|| match &target {
+            let display_name = current_item.map(|i| i.name.clone()).unwrap_or_else(|| match &target {
                 InspectTarget::Cipher(item) => item.name.clone(),
                 InspectTarget::Folder { name } => name.clone(),
             });
@@ -967,8 +967,8 @@ impl VaultService {
         vault: &Mutex<Self>,
         seq: i64,
     ) -> Result<UnconfirmedCreateCheckResult, VaultError> {
-        let (ctx, api, server, token, epoch, account_id) = {
-            let mut svc = vault.lock().await;
+        let (ctx, api, epoch, account_id) = {
+            let svc = vault.lock().await;
             let ctx = svc.prepare_inspect_unconfirmed_create(seq)?;
             let api = svc.api.clone();
             let epoch = svc.session_epoch;
@@ -976,15 +976,19 @@ impl VaultService {
                 .active_account_id()
                 .map(str::to_owned)
                 .ok_or(VaultError::LoggedOut)?;
-            let (server, token) = match svc.valid_access_token().await {
-                Ok(creds) => creds,
-                Err(VaultError::Api(ApiError::Unauthorized)) => {
+            (ctx, api, epoch, account_id)
+        };
+        let (server, token) = match Self::valid_access_token_shared(vault).await {
+            Ok(creds) => creds,
+            Err(VaultError::Api(ApiError::Unauthorized)) => {
+                let mut svc = vault.lock().await;
+                if svc.session_epoch == epoch && svc.active_account_id() == Some(account_id.as_str())
+                {
                     svc.expire_session();
-                    return Err(ApiError::Unauthorized.into());
                 }
-                Err(e) => return Err(e),
-            };
-            (ctx, api, server, token, epoch, account_id)
+                return Err(ApiError::Unauthorized.into());
+            }
+            Err(e) => return Err(e),
         };
         let remote_sync = match api.read_snapshot(&server, &token, false).await {
             Ok(sync) => sync,
@@ -1065,8 +1069,8 @@ impl VaultService {
         let result = async {
             let mut count = 0;
             loop {
-                let (op, server, token) = {
-                    let mut svc = vault.lock().await;
+                let op = {
+                    let svc = vault.lock().await;
                     if svc.session_epoch != epoch
                         || svc.active_account_id() != Some(account.as_str())
                     {
@@ -1088,13 +1092,19 @@ impl VaultService {
                             return Err(VaultError::Custom(err));
                         }
                     }
-                    let (server, token) = svc.valid_access_token().await?;
-                    if let Some(op) = &op {
-                        outbox::claim(op)?;
-                    }
-                    (op, server, token)
+                    op
                 };
+                let (server, token) = Self::valid_access_token_shared(vault).await?;
                 if let Some(op) = op {
+                    {
+                        let svc = vault.lock().await;
+                        if svc.session_epoch != epoch
+                            || svc.active_account_id() != Some(account.as_str())
+                        {
+                            return Err(VaultError::Locked);
+                        }
+                        outbox::claim(&op)?;
+                    }
                     let reply = upload(&api, &server, &token, &op).await;
                     let mut svc = vault.lock().await;
                     if svc.active_account_id() != Some(&account) {
@@ -1258,6 +1268,7 @@ mod tests {
     use crate::db::{list_pending_ops, open_db};
     #[tokio::test]
     async fn queued_edits_survive_rollback_restart_and_id_resolution() {
+        let _guard = crate::store::TEST_DATA_DIR_MUTEX.lock().await;
         let dir = std::env::temp_dir().join(format!("aw-test-{}", uuid::Uuid::new_v4()));
         crate::store::set_data_dir_override(dir.clone());
         let mut v = VaultService::load();
@@ -1596,6 +1607,7 @@ mod tests {
             refresh_token: None,
             expires_at: Utc::now().timestamp() + 600,
         });
+        crate::db::update_account_runtime(rec).unwrap();
         let account_id = rec.id.clone();
         // Clear any leftover ops from previous scenarios on demo account
         for op in list_pending_ops(&account_id) {
@@ -2956,6 +2968,7 @@ mod tests {
             refresh_token: None,
             expires_at: Utc::now().timestamp() + 600,
         });
+        crate::db::update_account_runtime(rec).unwrap();
         let account_id = rec.id.clone();
         for op in list_pending_ops(&account_id) {
             outbox::acknowledge(&op, None).unwrap();
@@ -3106,6 +3119,7 @@ mod tests {
             refresh_token: None,
             expires_at: Utc::now().timestamp() + 600,
         });
+        crate::db::update_account_runtime(rec).unwrap();
         let body = serde_json::to_string(&rec.encrypted_sync).unwrap();
         let shared = Arc::new(Mutex::new(vault));
         let run = || {
@@ -3205,5 +3219,120 @@ mod tests {
         assert!(reopened.unlock_with_pin("9136").is_err());
         assert!(!reopened.has_biometric_enabled());
         assert_eq!(reopened.sync_status().pending_count, pending);
+    }
+
+    #[tokio::test]
+    async fn single_flight_token_refresh_releases_vault_lock_and_deduplicates_http() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::time::{timeout, Duration};
+
+        let _guard = crate::store::TEST_DATA_DIR_MUTEX.lock().await;
+        let dir = std::env::temp_dir().join(format!("aw-refresh-sf-{}", uuid::Uuid::new_v4()));
+        crate::store::set_data_dir_override(dir.clone());
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = ServerConfig {
+            preset: ServerPreset::Custom,
+            base_url: Some(format!("http://{addr}")),
+        };
+
+        let (state, user_key) = crate::store::build_encrypted_demo_state().unwrap();
+        let acc_id = account_id_for(&state.account.email, &server);
+        let mut rec = StoredAccountRecord {
+            id: acc_id.clone(),
+            account: AccountMetadata {
+                server: server.clone(),
+                is_demo: false,
+                ..state.account
+            },
+            protected_user_key: state.protected_user_key,
+            tokens: Some(crate::store::StoredTokens {
+                access_token: "expired-access".into(),
+                refresh_token: Some("single-use-rt-1".into()),
+                expires_at: 0,
+            }),
+            encrypted_sync: state.encrypted_sync,
+            biometric_wrapped_key: None,
+            pin_wrapped_key: None,
+            pin_salt: None,
+            pin_failed_attempts: 0,
+            is_active: true,
+        };
+        upsert_account(&rec).unwrap();
+        let bundle = decrypt_sync_vault(&rec.encrypted_sync, user_key, "https://vault.bitwarden.com");
+        let mut svc = VaultService::load();
+        rec.is_active = true;
+        svc.active_record = Some(rec);
+        svc.apply_bundle(bundle);
+        let shared = std::sync::Arc::new(Mutex::new(svc));
+
+        let refresh_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_clone = std::sync::Arc::clone(&refresh_hits);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let srv_task = tokio::spawn(async move {
+            let (mut conn, _) = timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("POST /identity/connect/token"));
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            let body = serde_json::json!({
+                "access_token": "fresh-access-2",
+                "refresh_token": "single-use-rt-2",
+                "expires_in": 3600,
+                "token_type": "Bearer"
+            })
+            .to_string();
+            conn.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let s1 = std::sync::Arc::clone(&shared);
+        let s2 = std::sync::Arc::clone(&shared);
+        let t1 = tokio::spawn(async move { VaultService::valid_access_token_shared(&s1).await });
+        started_rx.await.unwrap();
+
+        // While HTTP refresh is blocked on the network, vault.lock() MUST NOT be held!
+        {
+            let guard = timeout(Duration::from_millis(500), shared.lock())
+                .await
+                .expect("vault.lock() must remain free during OAuth refresh HTTP I/O");
+            assert_eq!(guard.status(), VaultStatus::Unlocked);
+        }
+
+        // Second concurrent caller blocks on refresh_mutex, NOT double-spending single-use RT
+        let t2 = tokio::spawn(async move { VaultService::valid_access_token_shared(&s2).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = release_tx.send(());
+
+        let (_, tok1) = t1.await.unwrap().unwrap();
+        let (_, tok2) = t2.await.unwrap().unwrap();
+        assert_eq!(tok1, "fresh-access-2");
+        assert_eq!(tok2, "fresh-access-2");
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+
+        srv_task.await.unwrap();
+        let _ = delete_account(&acc_id);
+        if crate::store::data_dir() == dir {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -51,6 +51,21 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.net.URLEncoder
 
+internal const val WEBAUTHN_CALLBACK_TTL_MS = 5 * 60 * 1000L
+
+internal fun shouldAcceptWebAuthnCallback(
+    waitingWebAuthn: Boolean,
+    initiatedAtMs: Long?,
+    nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (!waitingWebAuthn || initiatedAtMs == null) return false
+    val elapsed = nowMs - initiatedAtMs
+    return elapsed in 0L..WEBAUTHN_CALLBACK_TTL_MS
+}
+
+internal fun sanitizeWebAuthnCallbackError(i18n: AppI18n): String =
+    i18n.l("Passkey 验证未完成，请重试", "Passkey verification failed, please retry")
+
 @Composable
 fun AuthScreen(
     activity: FragmentActivity,
@@ -65,7 +80,9 @@ fun AuthScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val isLocked = snapshot.status == "locked" && snapshot.account != null
-    val bioEnrolled = remember(snapshot.status) { BiometricKeystoreManager.isEnrolled(activity) }
+    val bioEnrolled = remember(snapshot.status, snapshot.accountId) {
+        BiometricKeystoreManager.isEnrolled(activity, snapshot.accountId)
+    }
 
     val authPrefs = remember { activity.getSharedPreferences("aw_auth_prefs", Context.MODE_PRIVATE) }
     var authTab by remember { mutableStateOf("password") } // "password" | "device" | "apikey"
@@ -111,6 +128,7 @@ fun AuthScreen(
     var otpCode by remember { mutableStateOf("") }
     var newDeviceMessage by remember { mutableStateOf<String?>(null) }
     var waitingWebAuthn by remember { mutableStateOf(false) }
+    var webAuthnInitiatedAtMs by remember { mutableStateOf<Long?>(null) }
 
     // Login with Device (Push approval from another client + seamless 2FA continuation + local 2FA trust status)
     var deviceReq by remember { mutableStateOf<AuthRequestState?>(null) }
@@ -140,8 +158,14 @@ fun AuthScreen(
     }
 
     fun triggerBiometricUnlock() {
+        val accountId = snapshot.accountId?.trim().orEmpty()
+        if (accountId.isEmpty()) {
+            error = i18n.l("账号信息缺失，请使用主密码解锁", "Missing account ID. Please unlock with Master Password.")
+            return
+        }
         BiometricKeystoreManager.unlockWithPrompt(
             activity = activity,
+            expectedAccountId = accountId,
             title = i18n.l("解锁 Aster Warden", "Unlock Aster Warden"),
             subtitle = snapshot.account?.email ?: "",
             cancelText = i18n.l("使用主密码", "Use Master Password"),
@@ -149,9 +173,14 @@ fun AuthScreen(
                 scope.launch {
                     busy = true
                     error = null
-                    runCatching { NativeBridge.unlockWithKey(keyB64) }
-                        .onSuccess { onSnapshotUpdated(it) }
-                        .onFailure { error = it.message }
+                    val activeAccountId = snapshot.accountId?.trim().orEmpty()
+                    if (activeAccountId.isEmpty()) {
+                        error = i18n.l("账号信息缺失，请使用主密码解锁", "Missing account ID. Please unlock with Master Password.")
+                    } else {
+                        runCatching { NativeBridge.unlockWithKey(keyB64, activeAccountId) }
+                            .onSuccess { onSnapshotUpdated(it) }
+                            .onFailure { error = i18n.localizeError(it.message) }
+                    }
                     busy = false
                 }
             },
@@ -159,8 +188,8 @@ fun AuthScreen(
         )
     }
 
-    LaunchedEffect(isLocked, bioEnrolled) {
-        if (isLocked && bioEnrolled) {
+    LaunchedEffect(isLocked, bioEnrolled, snapshot.accountId) {
+        if (isLocked && bioEnrolled && !snapshot.accountId.isNullOrBlank()) {
             triggerBiometricUnlock()
         }
     }
@@ -207,6 +236,7 @@ fun AuthScreen(
                             twoFaProviders2 = null
                             otpCode = ""
                             waitingWebAuthn = false
+                            webAuthnInitiatedAtMs = null
                             res.snapshot?.let(onSnapshotUpdated)
                             onToast(
                                 if (remember2fa) i18n.l("已登录并记住本机 2FA 信任", "Signed in & remembered this device")
@@ -217,6 +247,7 @@ fun AuthScreen(
                             twoFaProviders = res.providers
                             twoFaProviders2 = res.providers2
                             waitingWebAuthn = false
+                            webAuthnInitiatedAtMs = null
                             error = i18n.l("两步验证未通过，请重试", "Two-step verification failed, please retry")
                         }
                         else -> {
@@ -224,11 +255,13 @@ fun AuthScreen(
                             twoFaProviders = emptyList()
                             twoFaProviders2 = null
                             waitingWebAuthn = false
+                            webAuthnInitiatedAtMs = null
                             error = i18n.l("设备授权已失效，请重新发起推送", "Device approval expired, please request again")
                         }
                     }
                 }.onFailure {
                     waitingWebAuthn = false
+                    webAuthnInitiatedAtMs = null
                     error = i18n.localizeError(it.message)
                 }
                 busy = false
@@ -255,6 +288,7 @@ fun AuthScreen(
                         twoFaProviders2 = null
                         newDeviceMessage = null
                         waitingWebAuthn = false
+                        webAuthnInitiatedAtMs = null
                     }
                     "two_factor_required" -> {
                         twoFaProviders = res.providers
@@ -267,6 +301,7 @@ fun AuthScreen(
                         }
                         otpCode = ""
                         waitingWebAuthn = false
+                        webAuthnInitiatedAtMs = null
                         if (!effToken.isNullOrBlank()) {
                             error = res.message?.takeIf { it.isNotBlank() }?.let { i18n.localizeError(it) }
                                 ?: i18n.l("两步验证未通过或已过期，请重试", "Two-step verification failed or expired, please retry")
@@ -283,6 +318,7 @@ fun AuthScreen(
                 }
             }.onFailure {
                 waitingWebAuthn = false
+                webAuthnInitiatedAtMs = null
                 error = i18n.localizeError(it.message)
             }
             busy = false
@@ -292,17 +328,20 @@ fun AuthScreen(
     // Receive WebAuthn / Passkey 2FA deep-link callback from Custom Tab / System Browser
     LaunchedEffect(webAuthnCallback?.id) {
         val cb = webAuthnCallback ?: return@LaunchedEffect
-        val accepting = waitingWebAuthn || twoFaProviders.contains(7)
+        val accepting = shouldAcceptWebAuthnCallback(waitingWebAuthn, webAuthnInitiatedAtMs)
         if (!accepting) {
+            waitingWebAuthn = false
+            webAuthnInitiatedAtMs = null
             onConsumeWebAuthnCallback()
             return@LaunchedEffect
         }
         waitingWebAuthn = false
+        webAuthnInitiatedAtMs = null
         if (!cb.token.isNullOrBlank()) {
             onToast(i18n.l("已收到 Passkey 授权，正在完成登录...", "Passkey verified, completing sign-in..."))
             submitLogin(override2faProvider = 7, override2faToken = cb.token)
         } else if (!cb.error.isNullOrBlank()) {
-            error = i18n.l("Passkey 验证未完成：${cb.error}", "Passkey verification failed: ${cb.error}")
+            error = sanitizeWebAuthnCallbackError(i18n)
         }
         onConsumeWebAuthnCallback()
     }
@@ -339,6 +378,7 @@ fun AuthScreen(
                         }
                         otpCode = ""
                         waitingWebAuthn = false
+                        webAuthnInitiatedAtMs = null
                         onToast(i18n.l("另一台设备已批准，请完成本次两步验证（完成后自动记住本机）", "Device approved! Complete 2FA once to trust this device"))
                     }
                 }
@@ -384,7 +424,9 @@ fun AuthScreen(
         val connectorUrl = "$webBase/webauthn-mobile-connector.html?data=$encoded"
 
         waitingWebAuthn = true
+        webAuthnInitiatedAtMs = System.currentTimeMillis()
         error = null
+        (activity.application as? dev.asterwarden.android.AsterWardenApp)?.setTransientExternalFlowActive(true)
         val parsedUri = Uri.parse(connectorUrl)
         try {
             // Use Chrome Custom Tabs (runs inside Aster Warden's task so MIUI/HyperOS won't
@@ -398,7 +440,9 @@ fun AuthScreen(
                 val intent = Intent(Intent.ACTION_VIEW, parsedUri)
                 activity.startActivity(intent)
             } catch (e: Exception) {
+                (activity.application as? dev.asterwarden.android.AsterWardenApp)?.setTransientExternalFlowActive(false)
                 waitingWebAuthn = false
+                webAuthnInitiatedAtMs = null
                 error = i18n.localizeError(e.message)
             }
         }
@@ -455,18 +499,29 @@ fun AuthScreen(
     fun submitUnlock() {
         if (busy) return
         dismissKeyboard()
+        val attemptedPin = unlockWithPin && snapshot.pinEnabled
         scope.launch {
             busy = true
             error = null
             runCatching {
-                if (unlockWithPin && snapshot.pinEnabled) NativeBridge.unlockPin(pin)
+                if (attemptedPin) NativeBridge.unlockPin(pin)
                 else NativeBridge.unlock(password)
             }.onSuccess {
                 password = ""
                 pin = ""
                 onSnapshotUpdated(it)
-            }.onFailure {
-                error = i18n.localizeError(it.message)
+            }.onFailure { err ->
+                error = i18n.localizeError(err.message)
+                if (attemptedPin) {
+                    val latest = runCatching { NativeBridge.getSnapshot() }.getOrNull()
+                    if (latest != null) {
+                        onSnapshotUpdated(latest)
+                        if (!latest.pinEnabled) {
+                            unlockWithPin = false
+                            pin = ""
+                        }
+                    }
+                }
             }
             busy = false
         }
@@ -480,6 +535,7 @@ fun AuthScreen(
     ) {
         if (twoFaProviders.isNotEmpty() || newDeviceMessage != null || deviceReq != null) {
             waitingWebAuthn = false
+            webAuthnInitiatedAtMs = null
             deviceReq = null
             pendingDevice2faReq = null
             twoFaProviders = emptyList()
@@ -583,7 +639,7 @@ fun AuthScreen(
                     },
                     visualTransformation = if (showPwd) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = if (unlockWithPin) KeyboardType.NumberPassword else KeyboardType.Password,
+                        keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { submitUnlock() }),
@@ -797,7 +853,10 @@ fun AuthScreen(
                             }
 
                             if (waitingWebAuthn) {
-                                TextButton(onClick = { waitingWebAuthn = false }) {
+                                TextButton(onClick = {
+                                    waitingWebAuthn = false
+                                    webAuthnInitiatedAtMs = null
+                                }) {
                                     Text(i18n.l("取消等待 / 重新发起", "Cancel & Retry"), fontSize = 12.sp)
                                 }
                             }
@@ -825,6 +884,7 @@ fun AuthScreen(
                     OutlinedButton(
                         onClick = {
                             waitingWebAuthn = false
+                            webAuthnInitiatedAtMs = null
                             pendingDevice2faReq = null
                             twoFaProviders = emptyList()
                             twoFaProviders2 = null

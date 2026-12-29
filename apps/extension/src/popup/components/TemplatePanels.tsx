@@ -143,6 +143,22 @@ const ExtWifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payload, s
     </div>
   );
 };
+export function sanitizeSafeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeHexAccent(raw: string | undefined, fallback = '#6366f1'): string {
+  return raw && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim() : fallback;
+}
+
 export const ExtTemplateDetailSection: React.FC<{
   item: VaultItem;
   spec: VaultTemplateSpec;
@@ -152,6 +168,17 @@ export const ExtTemplateDetailSection: React.FC<{
   const { L, locale } = useExtI18n();
   const isEn = locale === 'en';
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (revealed.size === 0) return;
+    const hideAll = () => setRevealed(new Set());
+    const timer = window.setTimeout(hideAll, 30_000);
+    window.addEventListener('blur', hideAll);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', hideAll);
+    };
+  }, [revealed]);
 
   const toggle = (key: string) => {
     setRevealed((prev) => {
@@ -264,7 +291,8 @@ export const ExtTemplateDetailSection: React.FC<{
           const isSeed = sf?.kind === 'seed' || (spec.id === 'crypto_wallet' && /seed|mnemonic|助记词/i.test(f.name));
           const isRecovery = sf?.kind === 'recovery' || (spec.id === 'recovery_codes' && /recovery|恢复码/i.test(f.name));
           const isEnv = sf?.kind === 'env' || (spec.id === 'env_vars' && /variables|env/i.test(f.name));
-          const isUrl = sf?.kind === 'url' || /^https?:\/\//i.test(f.value.trim());
+          const isUrlField = sf?.kind === 'url' || /^https?:\/\//i.test(f.value.trim());
+          const safeHref = isUrlField ? sanitizeSafeHttpUrl(f.value) : null;
 
           if (isSeed && f.value.trim()) {
             const words = splitSeedWords(f.value);
@@ -425,11 +453,11 @@ export const ExtTemplateDetailSection: React.FC<{
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                {isUrl && (
+                {safeHref && (
                   <a
-                    href={f.value.trim()}
+                    href={safeHref}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="p-1.5 rounded-lg text-slate-400 hover:text-blue-500"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -635,7 +663,7 @@ export const ExtTypePickerDropdown: React.FC<{
               <ExtTemplateIcon
                 icon={activeTemplate.icon}
                 className="w-3.5 h-3.5 shrink-0"
-                style={{ color: activeTemplate.accent }}
+                style={{ color: sanitizeHexAccent(activeTemplate.accent) }}
               />
               <span className="truncate font-medium">{getTemplateName(activeTemplate, locale)}</span>
             </>
@@ -708,7 +736,7 @@ export const ExtTypePickerDropdown: React.FC<{
                         <ExtTemplateIcon
                           icon={tpl.icon}
                           className="w-3.5 h-3.5 shrink-0"
-                          style={{ color: tpl.accent }}
+                          style={{ color: sanitizeHexAccent(tpl.accent) }}
                         />
                         <span className="truncate">{getTemplateName(tpl, locale)}</span>
                       </span>

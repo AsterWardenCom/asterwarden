@@ -202,6 +202,7 @@ export type RuntimeRequest =
   | { type: 'CONTENT_GET_MATCHES' }
   | { type: 'CONTENT_REQUEST_FILL'; payload: { itemId: string } }
   | { type: 'CONTENT_OPEN_POPUP' }
+  | { type: 'CONTENT_COPY_SECRET' }
   | {
       type: 'CONTENT_PASSKEY_QUERY';
       payload: {
@@ -258,6 +259,14 @@ export interface ContentMatchesResult {
   inlineAutofill: boolean;
   saveLoginPrompt: boolean;
   matches: InlineMatchSummary[];
+}
+
+export interface SaveCapturedLoginResult {
+  saved: true;
+}
+
+export interface WebAuthn2faSubmitResult {
+  unlocked: true;
 }
 
 export type StateResponse = VaultStateSnapshot;

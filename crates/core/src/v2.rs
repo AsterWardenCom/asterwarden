@@ -48,7 +48,7 @@ pub(crate) fn parse_snapshot(mut value: Value) -> Option<SyncResponse> {
             continue;
         }
         let cipher: V2Cipher = serde_json::from_value(entry.take()).ok()?;
-        if cipher.id.is_empty() || !ids.insert(cipher.id.clone()) || cipher.reprompt > 1 {
+        if cipher.id.is_empty() || !ids.insert(cipher.id.clone()) {
             return None;
         }
         ciphers.push(cipher);
@@ -257,18 +257,18 @@ impl Session {
         {
             return Err(invalid());
         }
-        use zeroize::Zeroize;
+        use zeroize::Zeroizing;
         let user = {
-            let padded_try = pad_cose_key_bytes(cose_bytes).ok().and_then(|mut padded| {
-                let b64 = STANDARD.encode(&padded);
-                padded.zeroize();
-                bitwarden_crypto::SymmetricCryptoKey::try_from(b64).ok()
+            let padded_try = pad_cose_key_bytes(cose_bytes).ok().and_then(|padded| {
+                let padded = Zeroizing::new(padded);
+                let b64 = Zeroizing::new(STANDARD.encode(&*padded));
+                bitwarden_crypto::SymmetricCryptoKey::try_from(b64.as_str().to_owned()).ok()
             });
             match padded_try {
                 Some(k) => k,
                 None => {
-                    let b64 = STANDARD.encode(cose_bytes);
-                    bitwarden_crypto::SymmetricCryptoKey::try_from(b64)
+                    let b64 = Zeroizing::new(STANDARD.encode(cose_bytes));
+                    bitwarden_crypto::SymmetricCryptoKey::try_from(b64.as_str().to_owned())
                         .map_err(|_| VaultError::Custom("无效的 V2 会话密钥".into()))?
                 }
             }
@@ -288,15 +288,13 @@ impl Session {
     }
 
     pub(crate) fn export_user_key_cose(&self) -> Result<Vec<u8>, VaultError> {
-        use zeroize::Zeroize;
+        use zeroize::Zeroizing;
         let ctx = self.store.context();
         #[allow(deprecated)]
         let key = ctx.dangerous_get_symmetric_key(Slot::User).checked()?;
-        let mut b64 = key.to_base64().to_string();
-        let mut decoded = STANDARD.decode(b64.as_bytes()).map_err(|_| invalid())?;
-        b64.zeroize();
+        let b64 = Zeroizing::new(key.to_base64().to_string());
+        let decoded = Zeroizing::new(STANDARD.decode(b64.as_bytes()).map_err(|_| invalid())?);
         let raw = unpad_cose_key_bytes(&decoded)?.to_vec();
-        decoded.zeroize();
         Ok(raw)
     }
 
@@ -385,7 +383,7 @@ impl Session {
         &self,
         sync: &SyncResponse,
     ) -> std::collections::HashMap<String, crate::crypto::SymmetricKey> {
-        use zeroize::Zeroize;
+        use zeroize::Zeroizing;
         let mut org_keys = std::collections::HashMap::new();
         let Some(data) = sync.v2.as_ref() else {
             return org_keys;
@@ -403,34 +401,32 @@ impl Session {
         let Ok(enc_priv) = cose(wrapped_priv) else {
             return org_keys;
         };
-        let Ok(mut pkcs8): Result<Vec<u8>, _> =
+        let Ok(pkcs8_raw): Result<Vec<u8>, _> =
             enc_priv.decrypt(&mut self.store.context(), Slot::User)
         else {
             return org_keys;
         };
+        let pkcs8 = Zeroizing::new(pkcs8_raw);
         for org in orgs {
             if !org.enabled {
                 continue;
             }
             if let Some(enc_org_key) = &org.key {
-                if let Ok(mut raw_org) = crate::crypto::rsa_decrypt(enc_org_key, &pkcs8) {
+                if let Ok(raw_org_vec) = crate::crypto::rsa_decrypt(enc_org_key, &pkcs8) {
+                    let raw_org = Zeroizing::new(raw_org_vec);
                     if let Ok(sk) = crate::crypto::SymmetricKey::from_bytes(&raw_org) {
                         org_keys.insert(org.id.clone(), sk);
                     }
-                    raw_org.zeroize();
                 }
             }
         }
-        pkcs8.zeroize();
         org_keys
     }
 
     pub(crate) fn decrypt_send(&self, raw: &RawSend, web_base: &str) -> Result<VaultSend, VaultError> {
-        use zeroize::Zeroize;
-        let mut seed = self.unwrap_send_seed(&raw.key)?;
-        let res = crate::send::decrypt_send_with_seed(raw, &seed, web_base).map_err(VaultError::from);
-        seed.zeroize();
-        res
+        use zeroize::Zeroizing;
+        let seed = Zeroizing::new(self.unwrap_send_seed(&raw.key)?);
+        crate::send::decrypt_send_with_seed(raw, &seed, web_base).map_err(VaultError::from)
     }
 
     pub(crate) fn encrypt_attachment(
@@ -795,7 +791,7 @@ impl Content {
             notes: self.notes.unwrap_or_default(),
             cipher_type,
             favorite: raw.favorite,
-            reprompt: raw.reprompt == 1,
+            reprompt: raw.reprompt != 0,
             folder_id: raw.folder_id.clone(),
             creation_date: raw.creation_date.clone(),
             revision_date: raw.revision_date.clone(),
@@ -1229,6 +1225,7 @@ pub(crate) mod tests {
             biometric_wrapped_key: None,
             pin_wrapped_key: None,
             pin_salt: None,
+            pin_failed_attempts: 0,
             is_active: true,
         };
 
@@ -1241,5 +1238,23 @@ pub(crate) mod tests {
         // Also accept legacy bitwarden-crypto padded COSE bytes gracefully
         let restored_padded = Session::from_cache_cose_key(&rec, &padded_cose).unwrap();
         assert_eq!(restored_padded.export_user_key_cose().unwrap(), raw_cose);
+    }
+
+    #[test]
+    fn v2_parse_snapshot_tolerates_unknown_reprompt_value() {
+        let (_token, mut wire) = fixture();
+        wire["ciphers"][0]["reprompt"] = serde_json::json!(2);
+        let parsed = parse_snapshot(wire).expect("unknown reprompt value must not abort snapshot parse");
+        assert_eq!(parsed.v2.as_ref().unwrap().ciphers[0].reprompt, 2);
+
+        let kdf = KdfConfig {
+            kdf_iterations: 5000,
+            ..Default::default()
+        };
+        let master = crate::crypto::make_master_key(PASSWORD, EMAIL, &kdf).unwrap();
+        let session = Session::open(&parsed, &master).unwrap();
+        let view = session.read(&parsed, "https://vault.bitwarden.com").unwrap();
+        assert_eq!(view.items.len(), 1);
+        assert!(view.items[0].reprompt);
     }
 }

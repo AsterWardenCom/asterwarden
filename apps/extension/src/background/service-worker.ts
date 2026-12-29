@@ -17,13 +17,21 @@ import {
   VaultStateSnapshot,
 } from '../core/types';
 import { RuntimeRequest, RuntimeResponse } from '../shared/messages';
+import {
+  detectOsFromNavigator,
+  formatNativeMessagingError,
+  normalizeRuntimePlatformOs,
+  type ExtensionOs,
+} from '../shared/platform';
 import { MatchSummaryResult, StorageAdapter, VaultEngine } from './vault-engine';
 
 const AUTO_LOCK_ALARM = 'asterwarden_auto_lock';
 const CLIPBOARD_CLEAR_ALARM = 'asterwarden_clipboard_clear';
+const CLIPBOARD_CLEAR_DEADLINE_KEY = 'aw_clipboard_clear_deadline_at';
 const LAST_USER_ACTIVITY_KEY = 'aw_last_user_activity_at';
 const LAST_DESKTOP_SYNC_KEY = 'aw_last_desktop_sync_state';
 const DESKTOP_NATIVE_HOST = 'com.asterwarden.desktop';
+const IMMEDIATE_LOCK_FALLBACK_MINUTES = 1;
 
 interface ObservedDesktopState {
   identity: string;
@@ -49,7 +57,7 @@ async function getLastDesktopSync(): Promise<ObservedDesktopState | null> {
 async function setLastDesktopSync(next: ObservedDesktopState | null): Promise<void> {
   try {
     if (!next) {
-      await chrome.storage.session.remove(LAST_DESKTOP_SYNC_KEY);
+      await chrome.storage.session.remove([LAST_DESKTOP_SYNC_KEY]);
     } else {
       await chrome.storage.session.set({ [LAST_DESKTOP_SYNC_KEY]: next });
     }
@@ -60,9 +68,34 @@ async function setLastDesktopSync(next: ObservedDesktopState | null): Promise<vo
 
 let clipboardTimeoutId: ReturnType<typeof setTimeout> | null = null;
 let clipboardPendingClear = false;
+let activePopupPorts = 0;
+
+async function setClipboardClearDeadline(deadlineMs: number | null): Promise<void> {
+  clipboardPendingClear = deadlineMs !== null;
+  try {
+    if (deadlineMs === null) {
+      await chrome.storage.session.remove([CLIPBOARD_CLEAR_DEADLINE_KEY]);
+    } else {
+      await chrome.storage.session.set({ [CLIPBOARD_CLEAR_DEADLINE_KEY]: deadlineMs });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function hasPendingClipboardClear(): Promise<boolean> {
+  if (clipboardPendingClear) return true;
+  try {
+    const res = await chrome.storage.session.get(CLIPBOARD_CLEAR_DEADLINE_KEY);
+    const deadline = res[CLIPBOARD_CLEAR_DEADLINE_KEY];
+    return typeof deadline === 'number' && deadline > 0;
+  } catch {
+    return false;
+  }
+}
 
 async function clearClipboardViaOffscreen(): Promise<void> {
-  clipboardPendingClear = false;
+  await setClipboardClearDeadline(null);
   if (clipboardTimeoutId !== null) {
     clearTimeout(clipboardTimeoutId);
     clipboardTimeoutId = null;
@@ -94,17 +127,40 @@ async function scheduleClipboardClear(seconds: number): Promise<void> {
   }
   await chrome.alarms.clear(CLIPBOARD_CLEAR_ALARM).catch(() => {});
   if (seconds <= 0) {
-    clipboardPendingClear = false;
+    await setClipboardClearDeadline(null);
     return;
   }
-  clipboardPendingClear = true;
-  // Durable MV3 alarm survives service worker suspension
-  chrome.alarms.create(CLIPBOARD_CLEAR_ALARM, { when: Date.now() + seconds * 1000 });
+  const deadline = Date.now() + seconds * 1000;
+  await setClipboardClearDeadline(deadline);
+  // Durable MV3 alarm + session deadline survives service worker suspension
+  chrome.alarms.create(CLIPBOARD_CLEAR_ALARM, { when: deadline });
   // In-memory timer handles sub-30s timeouts accurately while worker stays awake
   if (seconds <= 60) {
     clipboardTimeoutId = setTimeout(() => {
       void clearClipboardViaOffscreen();
     }, seconds * 1000);
+  }
+}
+
+async function restorePendingClipboardClear(): Promise<void> {
+  try {
+    const res = await chrome.storage.session.get(CLIPBOARD_CLEAR_DEADLINE_KEY);
+    const deadline = res[CLIPBOARD_CLEAR_DEADLINE_KEY];
+    if (typeof deadline !== 'number' || deadline <= 0) return;
+    clipboardPendingClear = true;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      await clearClipboardViaOffscreen();
+      return;
+    }
+    chrome.alarms.create(CLIPBOARD_CLEAR_ALARM, { when: deadline });
+    if (remainingMs <= 60_000 && clipboardTimeoutId === null) {
+      clipboardTimeoutId = setTimeout(() => {
+        void clearClipboardViaOffscreen();
+      }, remainingMs);
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -141,6 +197,24 @@ function normalizeDesktopServer(raw: unknown): ServerConfig {
   return { preset: 'us' };
 }
 
+let cachedRuntimeOs: ExtensionOs | null = null;
+function resolveRuntimeOs(): Promise<ExtensionOs> {
+  if (cachedRuntimeOs) return Promise.resolve(cachedRuntimeOs);
+  return new Promise((resolve) => {
+    if (chrome.runtime?.getPlatformInfo) {
+      chrome.runtime.getPlatformInfo((info) => {
+        cachedRuntimeOs = info?.os
+          ? normalizeRuntimePlatformOs(info.os)
+          : detectOsFromNavigator();
+        resolve(cachedRuntimeOs);
+      });
+      return;
+    }
+    cachedRuntimeOs = detectOsFromNavigator();
+    resolve(cachedRuntimeOs);
+  });
+}
+
 function sendDesktopNative(
   payload: Record<string, unknown>,
   timeoutMs = 1200
@@ -166,7 +240,10 @@ function sendDesktopNative(
           settled = true;
           clearTimeout(timer);
           if (chrome.runtime.lastError) {
-            resolve({ ok: false, error: chrome.runtime.lastError.message || '桌面端未连接' });
+            const rawErr = chrome.runtime.lastError.message || '桌面端未连接';
+            void resolveRuntimeOs().then((os) => {
+              resolve({ ok: false, error: formatNativeMessagingError(rawErr, os) });
+            });
             return;
           }
           resolve(resp || { ok: false, error: '桌面端无响应' });
@@ -217,7 +294,6 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
   const extId = accountIdentityKey(state.account);
   const prevDesktop = await getLastDesktopSync();
   const syncEnabled = state.settings.syncWithDesktop !== false;
-  const requireBio = Boolean(state.settings.requireBiometricForDesktopSync);
 
   let nextState = state;
   if (syncEnabled && desktopId && desktopMutationDepth === 0) {
@@ -232,48 +308,12 @@ async function reconcileDesktopSync(state: VaultStateSnapshot): Promise<VaultSta
     if (desktopJustLocked && extId === desktopId && nextState.status === 'unlocked') {
       await clearAutoLockState();
       nextState = await engine.lock();
-    } else {
+    } else if (desktopChangedAccount && extId !== desktopId) {
       // 2. Desktop explicitly switched to another account that Extension ALSO has -> follow it
-      if (desktopChangedAccount && extId !== desktopId) {
-        const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
-        if (switched.found) {
-          nextState = switched.state;
-        }
-      }
-      // 3. Same account, Desktop is unlocked, Extension is locked, and seamless sync is enabled -> auto-unlock (V1 or V2)
-      if (
-        accountIdentityKey(nextState.account) === desktopId &&
-        nextState.status === 'locked' &&
-        desktopStatus === 'unlocked' &&
-        !requireBio
-      ) {
-        const keyRes = await sendDesktopNative(
-          {
-            action: 'unlock_biometric',
-            email: desktopHint.email,
-            server: {
-              preset: desktopHint.server.preset,
-              ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
-                ? { baseUrl: desktopHint.server.baseUrl }
-                : {}),
-            },
-            requireBiometric: false,
-          },
-          1500
-        );
-        const uk = String(keyRes.data?.userKeyB64 || '');
-        const v2k = String(keyRes.data?.v2KeyB64 || '');
-        if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
-          try {
-            nextState = await engine.unlockWithDesktopKey(desktopHint.email, {
-              userKeyB64: uk,
-              v2KeyB64: v2k,
-            });
-            triggerBackgroundSync(true);
-          } catch {
-            // Keep locked state if local cache key verification rejects
-          }
-        }
+      // (Never silently export/unlock keys without explicit biometric verification)
+      const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
+      if (switched.found) {
+        nextState = switched.state;
       }
     }
   }
@@ -315,7 +355,6 @@ async function reconcileDesktopSyncStatus(
   const prevDesktop = await getLastDesktopSync();
   const settings = await engine.getSettings();
   const syncEnabled = settings.syncWithDesktop !== false;
-  const requireBio = Boolean(settings.requireBiometricForDesktopSync);
 
   let currentStatus = baseStatus;
   if (syncEnabled && desktopId && desktopMutationDepth === 0) {
@@ -330,47 +369,10 @@ async function reconcileDesktopSyncStatus(
       await clearAutoLockState();
       await engine.lock();
       currentStatus = await engine.getPopupSyncStatus();
-    } else {
-      if (desktopChangedAccount && currentStatus.activeAccountKey !== desktopId) {
-        const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
-        if (switched.found) {
-          currentStatus = await engine.getPopupSyncStatus();
-        }
-      }
-      if (
-        currentStatus.activeAccountKey === desktopId &&
-        currentStatus.status === 'locked' &&
-        desktopStatus === 'unlocked' &&
-        !requireBio
-      ) {
-        const keyRes = await sendDesktopNative(
-          {
-            action: 'unlock_biometric',
-            email: desktopHint.email,
-            server: {
-              preset: desktopHint.server.preset,
-              ...(desktopHint.server.preset === 'custom' && desktopHint.server.baseUrl
-                ? { baseUrl: desktopHint.server.baseUrl }
-                : {}),
-            },
-            requireBiometric: false,
-          },
-          1500
-        );
-        const uk = String(keyRes.data?.userKeyB64 || '');
-        const v2k = String(keyRes.data?.v2KeyB64 || '');
-        if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
-          try {
-            await engine.unlockWithDesktopKey(desktopHint.email, {
-              userKeyB64: uk,
-              v2KeyB64: v2k,
-            });
-            currentStatus = await engine.getPopupSyncStatus();
-            triggerBackgroundSync(true);
-          } catch {
-            // Keep locked state if local cache key verification rejects
-          }
-        }
+    } else if (desktopChangedAccount && currentStatus.activeAccountKey !== desktopId) {
+      const switched = await engine.switchAccount(desktopHint.email, desktopHint.server);
+      if (switched.found) {
+        currentStatus = await engine.getPopupSyncStatus();
       }
     }
   }
@@ -770,7 +772,7 @@ function mountAsterWardenWebAuthnBridge(
 }
 
 // Restrict chrome.storage.session so content scripts can NEVER access the decrypted UserKey
-if (chrome.storage?.session?.setAccessLevel) {
+if (typeof chrome !== 'undefined' && chrome.storage?.session?.setAccessLevel) {
   chrome.storage.session
     .setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
     .catch(() => {});
@@ -780,6 +782,9 @@ async function scheduleAutoLock(minutes: number): Promise<void> {
   await chrome.alarms.clear(AUTO_LOCK_ALARM);
   if (minutes > 0) {
     chrome.alarms.create(AUTO_LOCK_ALARM, { delayInMinutes: minutes });
+  } else if (minutes === -1) {
+    // Fallback alarm ensures unlocks from content scripts (no popup port) cannot remain unlocked forever
+    chrome.alarms.create(AUTO_LOCK_ALARM, { delayInMinutes: IMMEDIATE_LOCK_FALLBACK_MINUTES });
   }
 }
 
@@ -801,11 +806,21 @@ async function handleAutoLockAlarm(): Promise<void> {
       return;
     }
     const minutes = state.settings.autoLockMinutes;
-    if (minutes <= 0) {
+    if (minutes === 0) {
       await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
       return;
     }
-    const windowMs = minutes * 60_000;
+    if (minutes === -1) {
+      if (activePopupPorts > 0) {
+        await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
+        chrome.alarms.create(AUTO_LOCK_ALARM, { delayInMinutes: IMMEDIATE_LOCK_FALLBACK_MINUTES });
+        return;
+      }
+    } else if (minutes < 0) {
+      await chrome.alarms.clear(AUTO_LOCK_ALARM).catch(() => {});
+      return;
+    }
+    const windowMs = (minutes === -1 ? IMMEDIATE_LOCK_FALLBACK_MINUTES : minutes) * 60_000;
     const res = await chrome.storage.session
       .get(LAST_USER_ACTIVITY_KEY)
       .catch(() => ({} as Record<string, unknown>));
@@ -821,13 +836,13 @@ async function handleAutoLockAlarm(): Promise<void> {
       return;
     }
 
-    if (clipboardPendingClear) {
+    if (await hasPendingClipboardClear()) {
       void clearClipboardViaOffscreen();
     }
     await clearAutoLockState();
     await engine.lock();
   } catch {
-    if (clipboardPendingClear) {
+    if (await hasPendingClipboardClear()) {
       void clearClipboardViaOffscreen();
     }
     await clearAutoLockState();
@@ -944,76 +959,144 @@ const chromeStorageAdapter: StorageAdapter = {
 
 const engine = new VaultEngine(chromeStorageAdapter);
 const SYNC_ALARM = 'aw-session-sync';
-void chrome.alarms.get(SYNC_ALARM).then(alarm => {
-  if (!alarm) chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 1 });
-});
+if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+  void chrome.alarms?.get(SYNC_ALARM).then(alarm => {
+    if (!alarm) chrome.alarms.create(SYNC_ALARM, { periodInMinutes: 1 });
+  });
+  void restorePendingClipboardClear();
 
-chrome.runtime.onConnect.addListener(port => {
-  if (port.name !== 'vault-popup' || !port.sender?.url?.startsWith(chrome.runtime.getURL('popup.html'))) return;
-  port.onDisconnect.addListener(() => {
-    void engine.getSettings().then(async settings => {
-      if (settings.autoLockMinutes === -1) {
-        await clearAutoLockState();
-        return engine.lock();
+  chrome.runtime.onConnect?.addListener(port => {
+    if (port.name !== 'vault-popup' || !port.sender?.url?.startsWith(chrome.runtime.getURL('popup.html'))) return;
+    activePopupPorts += 1;
+    port.onDisconnect.addListener(() => {
+      activePopupPorts = Math.max(0, activePopupPorts - 1);
+      if (activePopupPorts === 0) {
+        void engine.getSettings().then(async settings => {
+          if (settings.autoLockMinutes === -1) {
+            if (await hasPendingClipboardClear()) void clearClipboardViaOffscreen();
+            await clearAutoLockState();
+            return engine.lock();
+          }
+        });
       }
     });
   });
-});
 
-// Auto-lock, periodic sync & clipboard auto-clear alarm triggers
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === SYNC_ALARM) {
-    triggerBackgroundSync();
-  }
-  if (alarm.name === AUTO_LOCK_ALARM) {
-    void handleAutoLockAlarm();
-  }
-  if (alarm.name === CLIPBOARD_CLEAR_ALARM) {
-    void clearClipboardViaOffscreen();
-  }
-});
+  chrome.idle?.onStateChanged?.addListener((newState) => {
+    if (newState === 'locked') {
+      void engine.getSettings().then(async (settings) => {
+        if (settings.autoLockMinutes !== 0) {
+          if (await hasPendingClipboardClear()) void clearClipboardViaOffscreen();
+          await clearAutoLockState();
+          await engine.lock();
+        }
+      });
+    }
+  });
 
-// Keep tab badge fresh
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  // Auto-lock, periodic sync & clipboard auto-clear alarm triggers
+  chrome.alarms?.onAlarm.addListener((alarm) => {
+    if (alarm.name === SYNC_ALARM) {
+      triggerBackgroundSync();
+    }
+    if (alarm.name === AUTO_LOCK_ALARM) {
+      void handleAutoLockAlarm();
+    }
+    if (alarm.name === CLIPBOARD_CLEAR_ALARM) {
+      void clearClipboardViaOffscreen();
+    }
+  });
+
+  // Keep tab badge fresh
+  chrome.tabs?.onActivated.addListener(async ({ tabId }) => {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      await updateBadgeForTab(tabId, tab.url);
+    } catch {
+      // Ignore
+    }
+  });
+
+  chrome.tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url || changeInfo.status === 'complete') {
+      updateBadgeForTab(tabId, tab.url);
+    }
+  });
+
+  chrome.tabs?.onRemoved.addListener((tabId) => {
+    for (const [id, sess] of pendingWebAuthnSessions.entries()) {
+      if (sess.tabId === tabId) {
+        pendingWebAuthnSessions.delete(id);
+      }
+    }
+  });
+
+  // Global keyboard commands
+  chrome.commands?.onCommand.addListener(async (command) => {
+    if (command === 'lock_vault') {
+      await clearAutoLockState();
+      await engine.lock();
+      return;
+    }
+    if (command === 'autofill_current') {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab?.id || !tab.url) return;
+      const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
+      if (status === 'unlocked' && matches.length > 0) {
+        const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
+        chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
+      }
+    }
+  });
+}
+
+function isSameOriginUrl(url: string | undefined, expectedOrigin: string): boolean {
+  if (!url) return false;
   try {
-    const tab = await chrome.tabs.get(tabId);
-    await updateBadgeForTab(tabId, tab.url);
+    return new URL(url).origin === expectedOrigin;
   } catch {
-    // Ignore
+    return false;
   }
-});
+}
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.url || changeInfo.status === 'complete') {
-    updateBadgeForTab(tabId, tab.url);
+function isValidContentSender(sender: chrome.runtime.MessageSender): boolean {
+  const pageUrl = sender.tab?.url;
+  return Boolean(
+    sender.id === chrome.runtime.id &&
+      pageUrl &&
+      sender.frameId === 0 &&
+      sender.url === pageUrl
+  );
+}
+
+async function isAllowedDesktopWebAuthnOrigin(origin: string): Promise<boolean> {
+  if (origin === 'https://vault.bitwarden.com' || origin === 'https://vault.bitwarden.eu') {
+    return true;
   }
-});
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const [id, sess] of pendingWebAuthnSessions.entries()) {
-    if (sess.tabId === tabId) {
-      pendingWebAuthnSessions.delete(id);
+  cleanupExpiredWebAuthnSessions();
+  for (const sess of pendingWebAuthnSessions.values()) {
+    if (sess.expectedOrigin === origin) return true;
+  }
+  const st = await engine.getState(false);
+  const servers: ServerConfig[] = [];
+  if (st.account && !st.account.isDemo) {
+    servers.push(st.account.server);
+  }
+  for (const acc of st.accounts || []) {
+    servers.push(acc.server);
+  }
+  for (const srv of servers) {
+    try {
+      const ep = resolveEndpoints(srv);
+      if (new URL(ep.webVault).origin === origin) {
+        return true;
+      }
+    } catch {
+      // ignore invalid custom server
     }
   }
-});
-
-// Global keyboard commands
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command === 'lock_vault') {
-    await clearAutoLockState();
-    await engine.lock();
-    return;
-  }
-  if (command === 'autofill_current') {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || !tab.url) return;
-    const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
-    if (status === 'unlocked' && matches.length > 0) {
-      const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
-      chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
-    }
-  }
-});
+  return false;
+}
 
 async function handleMessage(
   msg: RuntimeRequest,
@@ -1024,8 +1107,11 @@ async function handleMessage(
 
   try {
     switch (msg.type) {
-  case 'CONTENT_GET_MATCHES': {
-        const pageUrl = sender.tab?.url || '';
+      case 'CONTENT_GET_MATCHES': {
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const { status, matches, settings } = await engine.getMatchSummariesForUrl(pageUrl);
         let isBlocked = false;
         try {
@@ -1048,20 +1134,40 @@ async function handleMessage(
       }
 
       case 'CONTENT_REQUEST_FILL': {
-        const pageUrl = sender.tab?.url || '';
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const payload = await engine.getFillPayloadForUrl(msg.payload.itemId, pageUrl, false);
         return { ok: true, data: payload };
       }
 
       case 'CONTENT_OPEN_POPUP': {
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
         if (chrome.action.openPopup) {
           await chrome.action.openPopup().catch(() => {});
         }
         return { ok: true, data: true };
       }
 
+      case 'CONTENT_COPY_SECRET': {
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const settings = await engine.getSettings();
+        if (settings.clipboardClearSeconds > 0) {
+          await scheduleClipboardClear(settings.clipboardClearSeconds);
+        }
+        return { ok: true, data: true };
+      }
+
       case 'CONTENT_PASSKEY_QUERY': {
-        const pageUrl = sender.tab?.url || '';
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const res = await engine.queryPasskeysForSite({
           pageUrl,
           rpId: msg.payload.rpId,
@@ -1071,7 +1177,10 @@ async function handleMessage(
       }
 
       case 'CONTENT_PASSKEY_SIGN': {
-        const pageUrl = sender.tab?.url || '';
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const signed = await engine.signPasskeyForSite({
           pageUrl,
           itemId: msg.payload.itemId,
@@ -1085,7 +1194,10 @@ async function handleMessage(
       }
 
       case 'CONTENT_PASSKEY_CREATE_QUERY': {
-        const pageUrl = sender.tab?.url || '';
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const res = await engine.queryPasskeyCreateCandidates({
           pageUrl,
           rpId: msg.payload.rpId,
@@ -1095,7 +1207,10 @@ async function handleMessage(
       }
 
       case 'CONTENT_PASSKEY_CREATE_SAVE': {
-        const pageUrl = sender.tab?.url || '';
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        const pageUrl = sender.tab!.url!;
         const attestation = await engine.createPasskeyForSite({
           pageUrl,
           targetItemId: msg.payload.targetItemId,
@@ -1114,56 +1229,75 @@ async function handleMessage(
       }
 
       case 'CONTENT_PASSKEY_UNLOCK_DESKTOP': {
-        const nativeRes = await new Promise<{ ok?: boolean; data?: Record<string, unknown>; error?: string }>(
-          (resolve) => {
-            if (!chrome.runtime.sendNativeMessage) {
-              resolve({ ok: false, error: '当前浏览器不支持桌面端生物识别联动' });
-              return;
-            }
-            chrome.runtime.sendNativeMessage(
-              'com.asterwarden.desktop',
-              { id: Date.now(), action: 'unlock_biometric' },
-              (resp) => {
-                if (chrome.runtime.lastError) {
-                  resolve({
-                    ok: false,
-                    error: '未检测到配对的 Aster Warden 桌面端，请点击下方按钮打开插件输入主密码解锁',
-                  });
-                  return;
-                }
-                resolve(resp || { ok: false, error: '桌面端无响应' });
-              }
-            );
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
+        }
+        return withDesktopMutation(async () => {
+          const curState = await engine.getState(false);
+          if (curState.settings.syncWithDesktop === false) {
+            return { ok: false, error: '未开启桌面端同步联动，请打开 Aster Warden 插件解锁' };
           }
-        );
-        if (!nativeRes.ok) {
-          return { ok: false, error: nativeRes.error || '桌面端生物识别解锁失败' };
-        }
-        const desktopEmail = String(nativeRes.data?.email || '');
-        const userKeyB64 = String(nativeRes.data?.userKeyB64 || '');
-        const v2KeyB64 = String(nativeRes.data?.v2KeyB64 || '');
-        if (!userKeyB64 && !v2KeyB64) {
-          return { ok: false, error: '桌面端未返回会话密钥' };
-        }
-        const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
-        const switched = await engine.switchAccount(desktopEmail, desktopServer);
-        if (!switched.found) {
-          return { ok: false, error: '插件尚未添加该服务器上的对应账号，请先在插件中登录' };
-        }
-        await engine.unlockWithDesktopKey(desktopEmail, { userKeyB64, v2KeyB64 });
-        return { ok: true, data: { unlocked: true } };
+          const activeAcc = curState.account;
+          if (!activeAcc) {
+            return { ok: false, error: '插件尚未登录账号，请先打开插件登录' };
+          }
+          const nativeRes = await sendDesktopNative(
+            {
+              action: 'unlock_biometric',
+              email: activeAcc.email,
+              server: {
+                preset: activeAcc.server.preset,
+                ...(activeAcc.server.preset === 'custom' && activeAcc.server.baseUrl
+                  ? { baseUrl: activeAcc.server.baseUrl }
+                  : {}),
+              },
+              requireBiometric: true,
+            },
+            60_000
+          );
+          if (!nativeRes.ok) {
+            return { ok: false, error: nativeRes.error || '桌面端生物识别解锁失败' };
+          }
+          const desktopEmail = String(nativeRes.data?.email || '');
+          const userKeyB64 = String(nativeRes.data?.userKeyB64 || '');
+          const v2KeyB64 = String(nativeRes.data?.v2KeyB64 || '');
+          if (!userKeyB64 && !v2KeyB64) {
+            return { ok: false, error: '桌面端未返回会话密钥' };
+          }
+          const desktopServer = normalizeDesktopServer(nativeRes.data?.server);
+          if (
+            accountIdentityKey({ email: desktopEmail, server: desktopServer }) !==
+            accountIdentityKey(activeAcc)
+          ) {
+            return {
+              ok: false,
+              error: '桌面端当前账号与插件当前账号不一致，请先切换账号或打开插件解锁',
+            };
+          }
+          await engine.unlockWithDesktopKey(activeAcc.email, { userKeyB64, v2KeyB64 });
+          await setLastDesktopSync({
+            identity: accountIdentityKey(activeAcc),
+            status: 'unlocked',
+          });
+          await scheduleAutoLock(curState.settings.autoLockMinutes);
+          return { ok: true, data: { unlocked: true } };
+        });
       }
 
       case 'SAVE_CAPTURED_LOGIN': {
         // Allowed from content script ONLY when user explicitly clicked "Save" in Shadow DOM banner
-        const pageUrl = sender.tab?.url || msg.payload.url;
-        const state = await engine.saveCapturedLogin({
+        // Strictly require valid top-frame content sender and sender.tab.url (never trust msg.payload.url)
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '安全拒绝：缺少有效的标签页来源' };
+        }
+        const pageUrl = sender.tab!.url!;
+        await engine.saveCapturedLogin({
           url: pageUrl,
           title: msg.payload.title,
           username: msg.payload.username,
           password: msg.payload.password,
         });
-        return { ok: true, data: state };
+        return { ok: true, data: { saved: true } };
       }
 
       case 'WEBAUTHN_2FA_SUBMIT': {
@@ -1173,10 +1307,16 @@ async function handleMessage(
           return { ok: false, error: '验证会话已过期或不存在，请重新从插件发起登录' };
         }
         // Strict origin & tab verification so no other page can hijack the session
-        const senderUrl = sender.tab?.url || '';
-        if (sender.tab?.id !== sess.tabId || !senderUrl.startsWith(sess.expectedOrigin)) {
+        if (
+          !isValidContentSender(sender) ||
+          sender.tab?.id !== sess.tabId ||
+          !isSameOriginUrl(sender.tab?.url, sess.expectedOrigin)
+        ) {
           return { ok: false, error: '安全拦截：WebAuthn 响应来源不匹配' };
         }
+
+        // Consume session atomically BEFORE async login call to prevent concurrent replay
+        pendingWebAuthnSessions.delete(msg.payload.sessionId);
 
         const loginRes = await engine.login({
           server: sess.server,
@@ -1188,8 +1328,6 @@ async function handleMessage(
             remember: sess.remember,
           },
         });
-
-        pendingWebAuthnSessions.delete(msg.payload.sessionId);
 
         if (!loginRes.ok) {
           return { ok: false, error: '服务器仍要求额外验证，请重试' };
@@ -1213,31 +1351,48 @@ async function handleMessage(
         setTimeout(() => {
           chrome.tabs.remove(sess.tabId).catch(() => {});
         }, 800);
-        return { ok: true, data: loginRes.state };
+        return { ok: true, data: { unlocked: true } };
       }
 
       case 'DESKTOP_WEBAUTHN_RELAY': {
-        const senderUrl = sender.tab?.url || '';
-        if (!senderUrl.includes('/webauthn-connector')) {
-          return { ok: false, error: '非法来源：仅允许在 webauthn-connector 页面回传' };
+        if (!isValidContentSender(sender)) {
+          return { ok: false, error: '非法来源：仅允许扩展顶层页面回传' };
+        }
+        const senderUrl = sender.tab!.url!;
+        let parsedSender: URL;
+        try {
+          parsedSender = new URL(senderUrl);
+        } catch {
+          return { ok: false, error: '非法来源：无效的页面地址' };
+        }
+        if (parsedSender.pathname !== '/webauthn-connector.html') {
+          return { ok: false, error: '非法来源：仅允许在 webauthn-connector.html 页面回传' };
+        }
+        if (!(await isAllowedDesktopWebAuthnOrigin(parsedSender.origin))) {
+          return { ok: false, error: '非法来源：未受信任的 WebAuthn 连接源' };
         }
         const { port, nonce, action, assertionJson, reason } = msg.payload;
         if (!Number.isInteger(port) || port < 1024 || port > 65535 || !/^[a-f0-9]{32,128}$/i.test(nonce)) {
           return { ok: false, error: '无效的本地回调参数' };
         }
         const endpoint = action === 'cancel' ? 'cancel' : 'complete';
-        const res = await fetch(
-          `http://127.0.0.1:${port}/${endpoint}?nonce=${encodeURIComponent(nonce)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: action === 'cancel' ? JSON.stringify({ reason: reason || 'cancelled' }) : assertionJson || '',
+        try {
+          const res = await fetch(
+            `http://127.0.0.1:${port}/${endpoint}?nonce=${encodeURIComponent(nonce)}`,
+            {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'Content-Type': 'application/json' },
+              body: action === 'cancel' ? JSON.stringify({ reason: reason || 'cancelled' }) : assertionJson || '',
+            }
+          );
+          if (!res.ok) {
+            return { ok: false, error: '桌面端未接受回调（可能已取消或超时）' };
           }
-        );
-        if (!res.ok) {
-          return { ok: false, error: `桌面端未接受回调（可能已取消或超时，HTTP ${res.status}）` };
+          return { ok: true, data: true };
+        } catch {
+          return { ok: false, error: '桌面端回调连接失败' };
         }
-        return { ok: true, data: true };
       }
 
       default:
@@ -1352,14 +1507,14 @@ async function handleMessage(
           tab: chrome.tabs.Tab
         ) => {
           if (updatedTabId !== tabId || changeInfo.status !== 'complete') return;
-          if (!tab.url || !tab.url.startsWith(expectedOrigin)) return;
+          if (!isSameOriginUrl(tab.url, expectedOrigin)) return;
           doInject();
         };
 
         chrome.tabs.onUpdated.addListener(injectWhenReady);
 
         const currentTab = await chrome.tabs.get(tabId).catch(() => null);
-        if (currentTab?.status === 'complete' && currentTab.url?.startsWith(expectedOrigin)) {
+        if (currentTab?.status === 'complete' && isSameOriginUrl(currentTab.url, expectedOrigin)) {
           doInject();
         }
         return { ok: true, data: { started: true } };
@@ -1478,7 +1633,7 @@ async function handleMessage(
         return withDesktopMutation(async () => {
           const beforeLock = await engine.getState(false);
           await clearAutoLockState();
-          if (clipboardPendingClear) void clearClipboardViaOffscreen();
+          if (await hasPendingClipboardClear()) void clearClipboardViaOffscreen();
           const lockedState = await engine.lock();
           await syncDesktopLockIfMatching(beforeLock.account);
           return { ok: true, data: lockedState };
@@ -1487,7 +1642,7 @@ async function handleMessage(
 
       case 'LOGOUT':
         await clearAutoLockState();
-        if (clipboardPendingClear) void clearClipboardViaOffscreen();
+        if (await hasPendingClipboardClear()) void clearClipboardViaOffscreen();
         return { ok: true, data: await engine.logout() };
 
       case 'SWITCH_ACCOUNT': {
@@ -1497,60 +1652,12 @@ async function handleMessage(
           if (!switched.found) {
             return { ok: false, error: '未找到匹配的已保存账号' };
           }
-          let finalState = switched.state;
+          const finalState = switched.state;
           const targetAcc = finalState.account;
           if (targetAcc) {
             const settings = await engine.getSettings();
             if (settings.syncWithDesktop !== false) {
-              // Check if Desktop is already unlocked on the target account so we can seamlessly unlock Extension!
-              const desktopRes = await sendDesktopNative({ action: 'status' }, 900);
-              const desktopServer = normalizeDesktopServer(desktopRes.data?.server);
-              const desktopMatchesTarget =
-                desktopRes.ok &&
-                desktopRes.data?.email &&
-                accountIdentityKey({
-                  email: String(desktopRes.data.email),
-                  server: desktopServer,
-                }) === accountIdentityKey(targetAcc);
-              if (
-                desktopMatchesTarget &&
-                desktopRes.data?.status === 'unlocked' &&
-                !settings.requireBiometricForDesktopSync
-              ) {
-                const keyRes = await sendDesktopNative(
-                  {
-                    action: 'unlock_biometric',
-                    email: targetAcc.email,
-                    server: {
-                      preset: targetAcc.server.preset,
-                      ...(targetAcc.server.preset === 'custom' && targetAcc.server.baseUrl
-                        ? { baseUrl: targetAcc.server.baseUrl }
-                        : {}),
-                    },
-                    requireBiometric: false,
-                  },
-                  1500
-                );
-                const uk = String(keyRes.data?.userKeyB64 || '');
-                const v2k = String(keyRes.data?.v2KeyB64 || '');
-                if (keyRes.ok && keyRes.data?.unlocked && (uk || v2k)) {
-                  try {
-                    finalState = await engine.unlockWithDesktopKey(targetAcc.email, {
-                      userKeyB64: uk,
-                      v2KeyB64: v2k,
-                    });
-                    await setLastDesktopSync({
-                      identity: accountIdentityKey(targetAcc),
-                      status: 'unlocked',
-                    });
-                    triggerBackgroundSync(true);
-                  } catch {
-                    // Fallback to locked state
-                  }
-                }
-              } else {
-                await syncDesktopAccountState(targetAcc.email, targetAcc.server, false);
-              }
+              await syncDesktopAccountState(targetAcc.email, targetAcc.server, false);
             }
           }
           return { ok: true, data: finalState };
@@ -1708,12 +1815,6 @@ async function handleMessage(
   }
 }
 
-chrome.runtime.onMessage.addListener((message: RuntimeRequest, sender, sendResponse) => {
-  handleMessage(message, sender).then(sendResponse);
-  return true; // keep message channel open for async response
-});
-
-// Register Chrome Context Menu (Right-click quick autofill & per-domain exclusion)
 function setupContextMenus(): void {
   if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
@@ -1737,40 +1838,64 @@ function setupContextMenus(): void {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => setupContextMenus());
-chrome.runtime.onStartup.addListener(() => setupContextMenus());
+if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
+  chrome.runtime.onMessage?.addListener((message: RuntimeRequest, sender, sendResponse) => {
+    handleMessage(message, sender).then(sendResponse);
+    return true; // keep message channel open for async response
+  });
 
-chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
-  if (!tab?.id || !tab.url) return;
-  if (info.menuItemId === 'aw-fill-login') {
-    const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
-    if (status === 'unlocked' && matches.length > 0) {
-      const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
-      chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
-    } else {
-      chrome.tabs
-        .sendMessage(tab.id, {
-          type: 'AW_SHOW_TOAST',
-          message: status === 'unlocked' ? '当前网站暂无匹配账号' : '请先解锁 Aster Warden',
-        })
-        .catch(() => {});
-    }
-  } else if (info.menuItemId === 'aw-block-domain') {
-    try {
-      const host = new URL(tab.url).hostname.toLowerCase();
-      const st = await engine.getState();
-      const prev = st.settings.blockedDomains || [];
-      if (!prev.includes(host)) {
-        await engine.updateSettings({ blockedDomains: [...prev, host] });
+  chrome.runtime.onInstalled?.addListener(() => setupContextMenus());
+  chrome.runtime.onStartup?.addListener(() => setupContextMenus());
+
+  chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
+    if (!tab?.id || !tab.url) return;
+    if (info.menuItemId === 'aw-fill-login') {
+      const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
+      if (status === 'unlocked' && matches.length > 0) {
+        const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
+        chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
+      } else {
+        chrome.tabs
+          .sendMessage(tab.id, {
+            type: 'AW_SHOW_TOAST',
+            message: status === 'unlocked' ? '当前网站暂无匹配账号' : '请先解锁 Aster Warden',
+          })
+          .catch(() => {});
       }
-      chrome.tabs
-        .sendMessage(tab.id, {
-          type: 'AW_SHOW_TOAST',
-          message: `已将 ${host} 加入自动填充黑名单（可在插件设置中移除）`,
-        })
-        .catch(() => {});
-    } catch {
-      // ignore invalid URL
+    } else if (info.menuItemId === 'aw-block-domain') {
+      try {
+        const host = new URL(tab.url).hostname.toLowerCase();
+        const st = await engine.getState();
+        const prev = st.settings.blockedDomains || [];
+        if (!prev.includes(host)) {
+          await engine.updateSettings({ blockedDomains: [...prev, host] });
+        }
+        chrome.tabs
+          .sendMessage(tab.id, {
+            type: 'AW_SHOW_TOAST',
+            message: `已将 ${host} 加入自动填充黑名单（可在插件设置中移除）`,
+          })
+          .catch(() => {});
+      } catch {
+        // ignore invalid URL
+      }
     }
-  }
-});
+  });
+}
+
+export {
+  AUTO_LOCK_ALARM,
+  CLIPBOARD_CLEAR_DEADLINE_KEY,
+  engine,
+  handleAutoLockAlarm,
+  handleMessage,
+  hasPendingClipboardClear,
+  isAllowedDesktopWebAuthnOrigin,
+  isSameOriginUrl,
+  isValidContentSender,
+  pendingWebAuthnSessions,
+  reconcileDesktopSync,
+  reconcileDesktopSyncStatus,
+  scheduleAutoLock,
+  scheduleClipboardClear,
+};

@@ -21,7 +21,7 @@ use asterwarden_core::{
         set_app_setting,
     },
     generator::{
-        evaluate_strength_bits, generate_secret, generate_username, GeneratorOptions,
+        evaluate_secret_strength_bits, generate_secret, generate_username, GeneratorOptions,
         UsernameGeneratorOptions,
     },
     portability::{
@@ -29,26 +29,33 @@ use asterwarden_core::{
         export_bitwarden_encrypted_json, export_bitwarden_json, export_chrome_csv_with_stats,
         parse_bitwarden_any_json_import_full,
     },
+    psl::is_ip_literal,
     realtime::{spawn_realtime_listener_with_provider, RealtimeEvent},
     send::{NewFileSendParams, NewTextSendParams, UpdateSendParams},
     ssh_keygen::{generate_ssh_keypair, SshKeyAlgorithm},
-    wallet::{derive_wallet_from_mnemonic, generate_wallet, WalletChain},
+    store::resolve_safe_attachment_path,
     totp::generate_totp,
+    wallet::{derive_wallet_from_mnemonic, generate_wallet, WalletChain},
     watchtower::{analyze_vault_with_breaches, check_breached_passwords},
     AuthRequestState, DevicePollOutcome, ServerConfig, VaultItem, VaultLoginOutcome, VaultService,
     VaultStatus,
 };
 use asterwarden_ipc::{clear_ipc_descriptor, start_ipc_server_with_hook};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 use zeroize::Zeroizing;
 
 use crate::clipboard::copy_secret_with_auto_clear;
-use crate::native_messaging::{install_native_messaging_manifest, run_native_messaging_host};
+use crate::native_messaging::{
+    install_native_messaging_manifest, refresh_native_messaging_host_if_installed,
+    run_native_messaging_host,
+};
 use crate::ssh_agent::{default_agent_endpoint, spawn_ssh_agent, ApprovalMap};
 use crate::webauthn::{perform_browser_webauthn_2fa, perform_native_webauthn_2fa};
 
@@ -70,6 +77,282 @@ struct RpcResponse {
     error: Option<String>,
 }
 
+const REPROMPT_AUTH_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_FAVICON_BYTES: usize = 512 * 1024;
+const SAFE_LOCKED_SETTINGS: &[&str] = &["desktop_shell_prefs", "language", "theme", "locale"];
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refusing to write through symlink",
+            ));
+        }
+    }
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing target parent directory")
+    })?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("export");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refusing to write through symlink",
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn require_unlocked_account(
+    svc: &VaultService,
+    params: &Value,
+    require_param: bool,
+) -> Result<String, String> {
+    if svc.status() != VaultStatus::Unlocked {
+        return Err("Vault is locked".into());
+    }
+    let active = svc.active_account_id().ok_or("No active account")?;
+    let provided = params["accountId"]
+        .as_str()
+        .or_else(|| params["account_id"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match provided {
+        Some(acc) if acc != active => Err("Vault locked or account changed".into()),
+        Some(acc) => Ok(acc.to_string()),
+        None if require_param => Err("Missing accountId".into()),
+        None => Ok(active.to_string()),
+    }
+}
+
+fn is_internal_or_reserved_host(host: &str) -> bool {
+    let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty()
+        || norm == "localhost"
+        || !norm.contains('.')
+        || is_ip_literal(&norm)
+        || norm.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '?' | '#' | '@' | ':' | '[' | ']')
+        })
+    {
+        return true;
+    }
+    const BLOCKED_SUFFIXES: &[&str] = &[
+        ".local",
+        ".internal",
+        ".lan",
+        ".corp",
+        ".home",
+        ".arpa",
+        ".onion",
+        ".localhost",
+        ".localdomain",
+        ".intranet",
+        ".private",
+        ".test",
+        ".invalid",
+        ".example",
+    ];
+    BLOCKED_SUFFIXES.iter().any(|s| norm.ends_with(s))
+}
+
+fn validate_favicon_host(raw_host: &str) -> Result<String, String> {
+    let norm = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if is_internal_or_reserved_host(&norm) {
+        return Err(format!("不允许请求内部或无效域名的图标: `{raw_host}`"));
+    }
+    Ok(norm)
+}
+
+fn resolve_favicon_fetch_url(
+    params: &Value,
+    default_icon_base: Option<&str>,
+) -> Result<url::Url, String> {
+    let parsed = if let Some(raw_url) = params["url"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let u = url::Url::parse(raw_url).map_err(|e| format!("无效图标 URL: {e}"))?;
+        if let Some(segs) = u.path_segments() {
+            let seg_vec: Vec<&str> = segs.collect();
+            if seg_vec.len() >= 2 && seg_vec.last() == Some(&"icon.png") {
+                validate_favicon_host(seg_vec[seg_vec.len() - 2])?;
+            }
+        }
+        u
+    } else if let Some(raw_host) = params["host"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let host = validate_favicon_host(raw_host)?;
+        let base = params["iconBaseUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(default_icon_base)
+            .unwrap_or("https://icons.bitwarden.net")
+            .trim_end_matches('/');
+        let built = format!("{base}/{host}/icon.png");
+        url::Url::parse(&built).map_err(|e| format!("无效图标服务 URL: {e}"))?
+    } else {
+        return Err("缺少图标 url 或 host 参数".into());
+    };
+
+    if parsed.scheme() != "https" {
+        return Err("仅允许通过 HTTPS 获取网站图标".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("图标 URL 不允许包含凭据".into());
+    }
+    let url_host = parsed
+        .host_str()
+        .ok_or_else(|| "图标 URL 缺少主机名".to_string())?;
+    if is_internal_or_reserved_host(url_host) {
+        return Err(format!("禁止请求私有或内部主机图标: `{url_host}`"));
+    }
+    Ok(parsed)
+}
+
+fn is_allowed_favicon_mime(content_type: Option<&str>) -> Option<String> {
+    let raw = content_type?.split(';').next()?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "image/png"
+        | "image/jpeg"
+        | "image/jpg"
+        | "image/gif"
+        | "image/webp"
+        | "image/x-icon"
+        | "image/vnd.microsoft.icon"
+        | "image/bmp"
+        | "image/avif" => Some(raw),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AuthorizedReprompt {
+    account_id: String,
+    revision_date: Option<String>,
+    local_version: Option<u64>,
+    authorized_at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct RepromptAuthStore {
+    entries: std::sync::Mutex<HashMap<String, AuthorizedReprompt>>,
+}
+
+impl RepromptAuthStore {
+    fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn authorize(&self, account_id: &str, item: &VaultItem) {
+        self.authorize_at(account_id, item, std::time::Instant::now());
+    }
+
+    fn authorize_at(&self, account_id: &str, item: &VaultItem, now: std::time::Instant) {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(
+            item.id.clone(),
+            AuthorizedReprompt {
+                account_id: account_id.to_string(),
+                revision_date: item.revision_date.clone(),
+                local_version: item.local_version,
+                authorized_at: now,
+            },
+        );
+    }
+
+    fn is_authorized(&self, account_id: &str, item: &VaultItem) -> bool {
+        self.is_authorized_at(account_id, item, std::time::Instant::now())
+    }
+
+    fn is_authorized_at(
+        &self,
+        account_id: &str,
+        item: &VaultItem,
+        now: std::time::Instant,
+    ) -> bool {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = map.get(&item.id).is_some_and(|entry| {
+            entry.account_id == account_id
+                && entry.revision_date == item.revision_date
+                && entry.local_version == item.local_version
+                && now.saturating_duration_since(entry.authorized_at) <= REPROMPT_AUTH_TTL
+        });
+        if !matches {
+            map.remove(&item.id);
+        }
+        matches
+    }
+
+    fn prune_for_vault(&self, svc: &VaultService) {
+        if svc.status() != VaultStatus::Unlocked {
+            self.clear();
+            return;
+        }
+        let Some(active_account_id) = svc.active_account_id() else {
+            self.clear();
+            return;
+        };
+        let now = std::time::Instant::now();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|item_id, entry| {
+            if entry.account_id != active_account_id
+                || now.saturating_duration_since(entry.authorized_at) > REPROMPT_AUTH_TTL
+            {
+                return false;
+            }
+            svc.items
+                .iter()
+                .chain(&svc.trashed_items)
+                .find(|i| i.id == *item_id)
+                .is_some_and(|item| {
+                    item.reprompt
+                        && item.revision_date == entry.revision_date
+                        && item.local_version == entry.local_version
+                })
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) static TEST_DATA_DIR_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct EngineRuntime {
     vault: Arc<Mutex<VaultService>>,
     event_tx: mpsc::UnboundedSender<Value>,
@@ -77,10 +360,41 @@ struct EngineRuntime {
     realtime_stop: Mutex<Option<watch::Sender<bool>>>,
     ssh_agent_stop: Mutex<Option<watch::Sender<bool>>>,
     ssh_approvals: ApprovalMap,
-    passkey_cancel: Mutex<Option<oneshot::Sender<()>>>,
+    passkey_cancel: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+    passkey_seq: AtomicU64,
+    reprompt_auth: Arc<RepromptAuthStore>,
 }
 
 impl EngineRuntime {
+    async fn start_passkey_ceremony(&self) -> (u64, oneshot::Receiver<()>) {
+        let ceremony_id = self.passkey_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        if let Some((_, old)) = self.passkey_cancel.lock().await.replace((ceremony_id, tx)) {
+            let _ = old.send(());
+        }
+        (ceremony_id, rx)
+    }
+
+    async fn cancel_passkey_ceremony(&self, target_id: Option<u64>) -> bool {
+        let mut guard = self.passkey_cancel.lock().await;
+        match (target_id, guard.as_ref()) {
+            (Some(want), Some((cur, _))) if *cur != want => false,
+            (_, Some(_)) => {
+                if let Some((_, tx)) = guard.take() {
+                    let _ = tx.send(());
+                }
+                true
+            }
+            (_, None) => false,
+        }
+    }
+
+    async fn finish_passkey_ceremony(&self, ceremony_id: u64) {
+        let mut guard = self.passkey_cancel.lock().await;
+        if guard.as_ref().is_some_and(|(id, _)| *id == ceremony_id) {
+            *guard = None;
+        }
+    }
     async fn snapshot(&self) -> Value {
         let svc = self.vault.lock().await;
         let status = match svc.status() {
@@ -361,6 +675,13 @@ async fn main() -> anyhow::Result<()> {
         ssh_agent_stop: Mutex::new(None),
         ssh_approvals: Arc::new(Mutex::new(HashMap::new())),
         passkey_cancel: Mutex::new(None),
+        passkey_seq: AtomicU64::new(0),
+        reprompt_auth: Arc::new(RepromptAuthStore::default()),
+    });
+
+    // Keep previously-paired Native Messaging host launcher/copy fresh (essential for Linux AppImage).
+    tokio::task::spawn_blocking(|| {
+        let _ = refresh_native_messaging_host_if_installed();
     });
 
     // Auto-start SSH Agent if user previously enabled it
@@ -395,13 +716,18 @@ async fn main() -> anyhow::Result<()> {
                 ) {
                     if ev.get("event").and_then(|v| v.as_str()) == Some("ipc_vault_changed") {
                         let unlocked = {
-                            engine_for_events.vault.lock().await.status() == VaultStatus::Unlocked
+                            let svc = engine_for_events.vault.lock().await;
+                            engine_for_events.reprompt_auth.prune_for_vault(&svc);
+                            svc.status() == VaultStatus::Unlocked
                         };
                         if unlocked {
                             engine_for_events.restart_realtime().await;
                         } else {
                             engine_for_events.stop_realtime().await;
                         }
+                    } else if ev.get("event").and_then(|v| v.as_str()) == Some("realtime_synced") {
+                        let svc = engine_for_events.vault.lock().await;
+                        engine_for_events.reprompt_auth.prune_for_vault(&svc);
                     }
                     let snap = engine_for_events.snapshot().await;
                     let _ = out_for_events.send(
@@ -623,20 +949,94 @@ async fn dispatch_rpc(
                     .collect();
                 return Ok(json!(ids));
             }
+            let requested_id = params["id"].as_str().unwrap_or("");
+            let resolved_id = svc.resolve_item_id(requested_id);
             let item = items
-                .find(|i| Some(i.id.as_str()) == params["id"].as_str())
+                .find(|i| i.id == resolved_id)
                 .ok_or("Item not found")?;
             if item.reprompt {
-                let raw = Zeroizing::new(
-                    params["password"]
-                        .as_str()
-                        .ok_or("Master password required")?
-                        .to_string(),
-                );
-                svc.verify_master_password(&raw)
-                    .map_err(|e| e.to_string())?;
+                let account_id = svc.active_account_id().ok_or("No active account")?;
+                let provided_pw = params["password"]
+                    .as_str()
+                    .or_else(|| params["masterPassword"].as_str())
+                    .or_else(|| params["master_password"].as_str());
+                if let Some(pw) = provided_pw {
+                    let raw = Zeroizing::new(pw.to_string());
+                    svc.verify_master_password(&raw)
+                        .map_err(|e| e.to_string())?;
+                    engine.reprompt_auth.authorize(account_id, item);
+                } else if !engine.reprompt_auth.is_authorized(account_id, item) {
+                    return Err("Master password required".into());
+                }
             }
             Ok(json!(item))
+        }
+
+        "authorize_item_reprompt" => {
+            let item_id = params["itemId"]
+                .as_str()
+                .or_else(|| params["item_id"].as_str())
+                .or_else(|| params["id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing itemId")?
+                .to_string();
+            let master_password = Zeroizing::new(
+                params["masterPassword"]
+                    .as_str()
+                    .or_else(|| params["master_password"].as_str())
+                    .or_else(|| params["password"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            if master_password.is_empty() {
+                return Err("Master password required".into());
+            }
+            let expected_account_id = {
+                let svc = engine.vault.lock().await;
+                if svc.status() != VaultStatus::Unlocked {
+                    engine.reprompt_auth.clear();
+                    return Err("Vault is locked".into());
+                }
+                let account_id = svc.active_account_id().ok_or("No active account")?.to_string();
+                let resolved_id = svc.resolve_item_id(&item_id);
+                let exists = svc
+                    .items
+                    .iter()
+                    .chain(&svc.trashed_items)
+                    .any(|i| i.id == resolved_id);
+                if !exists {
+                    return Err("Item not found".into());
+                }
+                account_id
+            };
+
+            let vault_for_verify = Arc::clone(&engine.vault);
+            tokio::task::spawn_blocking(move || {
+                let svc = vault_for_verify.blocking_lock();
+                svc.verify_master_password(&master_password)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+
+            let svc = engine.vault.lock().await;
+            if svc.status() != VaultStatus::Unlocked
+                || svc.active_account_id() != Some(expected_account_id.as_str())
+            {
+                engine.reprompt_auth.clear();
+                return Err("Vault locked or account changed".into());
+            }
+            let resolved_id = svc.resolve_item_id(&item_id);
+            let item = svc
+                .items
+                .iter()
+                .chain(&svc.trashed_items)
+                .find(|i| i.id == resolved_id)
+                .cloned()
+                .ok_or("Item not found")?;
+            engine.reprompt_auth.authorize(&expected_account_id, &item);
+            Ok(json!({ "item": item }))
         }
 
         "login" => {
@@ -663,6 +1063,7 @@ async fn dispatch_rpc(
             };
             match outcome {
                 VaultLoginOutcome::Unlocked => {
+                    engine.reprompt_auth.clear();
                     let _ = engine.vault.lock().await.refresh_server_version().await;
                     engine.restart_realtime().await;
                     Ok(json!({ "outcome": "unlocked", "snapshot": engine.snapshot().await }))
@@ -687,6 +1088,7 @@ async fn dispatch_rpc(
                 .login_with_api_key(server, &client_id, &client_secret, &password)
                 .await
                 .map_err(|e| e.to_string())?;
+            engine.reprompt_auth.clear();
             let _ = engine.vault.lock().await.refresh_server_version().await;
             engine.restart_realtime().await;
             Ok(engine.snapshot().await)
@@ -752,6 +1154,7 @@ async fn dispatch_rpc(
             };
             match outcome {
                 DevicePollOutcome::Approved => {
+                    engine.reprompt_auth.clear();
                     engine.restart_realtime().await;
                     Ok(json!({ "status": "approved", "snapshot": engine.snapshot().await }))
                 }
@@ -828,26 +1231,22 @@ async fn dispatch_rpc(
                 .map_err(|e| e.to_string())?
                 .web_vault;
 
-            let (tx, rx) = oneshot::channel();
-            if let Some(old) = engine.passkey_cancel.lock().await.replace(tx) {
-                let _ = old.send(());
-            }
+            let (ceremony_id, rx) = engine.start_passkey_ceremony().await;
 
             let res = if use_native {
                 perform_native_webauthn_2fa(&provider_data, &web_origin, rx).await
             } else {
                 perform_browser_webauthn_2fa(&provider_data, &web_origin, rx, 120).await
             };
-            *engine.passkey_cancel.lock().await = None;
+            engine.finish_passkey_ceremony(ceremony_id).await;
             let token_json = res?;
-            Ok(json!({ "token": token_json }))
+            Ok(json!({ "token": token_json, "ceremonyId": ceremony_id }))
         }
 
         "cancel_webauthn_2fa" => {
-            if let Some(tx) = engine.passkey_cancel.lock().await.take() {
-                let _ = tx.send(());
-            }
-            Ok(json!({ "cancelled": true }))
+            let target_id = params["ceremonyId"].as_u64();
+            let cancelled = engine.cancel_passkey_ceremony(target_id).await;
+            Ok(json!({ "cancelled": cancelled }))
         }
 
         "unlock" => {
@@ -861,6 +1260,7 @@ async fn dispatch_rpc(
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
 
+            engine.reprompt_auth.clear();
             engine.restart_realtime().await;
             engine.flush_notify.notify_one();
             engine.trigger_background_sync(None);
@@ -914,6 +1314,7 @@ async fn dispatch_rpc(
                 .unlock_with_biometric()
                 .await
                 .map_err(|e| e.to_string())?;
+            engine.reprompt_auth.clear();
             engine.restart_realtime().await;
             engine.flush_notify.notify_one();
             engine.trigger_background_sync(None);
@@ -951,6 +1352,7 @@ async fn dispatch_rpc(
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
+            engine.reprompt_auth.clear();
             engine.restart_realtime().await;
             engine.flush_notify.notify_one();
             engine.trigger_background_sync(None);
@@ -960,29 +1362,31 @@ async fn dispatch_rpc(
         "switch_account" => {
             let id = params["accountId"].as_str().unwrap_or("").to_string();
             engine.stop_realtime().await;
-            engine
-                .vault
-                .lock()
-                .await
-                .switch_account(&id)
-                .map_err(|e| e.to_string())?;
+            {
+                let mut svc = engine.vault.lock().await;
+                engine.reprompt_auth.clear();
+                svc.switch_account(&id).map_err(|e| e.to_string())?;
+            }
             Ok(engine.snapshot().await)
         }
 
         "lock" => {
             engine.stop_realtime().await;
-            engine.vault.lock().await.lock();
+            {
+                let mut svc = engine.vault.lock().await;
+                svc.lock();
+                engine.reprompt_auth.clear();
+            }
             Ok(engine.snapshot().await)
         }
 
         "logout" => {
             engine.stop_realtime().await;
-            engine
-                .vault
-                .lock()
-                .await
-                .logout()
-                .map_err(|e| e.to_string())?;
+            {
+                let mut svc = engine.vault.lock().await;
+                engine.reprompt_auth.clear();
+                svc.logout().map_err(|e| e.to_string())?;
+            }
             Ok(engine.snapshot().await)
         }
 
@@ -993,7 +1397,11 @@ async fn dispatch_rpc(
                 engine.emit_vault_updated().await;
                 return Err(e.to_string());
             }
-            let _ = engine.vault.lock().await.refresh_server_version().await;
+            {
+                let mut svc = engine.vault.lock().await;
+                engine.reprompt_auth.prune_for_vault(&svc);
+                let _ = svc.refresh_server_version().await;
+            }
             Ok(engine.snapshot().await)
         }
 
@@ -1020,10 +1428,36 @@ async fn dispatch_rpc(
         #[cfg(feature = "v2-create")]
         "v2_project_change" => {
             let mut params = params;
+            let account = {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, true)?
+            };
             let change: asterwarden_core::ProjectChange =
                 serde_json::from_value(params["change"].take())
                     .map_err(|_| "Invalid project change".to_string())?;
-            let account = params["accountId"].as_str().ok_or("Missing account")?;
+            match &change {
+                asterwarden_core::ProjectChange::Save { item } => {
+                    ensure_reprompt_authorized_for_ids(engine, &params, &[item.id.as_str()]).await?;
+                }
+                asterwarden_core::ProjectChange::Favorite { id, .. }
+                | asterwarden_core::ProjectChange::Archive { id, .. }
+                | asterwarden_core::ProjectChange::Trash { id, .. }
+                | asterwarden_core::ProjectChange::PermanentDelete { id } => {
+                    ensure_reprompt_authorized_for_ids(engine, &params, &[id.as_str()]).await?;
+                }
+                asterwarden_core::ProjectChange::BatchMoveFolder { ids, .. }
+                | asterwarden_core::ProjectChange::BatchSoftDelete { ids }
+                | asterwarden_core::ProjectChange::BatchPermanentDelete { ids } => {
+                    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    ensure_reprompt_authorized_for_ids(engine, &params, &id_refs).await?;
+                }
+                asterwarden_core::ProjectChange::EmptyTrash => {
+                    ensure_reprompt_authorized_for_trash(engine, &params).await?;
+                }
+                asterwarden_core::ProjectChange::CreateFolder { .. }
+                | asterwarden_core::ProjectChange::RenameFolder { .. }
+                | asterwarden_core::ProjectChange::DeleteFolder { .. } => {}
+            }
             let org_handled = match &change {
                 asterwarden_core::ProjectChange::Save { item } if item.organization_id.is_some() => {
                     let saved = engine
@@ -1033,7 +1467,7 @@ async fn dispatch_rpc(
                         .save_org_item_v2((**item).clone())
                         .await
                         .map_err(|e| e.to_string())?;
-                    Some(saved.id)
+                    Some(saved.id.clone())
                 }
                 asterwarden_core::ProjectChange::Favorite { id, favorite }
                     if engine.vault.lock().await.is_org_item(id) =>
@@ -1086,17 +1520,28 @@ async fn dispatch_rpc(
                 _ => None,
             };
             if let Some(id) = org_handled {
+                engine
+                    .reprompt_auth
+                    .prune_for_vault(&*engine.vault.lock().await);
                 engine.emit_vault_updated().await;
                 return Ok(json!({ "id": id, "snapshot": engine.snapshot().await }));
             }
-            let result = VaultService::change_project(&engine.vault, account, change).await;
+            let result = VaultService::change_project(&engine.vault, &account, change).await;
+            engine
+                .reprompt_auth
+                .prune_for_vault(&*engine.vault.lock().await);
             engine.emit_vault_updated().await;
             let id = result.map_err(|e| e.to_string())?;
             Ok(json!({"id": id, "snapshot":engine.snapshot().await}))
         }
         "save_item" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let item: VaultItem =
                 serde_json::from_value(params["item"].clone()).map_err(|e| e.to_string())?;
+            ensure_reprompt_authorized_for_ids(engine, &params, &[item.id.as_str()]).await?;
             let is_v2 = engine.vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
@@ -1160,7 +1605,12 @@ async fn dispatch_rpc(
         }
 
         "duplicate_item" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("").to_string();
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id.as_str()]).await?;
             let is_v2 = engine.vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
@@ -1230,7 +1680,12 @@ async fn dispatch_rpc(
         }
 
         "toggle_favorite" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id]).await?;
             let updated = engine
                 .vault
                 .lock()
@@ -1238,28 +1693,43 @@ async fn dispatch_rpc(
                 .toggle_favorite(id)
                 .await
                 .map_err(|e| e.to_string())?;
+            engine
+                .reprompt_auth
+                .prune_for_vault(&*engine.vault.lock().await);
             engine.flush_notify.notify_one();
             Ok(json!({ "item": quick::list_item(&updated), "snapshot": engine.snapshot().await }))
         }
 
         "set_archived" => {
+            let id = params["id"].as_str().unwrap_or_default().to_string();
+            let archived = params["archived"]
+                .as_bool()
+                .ok_or("Missing archive state")?;
+            {
+                let svc = engine.vault.lock().await;
+                if svc.active_account_id() != params["accountId"].as_str() {
+                    return Err("Account changed".into());
+                }
+            }
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id.as_str()]).await?;
             let mut svc = engine.vault.lock().await;
             if svc.active_account_id() != params["accountId"].as_str() {
                 return Err("Account changed".into());
             }
-            svc.set_archived(
-                params["id"].as_str().unwrap_or_default(),
-                params["archived"]
-                    .as_bool()
-                    .ok_or("Missing archive state")?,
-            )
-            .map_err(|e| e.to_string())?;
+            svc.set_archived(&id, archived)
+                .map_err(|e| e.to_string())?;
+            engine.reprompt_auth.prune_for_vault(&svc);
             drop(svc);
             engine.flush_notify.notify_one();
             Ok(engine.snapshot().await)
         }
         "delete_item" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id]).await?;
             engine
                 .vault
                 .lock()
@@ -1267,12 +1737,20 @@ async fn dispatch_rpc(
                 .delete_item(id)
                 .await
                 .map_err(|e| e.to_string())?;
+            engine
+                .reprompt_auth
+                .prune_for_vault(&*engine.vault.lock().await);
             engine.flush_notify.notify_one();
             Ok(engine.snapshot().await)
         }
 
         "restore_item" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id]).await?;
             engine
                 .vault
                 .lock()
@@ -1280,22 +1758,29 @@ async fn dispatch_rpc(
                 .restore_item(id)
                 .await
                 .map_err(|e| e.to_string())?;
+            engine
+                .reprompt_auth
+                .prune_for_vault(&*engine.vault.lock().await);
             engine.flush_notify.notify_one();
             Ok(engine.snapshot().await)
         }
 
         "permanent_delete_item" => {
-            let id = params["id"].as_str().unwrap_or("").to_string();
-            let is_trashed = engine
-                .vault
-                .lock()
-                .await
-                .trashed_items
-                .iter()
-                .any(|i| i.id == id && i.deleted_date.is_some());
-            if !is_trashed {
-                return Err("只能彻底删除回收站中的项目，请先移入回收站".into());
-            }
+            let id = {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+                let raw_id = params["id"].as_str().unwrap_or("");
+                let resolved_id = svc.resolve_item_id(raw_id);
+                let is_trashed = svc
+                    .trashed_items
+                    .iter()
+                    .any(|i| i.id == resolved_id && i.deleted_date.is_some());
+                if !is_trashed {
+                    return Err("只能彻底删除回收站中的项目，请先移入回收站".into());
+                }
+                resolved_id.to_string()
+            };
+            ensure_reprompt_authorized_for_ids(engine, &params, &[id.as_str()]).await?;
             #[cfg(feature = "v2-create")]
             {
                 let v2_info = {
@@ -1341,8 +1826,14 @@ async fn dispatch_rpc(
         }
 
         "batch_move_folder" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let ids: Vec<String> =
                 serde_json::from_value(params["ids"].clone()).map_err(|e| e.to_string())?;
+            let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            ensure_reprompt_authorized_for_ids(engine, &params, &id_refs).await?;
             let folder_id = params["folderId"].as_str().map(str::to_string);
             let is_v2 = engine.vault.lock().await.is_v2_session();
             if is_v2 {
@@ -1399,8 +1890,14 @@ async fn dispatch_rpc(
         }
 
         "batch_delete_items" | "batch_soft_delete" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let ids: Vec<String> =
                 serde_json::from_value(params["ids"].clone()).map_err(|e| e.to_string())?;
+            let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            ensure_reprompt_authorized_for_ids(engine, &params, &id_refs).await?;
             let is_v2 = engine.vault.lock().await.is_v2_session();
             if is_v2 {
                 #[cfg(feature = "v2-create")]
@@ -1453,6 +1950,11 @@ async fn dispatch_rpc(
         }
 
         "empty_trash" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
+            ensure_reprompt_authorized_for_trash(engine, &params).await?;
             #[cfg(feature = "v2-create")]
             {
                 let v2_info = {
@@ -1494,10 +1996,15 @@ async fn dispatch_rpc(
         }
 
         "share_item_to_org" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let item_id = params["itemId"].as_str().unwrap_or("");
             let org_id = params["organizationId"].as_str().unwrap_or("");
             let col_ids: Vec<String> =
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
+            ensure_reprompt_authorized_for_ids(engine, &params, &[item_id]).await?;
             #[cfg(feature = "v2-preview")]
             {
                 let is_v2 = engine.vault.lock().await.is_v2_session();
@@ -1524,9 +2031,14 @@ async fn dispatch_rpc(
         }
 
         "update_item_collections" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let item_id = params["itemId"].as_str().unwrap_or("");
             let col_ids: Vec<String> =
                 serde_json::from_value(params["collectionIds"].clone()).unwrap_or_default();
+            ensure_reprompt_authorized_for_ids(engine, &params, &[item_id]).await?;
             #[cfg(feature = "v2-preview")]
             {
                 let is_v2 = engine.vault.lock().await.is_v2_session();
@@ -1553,6 +2065,10 @@ async fn dispatch_rpc(
         }
 
         "create_folder" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let name = params["name"].as_str().unwrap_or("");
             let f = engine
                 .vault
@@ -1566,6 +2082,10 @@ async fn dispatch_rpc(
         }
 
         "rename_folder" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
             let name = params["name"].as_str().unwrap_or("");
             let f = engine
@@ -1580,6 +2100,10 @@ async fn dispatch_rpc(
         }
 
         "delete_folder" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
             engine
                 .vault
@@ -1595,10 +2119,29 @@ async fn dispatch_rpc(
         // --- ATTACHMENTS ---
         "upload_attachment" => {
             let cipher_id = params["cipherId"].as_str().unwrap_or("");
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
+            ensure_reprompt_authorized_for_ids(engine, &params, &[cipher_id]).await?;
             let file_path = params["filePath"].as_str().unwrap_or("");
-            let bytes = tokio::fs::read(file_path)
+            let meta = tokio::fs::metadata(file_path)
                 .await
                 .map_err(|e| format!("读取本地文件失败: {e}"))?;
+            if !meta.is_file() {
+                return Err("附件路径不是有效文件".into());
+            }
+            if meta.len() > MAX_ATTACHMENT_BYTES {
+                return Err("附件大小超过 100 MB 限制".into());
+            }
+            let bytes = Zeroizing::new(
+                tokio::fs::read(file_path)
+                    .await
+                    .map_err(|e| format!("读取本地文件失败: {e}"))?,
+            );
+            if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+                return Err("附件大小超过 100 MB 限制".into());
+            }
             let file_name = std::path::Path::new(file_path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -1618,6 +2161,11 @@ async fn dispatch_rpc(
             let cipher_id = params["cipherId"].as_str().unwrap_or("");
             let attachment_id = params["attachmentId"].as_str().unwrap_or("");
             let save_path = params["savePath"].as_str().map(str::to_string);
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
+            ensure_reprompt_authorized_for_ids(engine, &params, &[cipher_id]).await?;
             let (file_name, bytes) = engine
                 .vault
                 .lock()
@@ -1625,26 +2173,38 @@ async fn dispatch_rpc(
                 .download_attachment(cipher_id, attachment_id)
                 .await
                 .map_err(|e| e.to_string())?;
+            let bytes = Zeroizing::new(bytes);
+            let byte_len = bytes.len();
             let target = match save_path {
-                Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
-                _ => directories::UserDirs::new()
-                    .and_then(|u| u.download_dir().map(|d| d.to_path_buf()))
-                    .unwrap_or_else(std::env::temp_dir)
-                    .join(&file_name),
+                Some(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
+                _ => {
+                    let base_dir = directories::UserDirs::new()
+                        .and_then(|u| u.download_dir().map(|d| d.to_path_buf()))
+                        .unwrap_or_else(std::env::temp_dir);
+                    resolve_safe_attachment_path(&base_dir, &file_name)
+                        .map_err(|e| format!("保存附件路径无效: {e}"))?
+                }
             };
-            tokio::fs::write(&target, &bytes)
+            let target_clone = target.clone();
+            tokio::task::spawn_blocking(move || write_private_file(&target_clone, &bytes))
                 .await
+                .map_err(|e| format!("保存附件失败: {e}"))?
                 .map_err(|e| format!("保存附件失败: {e}"))?;
             Ok(json!({
                 "fileName": file_name,
                 "savedPath": target.display().to_string(),
-                "bytes": bytes.len(),
+                "bytes": byte_len,
             }))
         }
 
         "delete_attachment" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let cipher_id = params["cipherId"].as_str().unwrap_or("");
             let attachment_id = params["attachmentId"].as_str().unwrap_or("");
+            ensure_reprompt_authorized_for_ids(engine, &params, &[cipher_id]).await?;
             engine
                 .vault
                 .lock()
@@ -1668,6 +2228,10 @@ async fn dispatch_rpc(
         }
 
         "create_text_send" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let send_params: NewTextSendParams =
                 serde_json::from_value(params).map_err(|e| e.to_string())?;
             let created = engine
@@ -1681,10 +2245,28 @@ async fn dispatch_rpc(
         }
 
         "create_file_send" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let file_path = params["filePath"].as_str().unwrap_or("");
-            let bytes = tokio::fs::read(file_path)
+            let meta = tokio::fs::metadata(file_path)
                 .await
                 .map_err(|e| format!("读取文件失败: {e}"))?;
+            if !meta.is_file() {
+                return Err("文件路径不是有效文件".into());
+            }
+            if meta.len() > MAX_ATTACHMENT_BYTES {
+                return Err("文件大小超过 100 MB 限制".into());
+            }
+            let bytes = Zeroizing::new(
+                tokio::fs::read(file_path)
+                    .await
+                    .map_err(|e| format!("读取文件失败: {e}"))?,
+            );
+            if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+                return Err("文件大小超过 100 MB 限制".into());
+            }
             let file_name = std::path::Path::new(file_path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -1710,6 +2292,10 @@ async fn dispatch_rpc(
         }
 
         "update_send" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let upd: UpdateSendParams =
                 serde_json::from_value(params).map_err(|e| e.to_string())?;
             let updated = engine
@@ -1723,6 +2309,10 @@ async fn dispatch_rpc(
         }
 
         "delete_send" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let id = params["id"].as_str().unwrap_or("");
             engine
                 .vault
@@ -1772,7 +2362,7 @@ async fn dispatch_rpc(
             let opts: GeneratorOptions =
                 serde_json::from_value(params).unwrap_or_default();
             let secret = generate_secret(&opts);
-            let (bits, label) = evaluate_strength_bits(&secret);
+            let (bits, label) = evaluate_secret_strength_bits(&secret, Some(&opts));
             Ok(json!({ "secret": secret, "bits": bits, "label": label }))
         }
 
@@ -1824,13 +2414,29 @@ async fn dispatch_rpc(
         "watchtower_report" => {
             let breaches: HashMap<String, u32> =
                 serde_json::from_value(params["breaches"].clone()).unwrap_or_default();
-            let items = engine.vault.lock().await.items.clone();
+            let items: Vec<VaultItem> = engine
+                .vault
+                .lock()
+                .await
+                .items
+                .iter()
+                .filter(|i| !i.reprompt)
+                .cloned()
+                .collect();
             let report = analyze_vault_with_breaches(&items, &breaches);
             Ok(serde_json::to_value(report).map_err(|e| e.to_string())?)
         }
 
         "check_hibp" => {
-            let items = engine.vault.lock().await.items.clone();
+            let items: Vec<VaultItem> = engine
+                .vault
+                .lock()
+                .await
+                .items
+                .iter()
+                .filter(|i| !i.reprompt)
+                .cloned()
+                .collect();
             let breaches = check_breached_passwords(&items).await?;
             let report = analyze_vault_with_breaches(&items, &breaches);
             Ok(json!({ "breaches": breaches, "report": report }))
@@ -1838,12 +2444,41 @@ async fn dispatch_rpc(
 
         // --- EXPORT & IMPORT (Plain JSON, CSV, 1PUX, Password-Protected Encrypted JSON) ---
         "export_vault" => {
+            let master_password = Zeroizing::new(
+                params["masterPassword"]
+                    .as_str()
+                    .or_else(|| params["master_password"].as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            if master_password.is_empty() {
+                return Err("REPROMPT_REQUIRED: 导出密码库必须验证主密码".into());
+            }
+            {
+                let svc = engine.vault.lock().await;
+                if let Err(e) = require_unlocked_account(&svc, &params, false) {
+                    if svc.status() != VaultStatus::Unlocked {
+                        engine.reprompt_auth.clear();
+                    }
+                    return Err(e);
+                }
+            }
+            let vault_for_verify = Arc::clone(&engine.vault);
+            tokio::task::spawn_blocking(move || {
+                let svc = vault_for_verify.blocking_lock();
+                svc.verify_master_password(&master_password)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+
             let format = params["format"].as_str().unwrap_or("json");
-            let password = params["password"].as_str().unwrap_or("");
+            let password = Zeroizing::new(params["password"].as_str().unwrap_or("").to_string());
             let save_path = params["savePath"].as_str().map(str::to_string);
             let allow_partial = params["allowPartialExport"].as_bool() == Some(true);
             let (items, folders, email) = {
                 let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
                 if svc.partial_decrypt_count > 0 && !allow_partial {
                     return Err("PARTIAL_VAULT_EXPORT_BLOCKED: Some items failed to decrypt; resolve sync/decryption issues before exporting a backup.".into());
                 }
@@ -1853,38 +2488,41 @@ async fn dispatch_rpc(
                     svc.account().map(|a| a.email.clone()).unwrap_or_default(),
                 )
             };
-            let (bytes, ext, exported_count, skipped_count): (Vec<u8>, &str, usize, usize) =
+            let (bytes, ext, exported_count, skipped_count): (Zeroizing<Vec<u8>>, &str, usize, usize) =
                 match format {
                     "csv" => (
-                        export_bitwarden_csv(&items, &folders).into_bytes(),
+                        Zeroizing::new(export_bitwarden_csv(&items, &folders).into_bytes()),
                         "csv",
                         items.len(),
                         0,
                     ),
                     "1pux" => (
-                        export_1password_1pux(&items, &folders, &email),
+                        Zeroizing::new(export_1password_1pux(&items, &folders, &email)),
                         "1pux",
                         items.len(),
                         0,
                     ),
                     "1password_csv" => (
-                        export_1password_csv(&items).into_bytes(),
+                        Zeroizing::new(export_1password_csv(&items).into_bytes()),
                         "1password.csv",
                         items.len(),
                         0,
                     ),
                     "chrome_csv" => {
                         let (csv, exported, skipped) = export_chrome_csv_with_stats(&items);
-                        (csv.into_bytes(), "chrome.csv", exported, skipped)
+                        (Zeroizing::new(csv.into_bytes()), "chrome.csv", exported, skipped)
                     }
                     "encrypted_json" => (
-                        export_bitwarden_encrypted_json(&items, &folders, password)?.into_bytes(),
+                        Zeroizing::new(
+                            export_bitwarden_encrypted_json(&items, &folders, &password)?
+                                .into_bytes(),
+                        ),
                         "encrypted.json",
                         items.len(),
                         0,
                     ),
                     _ => (
-                        export_bitwarden_json(&items, &folders).into_bytes(),
+                        Zeroizing::new(export_bitwarden_json(&items, &folders).into_bytes()),
                         "json",
                         items.len(),
                         0,
@@ -1900,8 +2538,10 @@ async fn dispatch_rpc(
                         .join(format!("asterwarden-export-{ts}.{ext}"))
                 }
             };
-            tokio::fs::write(&target, &bytes)
+            let target_clone = target.clone();
+            tokio::task::spawn_blocking(move || write_private_file(&target_clone, &bytes))
                 .await
+                .map_err(|e| format!("写入导出文件失败: {e}"))?
                 .map_err(|e| format!("写入导出文件失败: {e}"))?;
             Ok(json!({
                 "path": target.display().to_string(),
@@ -1911,6 +2551,10 @@ async fn dispatch_rpc(
         }
 
         "import_vault" => {
+            {
+                let svc = engine.vault.lock().await;
+                require_unlocked_account(&svc, &params, false)?;
+            }
             let path = params["filePath"].as_str().unwrap_or("");
             let password = params["password"].as_str();
             let raw = tokio::fs::read_to_string(path)
@@ -2125,12 +2769,7 @@ async fn dispatch_rpc(
                 .filter(|s| !s.is_empty());
             let (should_flush, should_pull) = {
                 let mut svc = engine.vault.lock().await;
-                let account_id = params["accountId"]
-                    .as_str()
-                    .or_else(|| params["account_id"].as_str())
-                    .map(str::to_owned)
-                    .or_else(|| svc.active_account_id().map(str::to_owned))
-                    .ok_or("No active account")?;
+                let account_id = require_unlocked_account(&svc, &params, false)?;
                 svc.resolve_unconfirmed_pending_op(
                     &account_id,
                     seq,
@@ -2167,19 +2806,18 @@ async fn dispatch_rpc(
         "clear_unconfirmed_writes" => {
             let account_id = {
                 let svc = engine.vault.lock().await;
-                params["accountId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| svc.active_account_id().map(str::to_owned))
-                    .ok_or("No active account")?
+                require_unlocked_account(&svc, &params, false)?
             };
             clear_unconfirmed_writes(&account_id).map_err(|e| e.to_string())?;
             engine.emit_vault_updated().await;
             Ok(json!({ "ok": true, "snapshot": engine.snapshot().await }))
         }
 
-        // --- SSH AGENT, NATIVE MESSAGING, CLIPBOARD, SETTINGS ---
+        // --- SSH AGENT, NATIVE MESSAGING, CLIPBOARD, SETTINGS, FAVICON ---
         "set_ssh_agent" => {
+            if engine.vault.lock().await.status() != VaultStatus::Unlocked {
+                return Err("Vault is locked".into());
+            }
             let enabled = params["enabled"].as_bool().unwrap_or(false);
             Ok(engine.set_ssh_agent_enabled(enabled).await)
         }
@@ -2216,9 +2854,78 @@ async fn dispatch_rpc(
 
         "set_setting" => {
             let key = params["key"].as_str().unwrap_or("");
+            let unlocked = engine.vault.lock().await.status() == VaultStatus::Unlocked;
+            if !unlocked && !SAFE_LOCKED_SETTINGS.contains(&key) {
+                return Err("Vault is locked: cannot modify security setting while locked".into());
+            }
             let val_str = serde_json::to_string(&params["value"]).map_err(|e| e.to_string())?;
             set_app_setting(key, &val_str).map_err(|e| e.to_string())?;
             Ok(json!({ "saved": true }))
+        }
+
+        "fetch_favicon" => {
+            let default_icon_base = {
+                let svc = engine.vault.lock().await;
+                svc.account().and_then(|acc| {
+                    if acc.is_demo {
+                        return None;
+                    }
+                    match acc.server.preset {
+                        asterwarden_core::ServerPreset::Eu => {
+                            Some("https://icons.bitwarden.eu".to_string())
+                        }
+                        asterwarden_core::ServerPreset::Custom => acc
+                            .server
+                            .base_url
+                            .as_deref()
+                            .map(|b| format!("{}/icons", b.trim().trim_end_matches('/'))),
+                        asterwarden_core::ServerPreset::Us => {
+                            Some("https://icons.bitwarden.net".to_string())
+                        }
+                    }
+                })
+            };
+            let fetch_url = resolve_favicon_fetch_url(&params, default_icon_base.as_deref())?;
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .map_err(|e| format!("初始化图标请求客户端失败: {e}"))?;
+            let mut resp = client
+                .get(fetch_url)
+                .send()
+                .await
+                .map_err(|e| format!("获取图标失败: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("图标服务返回异常状态: {}", resp.status()));
+            }
+            if let Some(len) = resp.content_length() {
+                if len > MAX_FAVICON_BYTES as u64 {
+                    return Err("图标大小超过 512 KB 限制".into());
+                }
+            }
+            let mime = is_allowed_favicon_mime(
+                resp.headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+            )
+            .ok_or_else(|| "图标响应 Content-Type 不受支持".to_string())?;
+            let mut bytes = Vec::with_capacity(8192);
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| format!("读取图标响应失败: {e}"))?
+            {
+                if bytes.len().saturating_add(chunk.len()) > MAX_FAVICON_BYTES {
+                    return Err("图标大小超过 512 KB 限制".into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if bytes.is_empty() {
+                return Err("图标响应为空".into());
+            }
+            let data_uri = format!("data:{mime};base64,{}", B64.encode(&bytes));
+            Ok(json!({ "dataUri": data_uri }))
         }
 
         _ => Err(format!("未知引擎方法: {method}")),
@@ -2244,5 +2951,705 @@ fn classify_import_error(err: &str) -> (&'static str, String) {
         ("failed", "Session locked or expired.".into())
     } else {
         ("failed", err.chars().take(120).collect())
+    }
+}
+
+async fn ensure_reprompt_authorized_for_ids(
+    engine: &EngineRuntime,
+    params: &Value,
+    ids: &[&str],
+) -> Result<(), String> {
+    let expected_account_id = {
+        let svc = engine.vault.lock().await;
+        let protected: Vec<&VaultItem> = ids
+            .iter()
+            .filter(|id| !id.trim().is_empty())
+            .filter_map(|id| {
+                let resolved_id = svc.resolve_item_id(id);
+                svc.items
+                    .iter()
+                    .chain(&svc.trashed_items)
+                    .find(|i| i.id == resolved_id && i.reprompt)
+            })
+            .collect();
+        if protected.is_empty() {
+            return Ok(());
+        }
+        if svc.status() != VaultStatus::Unlocked {
+            engine.reprompt_auth.clear();
+            return Err("Vault is locked".into());
+        }
+        let account_id = svc.active_account_id().ok_or("No active account")?;
+        if protected
+            .iter()
+            .all(|item| engine.reprompt_auth.is_authorized(account_id, item))
+        {
+            return Ok(());
+        }
+        account_id.to_string()
+    };
+
+    let inline_mp = params["masterPassword"]
+        .as_str()
+        .or_else(|| params["master_password"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| Zeroizing::new(s.to_string()));
+    let Some(mp) = inline_mp else {
+        return Err("REPROMPT_REQUIRED: Master password verification required".into());
+    };
+
+    let vault_for_verify = Arc::clone(&engine.vault);
+    tokio::task::spawn_blocking(move || {
+        let svc = vault_for_verify.blocking_lock();
+        svc.verify_master_password(&mp)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let svc = engine.vault.lock().await;
+    if svc.status() != VaultStatus::Unlocked
+        || svc.active_account_id() != Some(expected_account_id.as_str())
+    {
+        engine.reprompt_auth.clear();
+        return Err("Vault locked or account changed".into());
+    }
+    for id in ids {
+        let resolved_id = svc.resolve_item_id(id);
+        if let Some(item) = svc
+            .items
+            .iter()
+            .chain(&svc.trashed_items)
+            .find(|i| i.id == resolved_id && i.reprompt)
+        {
+            engine.reprompt_auth.authorize(&expected_account_id, item);
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_reprompt_authorized_for_trash(
+    engine: &EngineRuntime,
+    params: &Value,
+) -> Result<(), String> {
+    let ids: Vec<String> = {
+        let svc = engine.vault.lock().await;
+        svc.trashed_items
+            .iter()
+            .filter(|i| i.reprompt)
+            .map(|i| i.id.clone())
+            .collect()
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    ensure_reprompt_authorized_for_ids(engine, params, &id_refs).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asterwarden_core::store::{set_data_dir_override, DEMO_PASSWORD};
+    use asterwarden_core::{CipherType, DecryptedLogin, DecryptedUri};
+
+    fn make_reprompt_item(id: &str, pwd: &str, trashed: bool) -> VaultItem {
+        VaultItem {
+            id: id.into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: format!("Protected {id}"),
+            notes: "SECRET_NOTES".into(),
+            favorite: false,
+            reprompt: true,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: pwd.into(),
+                totp: "JBSWY3DPEHPK3PXP".into(),
+                uris: vec!["https://protected.example.com".into()],
+                uri_items: vec![DecryptedUri {
+                    uri: "https://protected.example.com".into(),
+                    match_type: None,
+                }],
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: Some("2026-06-01T00:00:00Z".into()),
+            deleted_date: trashed.then(|| "2026-06-01T00:00:00Z".into()),
+            archived_date: None,
+            local_version: None,
+        }
+    }
+
+    #[test]
+    fn reprompt_auth_store_expires_after_five_minutes() {
+        let store = RepromptAuthStore::default();
+        let item = make_reprompt_item("ttl-1", "P@ssw0rd12345", false);
+        let t0 = std::time::Instant::now();
+        store.authorize_at("acc-1", &item, t0);
+        assert!(store.is_authorized_at("acc-1", &item, t0 + std::time::Duration::from_secs(299)));
+        assert!(!store.is_authorized_at("acc-1", &item, t0 + std::time::Duration::from_secs(301)));
+    }
+
+    #[tokio::test]
+    async fn engine_enforces_reprompt_across_mutations_trash_attachments_export_and_watchtower() {
+        let _guard = crate::TEST_DATA_DIR_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "aw-engine-h06-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+        let active_dir = asterwarden_core::store::data_dir();
+        let _ = std::fs::create_dir_all(&active_dir);
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let rep_item = vault
+            .save_item_optimistic(make_reprompt_item("", "123456", false))
+            .unwrap();
+        let rep_id = rep_item.id.clone();
+        let trashed_rep = make_reprompt_item("trashed-rep-1", "123456", true);
+        vault.trashed_items.push(trashed_rep);
+        let account_id = vault.active_account_id().unwrap().to_string();
+
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let engine = Arc::new(EngineRuntime {
+            vault: Arc::new(Mutex::new(vault)),
+            event_tx,
+            flush_notify: Arc::new(Notify::new()),
+            realtime_stop: Mutex::new(None),
+            ssh_agent_stop: Mutex::new(None),
+            ssh_approvals: Default::default(),
+            passkey_cancel: Mutex::new(None),
+            passkey_seq: AtomicU64::new(0),
+            reprompt_auth: Arc::new(RepromptAuthStore::default()),
+        });
+
+        // 1. Watchtower excludes reprompt items
+        let wt = dispatch_rpc(&engine, "watchtower_report", json!({}))
+            .await
+            .unwrap();
+        let wt_issues = wt["issues"].as_array().unwrap();
+        assert!(!wt_issues.iter().any(|iss| iss["item_id"] == rep_id));
+
+        // 2. Unauthorized mutations / trash / attachments / share / collections fail with REPROMPT_REQUIRED
+        let cases = vec![
+            ("save_item", json!({ "item": rep_item })),
+            ("duplicate_item", json!({ "id": rep_id })),
+            ("toggle_favorite", json!({ "id": rep_id })),
+            ("set_archived", json!({ "accountId": account_id, "id": rep_id, "archived": true })),
+            ("delete_item", json!({ "id": rep_id })),
+            ("restore_item", json!({ "id": "trashed-rep-1" })),
+            ("permanent_delete_item", json!({ "id": "trashed-rep-1" })),
+            ("batch_move_folder", json!({ "ids": [rep_id], "folderId": null })),
+            ("batch_delete_items", json!({ "ids": [rep_id] })),
+            ("empty_trash", json!({})),
+            ("share_item_to_org", json!({ "itemId": rep_id, "organizationId": "org-1", "collectionIds": [] })),
+            ("update_item_collections", json!({ "itemId": rep_id, "collectionIds": [] })),
+            ("upload_attachment", json!({ "cipherId": rep_id, "filePath": "nonexistent.bin" })),
+            ("download_attachment", json!({ "cipherId": rep_id, "attachmentId": "att-1" })),
+            ("delete_attachment", json!({ "cipherId": rep_id, "attachmentId": "att-1" })),
+        ];
+        for (method, params) in cases {
+            let err = dispatch_rpc(&engine, method, params).await.unwrap_err();
+            assert!(
+                err.contains("REPROMPT_REQUIRED"),
+                "method {method} should require reprompt, got: {err}"
+            );
+        }
+
+        // 3. export_vault rejects missing or wrong masterPassword, succeeds with valid masterPassword
+        let export_out = dir.join("export.json");
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "export_vault",
+                json!({ "format": "json", "savePath": export_out })
+            )
+            .await
+            .unwrap_err()
+            .contains("REPROMPT_REQUIRED")
+        );
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "export_vault",
+                json!({ "format": "json", "masterPassword": "wrong", "savePath": export_out })
+            )
+            .await
+            .is_err()
+        );
+        let ok_exp = dispatch_rpc(
+            &engine,
+            "export_vault",
+            json!({ "format": "json", "masterPassword": DEMO_PASSWORD, "savePath": export_out }),
+        )
+        .await
+        .unwrap();
+        assert!(ok_exp["count"].as_u64().unwrap_or(0) > 0);
+
+        // 4. authorize_item_reprompt rejects wrong password and authorizes on valid password
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "authorize_item_reprompt",
+                json!({ "itemId": rep_id, "masterPassword": "wrong" })
+            )
+            .await
+            .is_err()
+        );
+        let auth_res = dispatch_rpc(
+            &engine,
+            "authorize_item_reprompt",
+            json!({ "itemId": rep_id, "masterPassword": DEMO_PASSWORD }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auth_res["item"]["login"]["password"], "123456");
+
+        // Now authorized mutation succeeds
+        let fav_res = dispatch_rpc(&engine, "toggle_favorite", json!({ "id": rep_id }))
+            .await
+            .unwrap();
+        assert_eq!(fav_res["item"]["favorite"], true);
+
+        // Lock clears reprompt authorization
+        dispatch_rpc(&engine, "lock", json!({})).await.unwrap();
+        assert!(
+            dispatch_rpc(&engine, "toggle_favorite", json!({ "id": rep_id }))
+                .await
+                .is_err()
+        );
+
+        // 5. Post-sync `local-*` ID mapped through `id_changes` must NOT bypass reprompt on save_item / set_archived
+        dispatch_rpc(&engine, "unlock", json!({ "password": DEMO_PASSWORD }))
+            .await
+            .unwrap();
+        let stale_local_id = "local-stale-rep-1";
+        engine
+            .vault
+            .lock()
+            .await
+            .register_id_change_for_test(stale_local_id, &rep_id);
+
+        let mut stale_save = rep_item.clone();
+        stale_save.id = stale_local_id.into();
+        stale_save.notes = "TAMPERED_VIA_LOCAL_ID".into();
+        let save_err = dispatch_rpc(&engine, "save_item", json!({ "item": stale_save }))
+            .await
+            .unwrap_err();
+        assert!(
+            save_err.contains("REPROMPT_REQUIRED"),
+            "post-sync local-* save_item must require reprompt, got: {save_err}"
+        );
+
+        let arch_err = dispatch_rpc(
+            &engine,
+            "set_archived",
+            json!({ "accountId": account_id, "id": stale_local_id, "archived": true }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            arch_err.contains("REPROMPT_REQUIRED"),
+            "post-sync local-* set_archived must require reprompt, got: {arch_err}"
+        );
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn engine_pin_lockout_and_passphrase_strength_work() {
+        let _guard = crate::TEST_DATA_DIR_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("aw-engine-h08-h09-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+        let active_dir = asterwarden_core::store::data_dir();
+        let _ = std::fs::create_dir_all(&active_dir);
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let engine = Arc::new(EngineRuntime {
+            vault: Arc::new(Mutex::new(vault)),
+            event_tx,
+            flush_notify: Arc::new(Notify::new()),
+            realtime_stop: Mutex::new(None),
+            ssh_agent_stop: Mutex::new(None),
+            ssh_approvals: Default::default(),
+            passkey_cancel: Mutex::new(None),
+            passkey_seq: AtomicU64::new(0),
+            reprompt_auth: Arc::new(RepromptAuthStore::default()),
+        });
+
+        // H09: passphrase strength reflects EFF 7776 wordlist (~65 bits for 5 words), not >100 char bits
+        let generated = dispatch_rpc(
+            &engine,
+            "generate_secret",
+            json!({
+                "mode": "passphrase",
+                "length": 14,
+                "uppercase": true,
+                "lowercase": true,
+                "numbers": true,
+                "symbols": false,
+                "wordCount": 5,
+                "separator": "-",
+                "capitalize": false,
+                "includeNumber": false
+            }),
+        )
+        .await
+        .unwrap();
+        let secret = generated["secret"].as_str().unwrap();
+        assert_eq!(secret.split('-').count(), 5);
+        let bits = generated["bits"].as_u64().unwrap();
+        assert!((60..=70).contains(&bits), "expected ~65 bits, got {bits}");
+
+        // H08: enable_pin, lock, reject disable_pin/disable_biometric while locked, 5 wrong PINs wipe PIN
+        dispatch_rpc(&engine, "enable_pin", json!({ "pin": "123456" }))
+            .await
+            .unwrap();
+        dispatch_rpc(&engine, "lock", json!({})).await.unwrap();
+
+        assert!(dispatch_rpc(&engine, "disable_pin", json!({})).await.is_err());
+        assert!(dispatch_rpc(&engine, "disable_biometric", json!({})).await.is_err());
+
+        for i in 1..=4 {
+            let err = dispatch_rpc(&engine, "unlock_pin", json!({ "pin": "000000" }))
+                .await
+                .unwrap_err();
+            assert!(!err.contains("PIN_WIPED:"), "attempt {i} should not wipe yet: {err}");
+        }
+        let wiped_err = dispatch_rpc(&engine, "unlock_pin", json!({ "pin": "000000" }))
+            .await
+            .unwrap_err();
+        assert!(
+            wiped_err.contains("PIN_WIPED:"),
+            "5th wrong PIN must propagate PIN_WIPED:, got: {wiped_err}"
+        );
+        // Even correct PIN is now rejected because PIN was wiped
+        assert!(dispatch_rpc(&engine, "unlock_pin", json!({ "pin": "123456" }))
+            .await
+            .is_err());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn engine_enforces_account_id_size_cap_locked_settings_passkey_ceremony_and_favicon() {
+        let _guard = crate::TEST_DATA_DIR_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("aw-engine-m2-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+        let active_dir = asterwarden_core::store::data_dir();
+        let _ = std::fs::create_dir_all(&active_dir);
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+        let item_id = vault.items[0].id.clone();
+        let account_id = vault.active_account_id().unwrap().to_string();
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let engine = Arc::new(EngineRuntime {
+            vault: Arc::new(Mutex::new(vault)),
+            event_tx,
+            flush_notify: Arc::new(Notify::new()),
+            realtime_stop: Mutex::new(None),
+            ssh_agent_stop: Mutex::new(None),
+            ssh_approvals: Default::default(),
+            passkey_cancel: Mutex::new(None),
+            passkey_seq: AtomicU64::new(0),
+            reprompt_auth: Arc::new(RepromptAuthStore::default()),
+        });
+
+        // ENG-M03: passkey ceremony-ID isolation
+        let (id1, mut rx1) = engine.start_passkey_ceremony().await;
+        let (id2, mut rx2) = engine.start_passkey_ceremony().await;
+        assert!(id2 > id1);
+        assert!(rx1.try_recv().is_ok(), "starting ceremony 2 cancels ceremony 1");
+        assert!(!engine.cancel_passkey_ceremony(Some(id1)).await);
+        assert!(rx2.try_recv().is_err(), "cancelling id1 must not cancel id2");
+        engine.finish_passkey_ceremony(id1).await;
+        assert!(engine.cancel_passkey_ceremony(Some(id2)).await);
+        assert!(rx2.try_recv().is_ok());
+
+        // ENG-M06: >100 MiB file rejected via metadata pre-check in upload_attachment and create_file_send
+        let big_file = dir.join("huge.bin");
+        {
+            let f = std::fs::File::create(&big_file).unwrap();
+            f.set_len(MAX_ATTACHMENT_BYTES + 1).unwrap();
+        }
+        let up_err = dispatch_rpc(
+            &engine,
+            "upload_attachment",
+            json!({ "cipherId": item_id, "filePath": big_file }),
+        )
+        .await
+        .unwrap_err();
+        assert!(up_err.contains("100 MB"), "got: {up_err}");
+
+        let send_err = dispatch_rpc(
+            &engine,
+            "create_file_send",
+            json!({ "filePath": big_file }),
+        )
+        .await
+        .unwrap_err();
+        assert!(send_err.contains("100 MB"), "got: {send_err}");
+        let _ = std::fs::remove_file(&big_file);
+
+        // ENG-M05: accountId mismatch rejected on clear_unconfirmed_writes & export_vault & v2_project_change
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "clear_unconfirmed_writes",
+                json!({ "accountId": "other-account-id" }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "export_vault",
+                json!({
+                    "accountId": "other-account-id",
+                    "masterPassword": DEMO_PASSWORD,
+                    "format": "json",
+                }),
+            )
+            .await
+            .is_err()
+        );
+        #[cfg(feature = "v2-create")]
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "v2_project_change",
+                json!({
+                    "accountId": "other-account-id",
+                    "change": { "op": "CreateFolder", "name": "x" },
+                }),
+            )
+            .await
+            .is_err()
+        );
+
+        // ENG-M08: write_private_file refuses symlinks & sets 0o600 on Unix
+        let priv_path = dir.join("private_export.json");
+        write_private_file(&priv_path, b"{\"ok\":true}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&priv_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let symlink_target = dir.join("symlink_export.json");
+        #[cfg(unix)]
+        let sym_ok = std::os::unix::fs::symlink(&priv_path, &symlink_target).is_ok();
+        #[cfg(windows)]
+        let sym_ok = std::os::windows::fs::symlink_file(&priv_path, &symlink_target).is_ok();
+        if sym_ok {
+            let sym_err = write_private_file(&symlink_target, b"pwn").unwrap_err();
+            assert_eq!(sym_err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        // ENG-L02: locked set_setting rejects security keys while allowing UI shell prefs
+        dispatch_rpc(&engine, "lock", json!({})).await.unwrap();
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "set_setting",
+                json!({ "key": "ssh_agent_enabled", "value": true }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "set_ssh_agent",
+                json!({ "enabled": true }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "clear_unconfirmed_writes",
+                json!({ "accountId": account_id }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            dispatch_rpc(
+                &engine,
+                "set_setting",
+                json!({ "key": "desktop_shell_prefs", "value": { "theme": "dark" } }),
+            )
+            .await
+            .is_ok()
+        );
+
+        // DSK-M02: fetch_favicon URL/host & MIME validation
+        assert!(resolve_favicon_fetch_url(&json!({ "host": "github.com" }), None).is_ok());
+        for bad_host in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.10",
+            "localhost",
+            "intranet.internal",
+            "printer.local",
+            "hidden.onion",
+            "singlelabel",
+        ] {
+            assert!(
+                resolve_favicon_fetch_url(&json!({ "host": bad_host }), None).is_err(),
+                "host {bad_host} must be rejected"
+            );
+        }
+        assert!(
+            resolve_favicon_fetch_url(&json!({ "url": "http://icons.bitwarden.net/github.com/icon.png" }), None)
+                .is_err()
+        );
+        assert!(
+            resolve_favicon_fetch_url(&json!({ "url": "https://icons.bitwarden.net/10.0.0.1/icon.png" }), None)
+                .is_err()
+        );
+        assert!(is_allowed_favicon_mime(Some("image/png; charset=utf-8")).is_some());
+        assert!(is_allowed_favicon_mime(Some("text/html")).is_none());
+        assert!(is_allowed_favicon_mime(Some("image/svg+xml")).is_none());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn engine_permanent_delete_resolves_stale_local_ids_for_both_reprompt_and_normal_items() {
+        let _guard = crate::TEST_DATA_DIR_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("aw-engine-perm-del-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        set_data_dir_override(dir.clone());
+        let active_dir = asterwarden_core::store::data_dir();
+        let _ = std::fs::create_dir_all(&active_dir);
+
+        let mut vault = VaultService::load();
+        vault.start_demo().unwrap();
+
+        let mut normal_trashed = make_reprompt_item("srv-trash-normal", "pw-norm", true);
+        normal_trashed.reprompt = false;
+        let rep_trashed = make_reprompt_item("srv-trash-rep", "pw-rep", true);
+        vault.trashed_items.push(normal_trashed);
+        vault.trashed_items.push(rep_trashed);
+        vault.register_id_change_for_test("local-trash-normal", "srv-trash-normal");
+        vault.register_id_change_for_test("local-trash-rep", "srv-trash-rep");
+
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let engine = Arc::new(EngineRuntime {
+            vault: Arc::new(Mutex::new(vault)),
+            event_tx,
+            flush_notify: Arc::new(Notify::new()),
+            realtime_stop: Mutex::new(None),
+            ssh_agent_stop: Mutex::new(None),
+            ssh_approvals: Default::default(),
+            passkey_cancel: Mutex::new(None),
+            passkey_seq: AtomicU64::new(0),
+            reprompt_auth: Arc::new(RepromptAuthStore::default()),
+        });
+
+        // 1. Stale local-* ID pointing to reprompt:true trashed item must fail with REPROMPT_REQUIRED
+        let rep_err = dispatch_rpc(
+            &engine,
+            "permanent_delete_item",
+            json!({ "id": "local-trash-rep" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(rep_err.contains("REPROMPT_REQUIRED"), "got: {rep_err}");
+
+        // After authorizing reprompt, permanent_delete_item with stale local-* ID succeeds
+        dispatch_rpc(
+            &engine,
+            "authorize_item_reprompt",
+            json!({ "itemId": "srv-trash-rep", "masterPassword": DEMO_PASSWORD }),
+        )
+        .await
+        .unwrap();
+        dispatch_rpc(
+            &engine,
+            "permanent_delete_item",
+            json!({ "id": "local-trash-rep" }),
+        )
+        .await
+        .unwrap();
+        assert!(!engine
+            .vault
+            .lock()
+            .await
+            .trashed_items
+            .iter()
+            .any(|i| i.id == "srv-trash-rep"));
+
+        // 2. Stale local-* ID pointing to reprompt:false trashed item succeeds directly
+        dispatch_rpc(
+            &engine,
+            "permanent_delete_item",
+            json!({ "id": "local-trash-normal" }),
+        )
+        .await
+        .unwrap();
+        assert!(!engine
+            .vault
+            .lock()
+            .await
+            .trashed_items
+            .iter()
+            .any(|i| i.id == "srv-trash-normal"));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -161,10 +161,17 @@ export const PrivacyPage: React.FC = () => {
           )}
         </li>
         <li>
-          <strong>{L('自动填充与网站图标：', 'Autofill & Icons: ')}</strong>
+          <strong>{L('自动填充与网站图标：', 'Autofill & Website Favicons: ')}</strong>
           {L(
-            '域名或应用包名匹配仅在本地内存执行，绝不记录浏览历史或按键内容；如开启“显示网站图标”，会向图标服务请求站点图标，可随时关闭。',
-            'URL and app package matching runs locally in memory. Browsing history and keystrokes are never recorded or uploaded. Optional website favicons can be turned off anytime in Settings.',
+            '域名或应用包名匹配仅在本地内存执行，绝不记录浏览历史或按键内容。如启用“显示网站图标”（桌面端与各端设置中可随时开关），客户端会向 icons.bitwarden.net（或自托管服务端图标接口）请求对应公开域名图标，内网/保留 IP 与 .onion 等本地地址会被自动过滤，且请求不携带 Cookie 或 Referer。',
+            'URL and app package matching runs strictly locally in memory—browsing history and keystrokes are never recorded or uploaded. When website favicons are enabled (configurable anytime in Settings across Desktop, Extension, and Android), the client requests public domain icons from icons.bitwarden.net (or your self-hosted server icon endpoint), automatically excluding RFC1918/private/internal and .onion hosts and omitting cookies and Referer headers.',
+          )}
+        </li>
+        <li>
+          <strong>{L('可选网络功能与桌面端更新检查：', 'Optional Network Features & Desktop Update Checks: ')}</strong>
+          {L(
+            '除密码库同步外，仅存在三类明确可控的外部请求：(1) 桌面端版本更新检查会定期请求 https://www.asterwarden.com/updates/latest.json（不含任何遥测、设备标识或账号信息，可在「设置 → 自动检查更新」随时关闭；用户确认下载时从 GitHub Releases 获取已签名校验的安装包）；(2) 当你主动触发密码安全体检 / 泄露检查时，仅将密码哈希前 5 位十六进制前缀发送至 Have I Been Pwned（api.pwnedpasswords.com）k-Anonymity 接口，完整密码或完整哈希绝不离开设备；(3) 当你主动配置邮箱别名服务（SimpleLogin、AnonAddy / addy.io、Firefox Relay 或 Fastmail）并点击生成时，仅使用你的令牌向所选服务商 API 发起请求。',
+            'Outside vault sync, only three explicit, user-controllable network requests exist: (1) Aster Warden Desktop periodically checks https://www.asterwarden.com/updates/latest.json for updates with zero telemetry, device IDs, or account data (opt-outable anytime in Settings; user-approved installers download from GitHub Releases with Ed25519 + SHA-256 verification); (2) when you run Watchtower breach checks, only the first 5 hex characters (k-Anonymity prefix) of a password SHA-1 hash are sent to Have I Been Pwned (api.pwnedpasswords.com)—full passwords and full hashes never leave your device; (3) when you configure and trigger an email alias provider (SimpleLogin, AnonAddy / addy.io, Firefox Relay, or Fastmail), the client calls that provider API with your API key.',
           )}
         </li>
         <li>
@@ -208,8 +215,8 @@ export const PrivacyPage: React.FC = () => {
               <td className="px-4 py-3">{L('可选的本地 IPC 桥接，用于联动桌面端实现系统生物识别解锁与账号切换同步。', 'Optional local IPC bridge with Aster Warden Desktop for OS biometric unlock and active account sync.')}</td>
             </tr>
             <tr>
-              <td className="px-4 py-3 whitespace-nowrap">{L('主机与可选主机权限', 'Host & Optional Host Permissions')}</td>
-              <td className="px-4 py-3">{L('与 Bitwarden 云端或用户自定义服务器同步密文；内容脚本仅在本地检测登录与 Passkey 交互。', 'Sync encrypted vault data with Bitwarden Cloud or a user-configured server; content scripts detect login and passkey fields locally.')}</td>
+              <td className="px-4 py-3 whitespace-nowrap"><code>host_permissions</code> {L('（所有网站与可选主机）', '(All URLs & Optional Hosts)')}</td>
+              <td className="px-4 py-3">{L('Manifest V3 声明全站 host_permissions 用于在页面加载初期（document_start）本地注入 Passkey 拦截与封闭式 Shadow DOM 自动填充/保存浮层（不收集浏览历史或上传页面内容），以及连接你配置的 Bitwarden/Vaultwarden 服务器、可选邮箱别名服务、HIBP k-Anonymity 泄露检查与图标服务。', 'Manifest V3 declares host_permissions so content scripts can run locally at document_start for Passkey interception and closed Shadow DOM autofill/save overlays (without collecting browsing history or uploading page content), and to connect to your configured Bitwarden/Vaultwarden server, optional email alias APIs, HIBP k-Anonymity checks, and favicons.')}</td>
             </tr>
           </tbody>
         </table>

@@ -67,6 +67,7 @@ import {
   type ResolvedLocale,
 } from '@asterwarden/shared';
 import { DesktopI18nProvider } from './i18n';
+import { WindowControls } from './components/WindowControls';
 import type {
   ApprovalSoundPreset,
   CipherType,
@@ -83,8 +84,20 @@ import type {
 } from './types';
 import { formatLocalTime, itemSubtitle, MOD_SHORT } from './types';
 import { playApprovalSound, warmupApprovalAudio } from './lib/sound';
+import {
+  APPROVAL_COOLDOWN_MS,
+  dequeueById,
+  enqueueUnique,
+  formatPeerContext,
+} from './lib/approvalQueue';
 import { AuthScreen } from './components/AuthScreen';
-import { AsterLogo, ItemAvatar, resolveIconBaseUrl } from './components/BrandMark';
+import {
+  AsterLogo,
+  clearFaviconCache,
+  ItemAvatar,
+  resolveIconBaseUrl,
+  sanitizeHexColor,
+} from './components/BrandMark';
 import { AsterSelect } from './components/AsterSelect';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ItemDetail } from './components/ItemDetail';
@@ -251,13 +264,21 @@ export const App: React.FC = () => {
     password: string;
     error: string | null;
     detailFor?: VaultItemSummary;
+    authorizeIds?: string[];
+    onAuthorized?: () => Promise<void> | void;
   }>({ open: false, password: '', error: null });
 
-  // Built-in SSH Agent Approval Modal
-  const [sshApproval, setSshApproval] = useState<SshSignApprovalRequest | null>(null);
+  // Built-in SSH Agent Approval FIFO Queue + 700ms Approve Cooldown
+  const [sshApprovalQueue, setSshApprovalQueue] = useState<SshSignApprovalRequest[]>([]);
+  const sshApproval = sshApprovalQueue[0] ?? null;
+  const [sshApproveReady, setSshApproveReady] = useState(false);
+  const sshDenyRef = useRef<HTMLButtonElement>(null);
 
-  // Incoming Login-with-Device Push Approval Modal + Dedicated Requests List
-  const [incomingAuthReq, setIncomingAuthReq] = useState<IncomingAuthRequest | null>(null);
+  // Incoming Login-with-Device Push Approval FIFO Queue + Dedicated Requests List
+  const [incomingAuthQueue, setIncomingAuthQueue] = useState<IncomingAuthRequest[]>([]);
+  const incomingAuthReq = incomingAuthQueue[0] ?? null;
+  const [authApproveReady, setAuthApproveReady] = useState(false);
+  const authDenyRef = useRef<HTMLButtonElement>(null);
   const [pendingAuthRequests, setPendingAuthRequests] = useState<IncomingAuthRequest[]>([]);
   const [loadingAuthRequests, setLoadingAuthRequests] = useState(false);
   const [authReqBusy, setAuthReqBusy] = useState(false);
@@ -265,8 +286,10 @@ export const App: React.FC = () => {
   // Preferences & Auto-Lock
   const [clipboardClearSecs, setClipboardClearSecs] = useState(30);
   const [autoLockMins, setAutoLockMins] = useState(15);
+  const [showFavicons, setShowFavicons] = useState(false);
   const lastActivityRef = useRef<number>(Date.now());
   const approvalSoundRef = useRef<ApprovalSoundPreset>('soft_chime');
+  const prevAccountIdRef = useRef<string | null>(null);
 
   // Software Update Notification (Plan A: static latest.json + SHA-256 verified installer)
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
@@ -362,6 +385,7 @@ export const App: React.FC = () => {
       .then((prefs) => {
         if (typeof prefs.autoLockMins === "number") setAutoLockMins(prefs.autoLockMins);
         if (typeof prefs.clipboardClearSecs === "number") setClipboardClearSecs(prefs.clipboardClearSecs);
+        if (typeof prefs.showFavicons === 'boolean') setShowFavicons(prefs.showFavicons);
         if (prefs.language) setLanguagePref(prefs.language);
         if (prefs.resolvedLocale) setLocale(prefs.resolvedLocale);
         if (
@@ -402,14 +426,16 @@ export const App: React.FC = () => {
           syncStatus: data as VaultSnapshot['syncStatus'],
         }));
       } else if (event === 'ssh_sign_request') {
-        setSshApproval(data as SshSignApprovalRequest);
+        setSshApprovalQueue((prev) =>
+          enqueueUnique(prev, data as SshSignApprovalRequest, (r) => r.requestId),
+        );
         playApprovalSound(approvalSoundRef.current);
       } else if (event === 'pending_auth_requests') {
         const list = Array.isArray(data) ? (data as IncomingAuthRequest[]) : [];
         setPendingAuthRequests(list);
       } else if (event === 'auth_request_push') {
         const pushed = data as IncomingAuthRequest;
-        setIncomingAuthReq(pushed);
+        setIncomingAuthQueue((prev) => enqueueUnique(prev, pushed, (r) => r.id));
         playApprovalSound(approvalSoundRef.current);
         setPendingAuthRequests((prev) =>
           prev.some((r) => r.id === pushed.id) ? prev : [pushed, ...prev],
@@ -679,20 +705,52 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (snapshot.status !== 'unlocked') {
+    const accountChanged = prevAccountIdRef.current !== snapshot.accountId;
+    prevAccountIdRef.current = snapshot.accountId;
+    if (snapshot.status !== 'unlocked' || accountChanged) {
       setCreatingFolder(false); setNewFolderName(''); setRenamingFolder(null); setBatchMode(false);
-      setSshApproval(null); setPendingAuthRequests([]); setIncomingAuthReq(null);
+      setSshApprovalQueue([]); setPendingAuthRequests([]); setIncomingAuthQueue([]);
       setDiscard(null); setToast(null); setEditorMode({open: false, item: null});
       setRepromptModal({open: false, password: '', error: null});
+      setLoaded(null);
       setShowCreateMenu(false); setShowInAppQuick(false); setShowTemplateManager(false);
       setRecentIds([]); setCopiedAction(''); setShowAccountMenu(false); setConfirmAppAction(null);
       setSearch(''); setInAppQuickQuery(''); setBatchSelected(new Set());
+      clearFaviconCache();
       uncertain.current = null; setLocalUnconfirmed(null);
       setConfirmRetryUnconfirmedOp(null);
       setConfirmDiscardUnconfirmedOp(null);
       setInspectUnconfirmedModal(null);
     }
-  }, [snapshot.status]);
+  }, [snapshot.status, snapshot.accountId]);
+
+  useEffect(() => {
+    if (!sshApproval?.requestId) {
+      setSshApproveReady(false);
+      return;
+    }
+    setSshApproveReady(false);
+    const raf = window.requestAnimationFrame(() => sshDenyRef.current?.focus());
+    const timer = window.setTimeout(() => setSshApproveReady(true), APPROVAL_COOLDOWN_MS);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [sshApproval?.requestId]);
+
+  useEffect(() => {
+    if (!incomingAuthReq?.id) {
+      setAuthApproveReady(false);
+      return;
+    }
+    setAuthApproveReady(false);
+    const raf = window.requestAnimationFrame(() => authDenyRef.current?.focus());
+    const timer = window.setTimeout(() => setAuthApproveReady(true), APPROVAL_COOLDOWN_MS);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [incomingAuthReq?.id]);
 
   useEffect(() => {
     const changes = snapshot.idChanges;
@@ -1120,27 +1178,82 @@ export const App: React.FC = () => {
     }
   };
 
+  const isRepromptRequiredError = useCallback(
+    (err: unknown): boolean =>
+      /REPROMPT_REQUIRED/i.test(err instanceof Error ? err.message : String(err ?? '')),
+    [],
+  );
+
+  const isItemLoadedRepromptAuthorized = useCallback(
+    (id: string): boolean =>
+      Boolean(
+        loaded &&
+          loaded.accountId === (snapshot.accountId ?? '') &&
+          loaded.id === id &&
+          loaded.item.reprompt,
+      ),
+    [loaded, snapshot.accountId],
+  );
+
+  const promptRepromptForAction = useCallback(
+    (itemIds: string[], onAuthorized: () => Promise<void> | void) => {
+      const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
+      setRepromptModal({
+        open: true,
+        password: '',
+        error: null,
+        authorizeIds: uniqueIds,
+        onAuthorized,
+      });
+    },
+    [],
+  );
+
   const verifyReprompt = async (e: React.FormEvent) => {
     e.preventDefault();
+    const modalSnapshot = repromptModal;
     try {
-      const row = repromptModal.detailFor;
-      if (!row) return;
-      const item = await window.asterwarden.invoke<VaultItem>('item_detail', {
-        accountId: snapshot.accountId, id: row.id, password: repromptModal.password,
-      });
-      const current = detailRequest.current;
-      if (current.modal !== repromptModal) return;
-      if (current.canInspect && current.row?.id === row.id && item.id === row.id) {
-        setLoaded({
-          accountId: snapshot.accountId ?? '',
-          id: row.id,
-          revision: row.revisionDate ?? '',
-          item,
+      const row = modalSnapshot.detailFor;
+      if (row) {
+        const item = await window.asterwarden.invoke<VaultItem>('item_detail', {
+          accountId: snapshot.accountId, id: row.id, password: modalSnapshot.password,
+        });
+        const current = detailRequest.current;
+        if (current.modal !== modalSnapshot) return;
+        if (current.canInspect && current.row?.id === row.id && item.id === row.id) {
+          setLoaded({
+            accountId: snapshot.accountId ?? '',
+            id: row.id,
+            revision: row.revisionDate ?? '',
+            item,
+          });
+        }
+        setRepromptModal({ open: false, password: '', error: null });
+        return;
+      }
+
+      const idsToAuthorize = modalSnapshot.authorizeIds ?? [];
+      if (idsToAuthorize.length > 0) {
+        for (const id of idsToAuthorize) {
+          await window.asterwarden.invoke('authorize_item_reprompt', {
+            accountId: snapshot.accountId,
+            id,
+            password: modalSnapshot.password,
+          });
+        }
+      } else {
+        await window.asterwarden.invoke('verify_master_password', {
+          password: modalSnapshot.password,
         });
       }
+      if (detailRequest.current.modal !== modalSnapshot) return;
+      const retryAction = modalSnapshot.onAuthorized;
       setRepromptModal({ open: false, password: '', error: null });
+      if (retryAction) {
+        await retryAction();
+      }
     } catch (err) {
-      if (detailRequest.current.modal !== repromptModal) return;
+      if (detailRequest.current.modal !== modalSnapshot) return;
       setRepromptModal((prev) => ({
         ...prev,
         error: err instanceof Error ? err.message : L('主密码错误', 'Invalid master password'),
@@ -1168,7 +1281,7 @@ export const App: React.FC = () => {
   // never turn into a second POST on a double-click or an automatic retry.
   const projectChangeDetailed = async (
     change: Record<string, unknown>,
-  ): Promise<{ id?: string; conflict?: string; unconfirmed?: string; error?: string }> => {
+  ): Promise<{ id?: string; conflict?: string; unconfirmed?: string; repromptRequired?: boolean; error?: string }> => {
     const { accountId } = snapshot;
     if (!snapshot.v2Create || !accountId || writing.current) return {};
     if (uncertain.current === accountId || (snapshot.unconfirmedWrites?.length ?? 0) > 0) {
@@ -1197,7 +1310,9 @@ export const App: React.FC = () => {
       return { id: res.id };
     } catch (e) {
       const message = String(e);
-      if (message.includes('V2_WRITE_UNCONFIRMED')) {
+      if (message.includes('REPROMPT_REQUIRED')) {
+        return { repromptRequired: true, error: message };
+      } else if (message.includes('V2_WRITE_UNCONFIRMED')) {
         uncertain.current = accountId;
         setLocalUnconfirmed(accountId);
         window.asterwarden.invoke<VaultSnapshot>('get_snapshot').then(setSnapshot).catch(() => {});
@@ -1313,6 +1428,18 @@ export const App: React.FC = () => {
         showToast(L('该项目已在其他设备删除', 'This item was deleted on another device'));
         return;
       }
+      if (summary.reprompt) {
+        setEditorMode({ open: false, item: null });
+        setSelectedItemId(summary.id);
+        setRepromptModal({
+          open: true,
+          password: '',
+          error: null,
+          detailFor: summary,
+        });
+        showToast(L('请重新验证主密码以加载最新版本', 'Verify master password to reload this protected item'));
+        return;
+      }
       const latestItem = await window.asterwarden.invoke<VaultItem>('item_detail', {
         accountId: snap.accountId,
         id: resolvedId,
@@ -1355,43 +1482,114 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (snapshot.v2Create) {
-      if (!await projectChange({action:'trash', id, deleted:true})) return;
-    } else {
-      const snap = await window.asterwarden.invoke<VaultSnapshot>('delete_item', { id });
-      setSnapshot(snap);
+  const handleDelete = async (id: string, bypassProactivePrompt = false) => {
+    const target = snapshot.items.find((i) => i.id === id);
+    if (!bypassProactivePrompt && target?.reprompt && !isItemLoadedRepromptAuthorized(id)) {
+      promptRepromptForAction([id], () => handleDelete(id, true));
+      return;
     }
-    showToast(L('已移入回收站', 'Moved to Trash'), id);
-  };
-
-  const handleRestore = async (id: string) => {
-    if (snapshot.v2Create) {
-      if (!await projectChange({action:'trash', id, deleted:false})) return;
-    } else {
-      const snap = await window.asterwarden.invoke<VaultSnapshot>('restore_item', { id });
-      setSnapshot(snap);
+    try {
+      if (snapshot.v2Create) {
+        const res = await projectChangeDetailed({ action: 'trash', id, deleted: true });
+        if (res.repromptRequired) {
+          promptRepromptForAction([id], () => handleDelete(id, true));
+          return;
+        }
+        if (!res.id) return;
+      } else {
+        const snap = await window.asterwarden.invoke<VaultSnapshot>('delete_item', { id });
+        setSnapshot(snap);
+      }
+      showToast(L('已移入回收站', 'Moved to Trash'), id);
+    } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction([id], () => handleDelete(id, true));
+        return;
+      }
+      showToast(localizeError(e));
     }
-    showToast(L('已从回收站恢复', 'Restored from Trash'));
   };
 
-  const handlePermanentDelete = async (id: string) => {
-    const snap = await window.asterwarden.invoke<VaultSnapshot>('permanent_delete_item', { id });
-    setSnapshot(snap);
-    showToast(L('已彻底删除', 'Permanently deleted'));
+  const handleRestore = async (id: string, bypassProactivePrompt = false) => {
+    const target =
+      trashedItems.find((i) => i.id === id) ?? snapshot.items.find((i) => i.id === id);
+    if (!bypassProactivePrompt && target?.reprompt && !isItemLoadedRepromptAuthorized(id)) {
+      promptRepromptForAction([id], () => handleRestore(id, true));
+      return;
+    }
+    try {
+      if (snapshot.v2Create) {
+        const res = await projectChangeDetailed({ action: 'trash', id, deleted: false });
+        if (res.repromptRequired) {
+          promptRepromptForAction([id], () => handleRestore(id, true));
+          return;
+        }
+        if (!res.id) return;
+      } else {
+        const snap = await window.asterwarden.invoke<VaultSnapshot>('restore_item', { id });
+        setSnapshot(snap);
+      }
+      showToast(L('已从回收站恢复', 'Restored from Trash'));
+    } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction([id], () => handleRestore(id, true));
+        return;
+      }
+      showToast(localizeError(e));
+    }
   };
 
-  const handleEmptyTrash = async () => {
-    const res = await window.asterwarden.invoke<{ count: number; snapshot: VaultSnapshot }>(
-      'empty_trash',
-    );
-    setSnapshot(res.snapshot);
-    showToast(`${L('已清空回收站', 'Trash emptied')} (${res.count})`);
+  const handlePermanentDelete = async (id: string, bypassProactivePrompt = false) => {
+    const target =
+      trashedItems.find((i) => i.id === id) ?? snapshot.items.find((i) => i.id === id);
+    if (!bypassProactivePrompt && target?.reprompt && !isItemLoadedRepromptAuthorized(id)) {
+      promptRepromptForAction([id], () => handlePermanentDelete(id, true));
+      return;
+    }
+    try {
+      const snap = await window.asterwarden.invoke<VaultSnapshot>('permanent_delete_item', { id });
+      setSnapshot(snap);
+      showToast(L('已彻底删除', 'Permanently deleted'));
+    } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction([id], () => handlePermanentDelete(id, true));
+        return;
+      }
+      showToast(localizeError(e));
+    }
   };
 
-  const handleBatchMove = async (folderId: string | null) => {
+  const handleEmptyTrash = async (bypassProactivePrompt = false) => {
+    const repromptTrashIds = trashedItems.filter((i) => i.reprompt).map((i) => i.id);
+    if (!bypassProactivePrompt && repromptTrashIds.length > 0) {
+      promptRepromptForAction(repromptTrashIds, () => handleEmptyTrash(true));
+      return;
+    }
+    try {
+      const res = await window.asterwarden.invoke<{ count: number; snapshot: VaultSnapshot }>(
+        'empty_trash',
+      );
+      setSnapshot(res.snapshot);
+      showToast(`${L('已清空回收站', 'Trash emptied')} (${res.count})`);
+    } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction(repromptTrashIds, () => handleEmptyTrash(true));
+        return;
+      }
+      showToast(localizeError(e));
+    }
+  };
+
+  const handleBatchMove = async (folderId: string | null, bypassProactivePrompt = false) => {
     const ids = Array.from(batchSelected);
     if (ids.length === 0) return;
+    const repromptIds = ids.filter(
+      (id) => snapshot.items.find((i) => i.id === id)?.reprompt,
+    );
+    if (!bypassProactivePrompt && repromptIds.length > 0) {
+      promptRepromptForAction(repromptIds, () => handleBatchMove(folderId, true));
+      return;
+    }
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_move_folder', {
         ids,
@@ -1402,13 +1600,26 @@ export const App: React.FC = () => {
       setBatchMode(false);
       showToast(`${L('已批量移动项目', 'Moved items')}: ${ids.length}`);
     } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction(repromptIds.length > 0 ? repromptIds : ids, () =>
+          handleBatchMove(folderId, true),
+        );
+        return;
+      }
       showToast(localizeError(e));
     }
   };
 
-  const handleBatchDelete = async () => {
+  const handleBatchDelete = async (bypassProactivePrompt = false) => {
     const ids = Array.from(batchSelected);
     if (ids.length === 0) return;
+    const repromptIds = ids.filter(
+      (id) => snapshot.items.find((i) => i.id === id)?.reprompt,
+    );
+    if (!bypassProactivePrompt && repromptIds.length > 0) {
+      promptRepromptForAction(repromptIds, () => handleBatchDelete(true));
+      return;
+    }
     try {
       const snap = await window.asterwarden.invoke<VaultSnapshot>('batch_delete_items', { ids });
       setSnapshot(snap);
@@ -1416,6 +1627,12 @@ export const App: React.FC = () => {
       setBatchMode(false);
       showToast(`${L('已批量移入回收站', 'Moved to Trash')}: ${ids.length}`);
     } catch (e) {
+      if (isRepromptRequiredError(e)) {
+        promptRepromptForAction(repromptIds.length > 0 ? repromptIds : ids, () =>
+          handleBatchDelete(true),
+        );
+        return;
+      }
       showToast(localizeError(e));
     }
   };
@@ -1757,12 +1974,20 @@ export const App: React.FC = () => {
       setLanguagePref={changeLanguagePref}
     >
     <div className="h-full w-full flex flex-col bg-[var(--aw-sidebar)] text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* MINIMAL FRAMELESS TITLEBAR (ZERO buttons inside titlebar, seamless border edge-to-edge!) */}
-      <div className="h-9 w-full app-drag flex items-center px-3.5 gap-2 border-b border-[var(--aw-border)] shrink-0 bg-[var(--aw-sidebar)]">
+      {/* MINIMAL FRAMELESS TITLEBAR (seamless border edge-to-edge; custom controls on Linux) */}
+      <div
+        onDoubleClick={() => {
+          if (window.asterwarden?.platform === 'linux') {
+            void window.asterwarden.windowToggleMaximize?.();
+          }
+        }}
+        className="h-9 w-full app-drag flex items-center pl-3.5 pr-0 gap-2 border-b border-[var(--aw-border)] shrink-0 bg-[var(--aw-sidebar)]"
+      >
         <AsterLogo size={18} />
         <span className="text-xs font-semibold tracking-tight text-slate-700 dark:text-slate-300">
           Aster Warden
         </span>
+        <WindowControls />
       </div>
       {readOnly && (
         <div role="status" className="flex items-center justify-center gap-3 px-4 py-2 text-xs bg-blue-500/10 text-blue-800 dark:text-blue-200 border-b border-[var(--aw-border)]">
@@ -2108,8 +2333,8 @@ export const App: React.FC = () => {
                         <span
                           className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
                           style={{
-                            backgroundColor: `${tpl.accent}1a`,
-                            color: tpl.accent,
+                            backgroundColor: `${sanitizeHexColor(tpl.accent)}1a`,
+                            color: sanitizeHexColor(tpl.accent),
                           }}
                         >
                           <TemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
@@ -2591,8 +2816,8 @@ export const App: React.FC = () => {
                                 <span
                                   className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
                                   style={{
-                                    backgroundColor: `${tpl.accent}1a`,
-                                    color: tpl.accent,
+                                    backgroundColor: `${sanitizeHexColor(tpl.accent)}1a`,
+                                    color: sanitizeHexColor(tpl.accent),
                                   }}
                                 >
                                   <TemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
@@ -2684,7 +2909,7 @@ export const App: React.FC = () => {
                       ]}
                     />
                     <button
-                      onClick={handleBatchDelete}
+                      onClick={() => void handleBatchDelete()}
                       className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
                     >
                       {L('删除', 'Delete')}
@@ -2754,6 +2979,7 @@ export const App: React.FC = () => {
                     <ItemAvatar
                       item={item}
                       iconBaseUrl={iconBaseUrl}
+                      showFavicons={showFavicons}
                       templates={allTemplates}
                       selected={isSel}
                       size="sm"
@@ -2870,7 +3096,7 @@ export const App: React.FC = () => {
                       approved,
                     });
                     setPendingAuthRequests((prev) => prev.filter((r) => r.id !== req.id));
-                    if (incomingAuthReq?.id === req.id) setIncomingAuthReq(null);
+                    setIncomingAuthQueue((prev) => dequeueById(prev, req.id, (r) => r.id));
                     showToast(
                       approved
                         ? L('已批准新设备登录（端到端 RSA 加密传输密钥）', 'Approved device login')
@@ -2880,7 +3106,7 @@ export const App: React.FC = () => {
                     const raw = String(e).toLowerCase();
                     if (raw.includes('already exists') || raw.includes("doesn't exist")) {
                       setPendingAuthRequests((prev) => prev.filter((r) => r.id !== req.id));
-                      if (incomingAuthReq?.id === req.id) setIncomingAuthReq(null);
+                      setIncomingAuthQueue((prev) => dequeueById(prev, req.id, (r) => r.id));
                     }
                     showToast(localizeError(e));
                   }
@@ -2892,6 +3118,7 @@ export const App: React.FC = () => {
                 themePref={themePref}
                 clipboardClearSecs={clipboardClearSecs}
                 autoLockMins={autoLockMins}
+                showFavicons={showFavicons}
                 updateState={updateState}
                 onOpenUpdateModal={() => setShowUpdateModal(true)}
                 onChangeTheme={(p) => void changeThemePref(p)}
@@ -2900,6 +3127,11 @@ export const App: React.FC = () => {
                   void window.asterwarden.setAppPrefs({ clipboardClearSecs: secs });
                 }}
                 onChangeAutoLockMins={mins => { setAutoLockMins(mins); void window.asterwarden.setAppPrefs({autoLockMins:mins}); }}
+                onChangeShowFavicons={(enabled) => {
+                  setShowFavicons(enabled);
+                  if (!enabled) clearFaviconCache();
+                  void window.asterwarden.setAppPrefs({ showFavicons: enabled });
+                }}
                 onSnapshotUpdate={setSnapshot}
                 onLock={() => void handleLock()}
                 onLogout={() => void handleLogout()}
@@ -2962,6 +3194,7 @@ export const App: React.FC = () => {
                 hasPremium={snapshot.hasPremium ?? true}
                 item={selectedItem}
                 iconBaseUrl={iconBaseUrl}
+                showFavicons={showFavicons}
                 isTrashed={nav.kind === 'trash'}
                 folders={snapshot.folders}
                 organizations={snapshot.organizations}
@@ -3201,8 +3434,12 @@ export const App: React.FC = () => {
 
       {/* BUILT-IN SSH AGENT SIGNING APPROVAL MODAL */}
       <AnimatePresence>
-        {sshApproval && (
+        {sshApproval && (() => {
+          const peerContext = formatPeerContext(sshApproval);
+          const reqId = sshApproval.requestId;
+          return (
           <motion.div
+            key={reqId}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -3214,63 +3451,90 @@ export const App: React.FC = () => {
               exit={{ opacity: 0, scale: 0.96 }}
               className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151d2b] border border-amber-500/40 shadow-2xl p-6 space-y-4"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-amber-500/15 flex items-center justify-center">
-                  <Terminal className="w-5 h-5 text-amber-500" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-500/15 flex items-center justify-center">
+                    <Terminal className="w-5 h-5 text-amber-500" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {L('SSH Agent 签名授权请求', 'SSH Agent Signing Request')}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      {L('本机 SSH / Git 进程正在请求使用以下密钥完成身份签名', 'A local SSH / Git process is requesting a signature using this key')}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {L('SSH Agent 签名授权请求', 'SSH Agent Signing Request')}
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    {L('本机 SSH / Git 进程正在请求使用以下密钥完成身份签名', 'A local SSH / Git process is requesting a signature using this key')}
-                  </p>
-                </div>
+                {sshApprovalQueue.length > 1 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                    1 / {sshApprovalQueue.length}
+                  </span>
+                )}
               </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] space-y-1 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] space-y-1.5 text-xs">
                 <div className="font-semibold text-slate-900 dark:text-white">
                   {sshApproval.keyName} ({sshApproval.algorithm})
                 </div>
                 <div className="font-mono text-[11px] text-slate-500 break-all">
                   {sshApproval.fingerprint}
                 </div>
+                {peerContext && (
+                  <div className="pt-1 border-t border-[var(--aw-border)] text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                    <span className="text-slate-400">{L('请求进程', 'Caller Process')}</span>
+                    <span className="font-mono truncate">{peerContext}</span>
+                  </div>
+                )}
               </div>
               <div className="flex justify-end gap-2">
                 <button
+                  ref={sshDenyRef}
+                  type="button"
                   onClick={async () => {
-                    await window.asterwarden.invoke('respond_ssh_sign', {
-                      requestId: sshApproval.requestId,
-                      approved: false,
-                    });
-                    setSshApproval(null);
+                    try {
+                      await window.asterwarden.invoke('respond_ssh_sign', {
+                        requestId: reqId,
+                        approved: false,
+                      });
+                    } finally {
+                      setSshApprovalQueue((prev) => dequeueById(prev, reqId, (r) => r.requestId));
+                    }
                   }}
-                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                 >
                   {L('拒绝', 'Deny')}
                 </button>
                 <button
+                  type="button"
+                  disabled={!sshApproveReady}
                   onClick={async () => {
-                    await window.asterwarden.invoke('respond_ssh_sign', {
-                      requestId: sshApproval.requestId,
-                      approved: true,
-                    });
-                    setSshApproval(null);
-                    showToast(L('已批准 SSH 密钥签名', 'Approved SSH key signature'));
+                    try {
+                      await window.asterwarden.invoke('respond_ssh_sign', {
+                        requestId: reqId,
+                        approved: true,
+                      });
+                      showToast(L('已批准 SSH 密钥签名', 'Approved SSH key signature'));
+                    } finally {
+                      setSshApprovalQueue((prev) => dequeueById(prev, reqId, (r) => r.requestId));
+                    }
                   }}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
                   {L('批准本次签名', 'Approve Signature')}
                 </button>
               </div>
             </motion.div>
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* INCOMING LOGIN-WITH-DEVICE PUSH APPROVAL MODAL */}
       <AnimatePresence>
-        {incomingAuthReq && (
+        {incomingAuthReq && (() => {
+          const authId = incomingAuthReq.id;
+          return (
           <motion.div
+            key={authId}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -3282,21 +3546,28 @@ export const App: React.FC = () => {
               exit={{ opacity: 0, scale: 0.96 }}
               className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151d2b] border border-blue-500/40 shadow-2xl p-6 space-y-4"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-blue-500/15 flex items-center justify-center">
-                  <Smartphone className="w-5 h-5 text-blue-500" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-blue-500/15 flex items-center justify-center">
+                    <Smartphone className="w-5 h-5 text-blue-500" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {L('新设备推送登录请求', 'Login with Device Request')}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      {L(
+                        '请核对另一台设备上的指纹短语是否一致，确认后再批准',
+                        'Verify the fingerprint phrase matches the requesting device before approving',
+                      )}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {L('新设备推送登录请求', 'Login with Device Request')}
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    {L(
-                      '请核对另一台设备上的指纹短语是否一致，确认后再批准',
-                      'Verify the fingerprint phrase matches the requesting device before approving',
-                    )}
-                  </p>
-                </div>
+                {incomingAuthQueue.length > 1 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-blue-500/15 text-blue-600 dark:text-blue-300 shrink-0">
+                    1 / {incomingAuthQueue.length}
+                  </span>
+                )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-[var(--aw-border)] space-y-2 text-xs">
@@ -3324,65 +3595,69 @@ export const App: React.FC = () => {
 
               <div className="flex justify-end gap-2">
                 <button
+                  ref={authDenyRef}
+                  type="button"
                   disabled={authReqBusy}
                   onClick={async () => {
                     setAuthReqBusy(true);
                     try {
                       await window.asterwarden.invoke('respond_auth_request', {
-                        requestId: incomingAuthReq.id,
+                        requestId: authId,
                         publicKey: incomingAuthReq.publicKey,
                         approved: false,
                       });
-                      setPendingAuthRequests((prev) => prev.filter((r) => r.id !== incomingAuthReq.id));
-                      setIncomingAuthReq(null);
+                      setPendingAuthRequests((prev) => prev.filter((r) => r.id !== authId));
+                      setIncomingAuthQueue((prev) => dequeueById(prev, authId, (r) => r.id));
                       showToast(L('已拒绝该设备登录请求', 'Denied login request'));
                     } catch (e) {
                       const raw = String(e).toLowerCase();
                       if (raw.includes('already exists') || raw.includes("doesn't exist")) {
-                        setPendingAuthRequests((prev) => prev.filter((r) => r.id !== incomingAuthReq.id));
-                        setIncomingAuthReq(null);
+                        setPendingAuthRequests((prev) => prev.filter((r) => r.id !== authId));
+                        setIncomingAuthQueue((prev) => dequeueById(prev, authId, (r) => r.id));
                       }
                       showToast(localizeError(e));
                     } finally {
                       setAuthReqBusy(false);
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                 >
                   {L('拒绝', 'Deny')}
                 </button>
                 <button
-                  disabled={authReqBusy}
+                  type="button"
+                  disabled={authReqBusy || !authApproveReady}
                   onClick={async () => {
                     setAuthReqBusy(true);
                     try {
                       await window.asterwarden.invoke('respond_auth_request', {
-                        requestId: incomingAuthReq.id,
+                        requestId: authId,
                         publicKey: incomingAuthReq.publicKey,
                         approved: true,
                       });
-                      setPendingAuthRequests((prev) => prev.filter((r) => r.id !== incomingAuthReq.id));
-                      setIncomingAuthReq(null);
+                      setPendingAuthRequests((prev) => prev.filter((r) => r.id !== authId));
+                      setIncomingAuthQueue((prev) => dequeueById(prev, authId, (r) => r.id));
                       showToast(L('已批准新设备登录（端到端 RSA 加密传输密钥）', 'Approved device login securely'));
                     } catch (e) {
                       const raw = String(e).toLowerCase();
                       if (raw.includes('already exists') || raw.includes("doesn't exist")) {
-                        setPendingAuthRequests((prev) => prev.filter((r) => r.id !== incomingAuthReq.id));
-                        setIncomingAuthReq(null);
+                        setPendingAuthRequests((prev) => prev.filter((r) => r.id !== authId));
+                        setIncomingAuthQueue((prev) => dequeueById(prev, authId, (r) => r.id));
                       }
                       showToast(localizeError(e));
                     } finally {
                       setAuthReqBusy(false);
                     }
                   }}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
                   {L('批准登录', 'Approve Login')}
                 </button>
               </div>
             </motion.div>
           </motion.div>
-        )}
+          );
+        })()}
       </AnimatePresence>
 
       {/* ANIMATED TOAST */}

@@ -459,6 +459,7 @@ impl Content {
                         let history=self.extra.entry("passwordHistory").or_insert(json!([]));
                         let history=history.as_array_mut().ok_or_else(invalid)?;
                         history.insert(0,json!({"password":old,"lastUsedDate":now}));
+                        history.truncate(5);
                     }
                     data["passwordRevisionDate"]=json!(now);
                 }
@@ -1327,5 +1328,41 @@ mod tests {
             .ciphers
             .retain(|c| c.id != id1 && c.id != id2);
         perm_plan.confirm("2", &trashed, &purged).unwrap();
+    }
+
+    #[test]
+    fn v2_password_history_truncates_to_five_entries_on_update() {
+        let (session, mut sync) = v2_test_env();
+        let item_id = uuid::Uuid::new_v4().to_string();
+        let mut initial = session
+            .read(&sync, "https://vault.bitwarden.com")
+            .unwrap()
+            .items
+            .into_iter()
+            .next()
+            .unwrap();
+        initial.id.clear();
+        initial.revision_date = None;
+        initial.login.as_mut().unwrap().password = "Pwd-0".into();
+        let create_plan = session
+            .plan(ProjectChange::Save { item: Box::new(initial) }, &sync)
+            .unwrap();
+        apply_save_plan_to_sync(&mut sync, &create_plan, &item_id, "2026-06-01T00:00:00Z");
+
+        for i in 1..=7 {
+            let view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+            let mut item = view.items.into_iter().find(|it| it.id == item_id).unwrap();
+            item.login.as_mut().unwrap().password = format!("Pwd-{i}");
+            let plan = session
+                .plan(ProjectChange::Save { item: Box::new(item) }, &sync)
+                .unwrap();
+            apply_save_plan_to_sync(&mut sync, &plan, &item_id, &format!("2026-06-01T00:00:0{i}Z"));
+        }
+
+        let final_view = session.read(&sync, "https://vault.bitwarden.com").unwrap();
+        let final_item = final_view.items.into_iter().find(|it| it.id == item_id).unwrap();
+        assert_eq!(final_item.password_history.len(), 5);
+        assert_eq!(final_item.password_history[0].password, "Pwd-6");
+        assert_eq!(final_item.password_history[4].password, "Pwd-2");
     }
 }

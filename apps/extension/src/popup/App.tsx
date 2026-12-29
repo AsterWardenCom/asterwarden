@@ -23,6 +23,7 @@ import {
 } from '../core/types';
 import { analyzeVaultSecurity } from '../core/watchtower';
 import { getActiveTabInfo, vaultClient } from '../shared/chrome-client';
+import { detectOsFromNavigator, getDesktopBiometricLabel } from '../shared/platform';
 import { ExtensionI18nProvider } from './i18n';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { AuthView } from './components/AuthView';
@@ -479,7 +480,12 @@ export function App() {
         const res = await vaultClient.unlockWithDesktop();
         if (res.ok) {
           commitState(res.data);
-          showToast(L('已通过桌面端 Windows Hello 解锁', 'Unlocked via desktop Windows Hello'));
+          const bioLabel = getDesktopBiometricLabel(detectOsFromNavigator());
+          showToast(
+            bioLabel
+              ? L(`已通过桌面端 ${bioLabel} 解锁`, `Unlocked via desktop ${bioLabel}`)
+              : L('已通过桌面端解锁', 'Unlocked via desktop'),
+          );
           return { ok: true };
         }
         return { ok: false, error: res.error };

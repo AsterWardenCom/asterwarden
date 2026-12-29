@@ -122,7 +122,20 @@ export function GeneratorView({
   const [copied, setCopied] = useState(false);
   const [spinning, setSpinning] = useState(false);
 
-  const strength = useMemo(() => evaluatePasswordStrength(value), [value]);
+  const strength = useMemo(
+    () =>
+      evaluatePasswordStrength(
+        value,
+        tab === 'passphrase'
+          ? {
+              mode: 'passphrase',
+              wordCount: Math.max(4, Math.min(20, options.wordCount)),
+              includeNumber: options.includeNumber,
+            }
+          : undefined,
+      ),
+    [value, tab, options.wordCount, options.includeNumber],
+  );
 
   const regeneratePassword = useCallback(
     (nextOpts: PasswordOptions, saveHistory = true) => {
@@ -387,7 +400,7 @@ export function GeneratorView({
             <StepperRow
               label={L('单词个数', 'Number of words')}
               value={options.wordCount}
-              min={3}
+              min={4}
               max={20}
               onChange={(wordCount) => setOptions((o) => ({ ...o, wordCount }))}
             />

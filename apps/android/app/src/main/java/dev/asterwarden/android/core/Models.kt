@@ -406,7 +406,7 @@ data class MobilePrefs(
     val otpNotificationOnFill: Boolean = true,
     val clipboardClearSeconds: Int = 30, // 0 = never, 15, 30, 60
     val autoLockMinutes: Int = 15,       // 0 = immediate, 1, 5, 15, 30, -1 = never
-    val showFavicons: Boolean = true,
+    val showFavicons: Boolean = false,
 )
 
 @Serializable

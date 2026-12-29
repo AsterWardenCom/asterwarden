@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -4279,6 +4280,7 @@ fun ItemEditorScreen(
                             value = walletPassphrase,
                             onValueChange = { walletPassphrase = it },
                             placeholder = i18n.l("留空则不使用额外短语", "Leave empty if unused"),
+                            isSensitive = true,
                         )
                         Button(
                             enabled = !walletBusy,
@@ -4330,6 +4332,7 @@ fun ItemEditorScreen(
                             value = password,
                             onValueChange = { password = it },
                             mono = true,
+                            isSensitive = true,
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
@@ -4365,6 +4368,7 @@ fun ItemEditorScreen(
                             onValueChange = { totp = it },
                             placeholder = "JBSWY3DPEHPK3PXP / otpauth://...",
                             mono = true,
+                            isSensitive = true,
                         )
                     }
                 }
@@ -4462,6 +4466,7 @@ fun ItemEditorScreen(
                             value = cardNumber,
                             onValueChange = { cardNumber = it },
                             mono = true,
+                            isSensitive = true,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             EditorField(
@@ -4483,6 +4488,7 @@ fun ItemEditorScreen(
                                 value = cardCode,
                                 onValueChange = { cardCode = it },
                                 mono = true,
+                                isSensitive = true,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -4622,6 +4628,7 @@ fun ItemEditorScreen(
                                     value = idSsn,
                                     onValueChange = { idSsn = it },
                                     mono = true,
+                                    isSensitive = true,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     EditorField(
@@ -4629,6 +4636,7 @@ fun ItemEditorScreen(
                                         value = idPassport,
                                         onValueChange = { idPassport = it },
                                         mono = true,
+                                        isSensitive = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                     EditorField(
@@ -4636,6 +4644,7 @@ fun ItemEditorScreen(
                                         value = idLicense,
                                         onValueChange = { idLicense = it },
                                         mono = true,
+                                        isSensitive = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -4687,6 +4696,7 @@ fun ItemEditorScreen(
                             singleLine = false,
                             minLines = 4,
                             maxLines = 8,
+                            isSensitive = true,
                         )
                         EditorField(
                             label = i18n.l("SSH 公钥 (Public Key)", "Public Key"),
@@ -4807,6 +4817,11 @@ fun ItemEditorScreen(
                                     )
                                 }
                             } else {
+                                val isTplSensitive = tf.fieldType == 1 ||
+                                    tf.name.equals("Seed Phrase", true) ||
+                                    tf.name.equals("Private Key", true) ||
+                                    tf.name.equals("Mnemonic", true) ||
+                                    tf.name.equals("Recovery Codes", true)
                                 EditorField(
                                     label = if (tf.fieldType == 1) "$lbl · ${i18n.l("隐藏", "Hidden")}" else lbl,
                                     value = cur,
@@ -4819,6 +4834,7 @@ fun ItemEditorScreen(
                                     singleLine = !tf.multiline,
                                     minLines = if (tf.multiline) 3 else 1,
                                     maxLines = if (tf.multiline) 6 else 1,
+                                    isSensitive = isTplSensitive,
                                     trailingContent = when {
                                         canGen -> {
                                             {
@@ -5023,6 +5039,11 @@ fun ItemEditorScreen(
                                             field.name.equals("Variables (.env)", true) ||
                                             field.name.equals("Recovery Codes", true) ||
                                             field.value.contains("\n")
+                                        val isCustomSensitive = field.fieldType == 1 ||
+                                            field.name.equals("Seed Phrase", true) ||
+                                            field.name.equals("Recovery Codes", true) ||
+                                            field.name.equals("Mnemonic", true) ||
+                                            field.name.equals("Private Key", true)
                                         EditorField(
                                             label = if (field.fieldType == 1) i18n.l("隐藏值", "Hidden Value") else i18n.l("字段值", "Field Value"),
                                             value = field.value,
@@ -5033,6 +5054,7 @@ fun ItemEditorScreen(
                                             singleLine = !isMultiline,
                                             minLines = if (isMultiline) 3 else 1,
                                             maxLines = if (isMultiline) 6 else 1,
+                                            isSensitive = isCustomSensitive,
                                         )
                                     }
                                 }
@@ -5065,6 +5087,17 @@ fun ItemEditorScreen(
     }
 }
 
+internal fun editorKeyboardOptions(isSensitive: Boolean): KeyboardOptions =
+    if (isSensitive) {
+        KeyboardOptions(
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            capitalization = KeyboardCapitalization.None,
+        )
+    } else {
+        KeyboardOptions.Default
+    }
+
 @Composable
 private fun EditorField(
     label: String,
@@ -5077,6 +5110,7 @@ private fun EditorField(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
     focusRequester: FocusRequester? = null,
+    isSensitive: Boolean = false,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -5128,6 +5162,7 @@ private fun EditorField(
                         singleLine = singleLine,
                         minLines = minLines,
                         maxLines = maxLines,
+                        keyboardOptions = editorKeyboardOptions(isSensitive),
                         textStyle = TextStyle(
                             fontSize = if (mono) 12.5.sp else 13.5.sp,
                             fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,

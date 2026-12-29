@@ -17,6 +17,14 @@ impl KdfType {
             _ => Self::Pbkdf2Sha256,
         }
     }
+
+    pub fn try_from_u8(v: u8) -> Result<Self, String> {
+        match v {
+            0 => Ok(Self::Pbkdf2Sha256),
+            1 => Ok(Self::Argon2id),
+            _ => Err(format!("不支持的 KDF 类型: {v}")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,6 +469,25 @@ pub struct DecryptedLogin {
     pub fido2_credentials_modified: bool,
 }
 
+impl DecryptedLogin {
+    pub fn zeroize_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        self.totp.zeroize();
+        for cred in &mut self.fido2_credentials {
+            cred.key_value.zeroize();
+        }
+    }
+}
+
+impl Drop for DecryptedLogin {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+        #[cfg(test)]
+        tests::record_login_drop(self);
+    }
+}
+
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedCard {
@@ -470,6 +497,14 @@ pub struct DecryptedCard {
     pub exp_month: String,
     pub exp_year: String,
     pub code: String,
+}
+
+impl Drop for DecryptedCard {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.number.zeroize();
+        self.code.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -504,6 +539,38 @@ pub struct DecryptedIdentity {
     pub license_number: String,
 }
 
+impl DecryptedIdentity {
+    pub fn zeroize_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.title.zeroize();
+        self.first_name.zeroize();
+        self.middle_name.zeroize();
+        self.last_name.zeroize();
+        self.company.zeroize();
+        self.email.zeroize();
+        self.phone.zeroize();
+        self.address1.zeroize();
+        self.address2.zeroize();
+        self.address3.zeroize();
+        self.city.zeroize();
+        self.state.zeroize();
+        self.postal_code.zeroize();
+        self.country.zeroize();
+        self.ssn.zeroize();
+        self.username.zeroize();
+        self.passport_number.zeroize();
+        self.license_number.zeroize();
+    }
+}
+
+impl Drop for DecryptedIdentity {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+        #[cfg(test)]
+        tests::record_identity_drop(self);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedField {
@@ -517,6 +584,13 @@ pub struct DecryptedField {
     pub linked_id: Option<u32>,
 }
 
+impl Drop for DecryptedField {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.value.zeroize();
+    }
+}
+
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedSshKey {
@@ -525,11 +599,25 @@ pub struct DecryptedSshKey {
     pub key_fingerprint: String,
 }
 
+impl Drop for DecryptedSshKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private_key.zeroize();
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedPasswordHistory {
     pub password: String,
     pub last_used_date: String,
+}
+
+impl Drop for DecryptedPasswordHistory {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -607,15 +695,14 @@ impl VaultItem {
         use zeroize::Zeroize;
         self.notes.zeroize();
         if let Some(l) = self.login.as_mut() {
-            l.password.zeroize();
-            l.totp.zeroize();
-            for cred in &mut l.fido2_credentials {
-                cred.key_value.zeroize();
-            }
+            l.zeroize_secrets();
         }
         if let Some(c) = self.card.as_mut() {
             c.number.zeroize();
             c.code.zeroize();
+        }
+        if let Some(id) = self.identity.as_mut() {
+            id.zeroize_secrets();
         }
         if let Some(s) = self.ssh_key.as_mut() {
             s.private_key.zeroize();
@@ -692,6 +779,14 @@ impl VaultItem {
     }
 }
 
+impl Drop for VaultItem {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+        #[cfg(test)]
+        tests::record_item_drop(self);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultFolder {
@@ -722,6 +817,25 @@ pub struct VaultSend {
     pub deletion_date: String,
     pub has_password: bool,
     pub share_url: String,
+}
+
+impl VaultSend {
+    pub fn zeroize_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.name.zeroize();
+        self.notes.zeroize();
+        self.text.zeroize();
+        if let Some(f) = self.file_name.as_mut() {
+            f.zeroize();
+        }
+        self.share_url.zeroize();
+    }
+}
+
+impl Drop for VaultSend {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -793,4 +907,198 @@ pub struct AuthChallenge {
     pub providers: Vec<u8>,
     pub providers2: HashMap<String, serde_json::Value>,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOGIN_DROPS_ZEROIZED: Cell<usize> = const { Cell::new(0) };
+        static IDENTITY_DROPS_ZEROIZED: Cell<usize> = const { Cell::new(0) };
+        static ITEM_DROPS_ZEROIZED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_login_drop(login: &DecryptedLogin) {
+        if login.password.is_empty()
+            && login.totp.is_empty()
+            && login.fido2_credentials.iter().all(|c| c.key_value.is_empty())
+        {
+            LOGIN_DROPS_ZEROIZED.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    pub(super) fn record_identity_drop(id: &DecryptedIdentity) {
+        if id.ssn.is_empty()
+            && id.passport_number.is_empty()
+            && id.license_number.is_empty()
+            && id.email.is_empty()
+            && id.phone.is_empty()
+            && id.address1.is_empty()
+            && id.first_name.is_empty()
+            && id.last_name.is_empty()
+        {
+            IDENTITY_DROPS_ZEROIZED.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    pub(super) fn record_item_drop(item: &VaultItem) {
+        if item.notes.is_empty() {
+            ITEM_DROPS_ZEROIZED.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    #[test]
+    fn vault_item_zeroize_secrets_clears_identity_pii_and_send_secrets() {
+        let mut item = VaultItem {
+            id: "id-1".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Identity,
+            name: "Passport".into(),
+            notes: "secret note".into(),
+            favorite: false,
+            reprompt: false,
+            login: None,
+            card: None,
+            identity: Some(DecryptedIdentity {
+                title: "Ms".into(),
+                first_name: "Alice".into(),
+                middle_name: "M".into(),
+                last_name: "Smith".into(),
+                company: "Acme".into(),
+                email: "alice@example.com".into(),
+                phone: "+1-555-0100".into(),
+                address1: "123 Main St".into(),
+                address2: "Apt 4".into(),
+                address3: "Floor 2".into(),
+                city: "NYC".into(),
+                state: "NY".into(),
+                postal_code: "10001".into(),
+                country: "US".into(),
+                ssn: "123-45-6789".into(),
+                username: "asmith".into(),
+                passport_number: "P1234567".into(),
+                license_number: "DL999".into(),
+            }),
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+        item.zeroize_secrets();
+        assert!(item.notes.is_empty());
+        let id = item.identity.as_ref().unwrap();
+        assert!(id.ssn.is_empty());
+        assert!(id.passport_number.is_empty());
+        assert!(id.license_number.is_empty());
+        assert!(id.email.is_empty());
+        assert!(id.phone.is_empty());
+        assert!(id.address1.is_empty());
+        assert!(id.first_name.is_empty());
+        assert!(id.last_name.is_empty());
+
+        let mut send = VaultSend {
+            id: "s1".into(),
+            access_id: "a1".into(),
+            send_type: 0,
+            name: "Secret Send".into(),
+            notes: "Note".into(),
+            text: "TopSecretPayload".into(),
+            hidden: true,
+            file_name: Some("doc.pdf".into()),
+            file_size: None,
+            disabled: false,
+            hide_email: false,
+            access_count: 0,
+            max_access_count: None,
+            deletion_date: "2027-01-01".into(),
+            has_password: false,
+            share_url: "https://vault.bitwarden.com/#/send/a1/seed".into(),
+        };
+        send.zeroize_secrets();
+        assert!(send.name.is_empty());
+        assert!(send.notes.is_empty());
+        assert!(send.text.is_empty());
+        assert!(send.file_name.as_ref().unwrap().is_empty());
+        assert!(send.share_url.is_empty());
+    }
+
+    #[test]
+    fn drop_zeroizes_vault_item_login_and_identity_secrets() {
+        LOGIN_DROPS_ZEROIZED.with(|c| c.set(0));
+        IDENTITY_DROPS_ZEROIZED.with(|c| c.set(0));
+        ITEM_DROPS_ZEROIZED.with(|c| c.set(0));
+
+        {
+            let login_item = VaultItem {
+                id: "login-drop".into(),
+                organization_id: None,
+                folder_id: None,
+                collection_ids: vec![],
+                cipher_type: CipherType::Login,
+                name: "Corp".into(),
+                notes: "secret-note".into(),
+                favorite: false,
+                reprompt: false,
+                login: Some(DecryptedLogin {
+                    username: "user@example.com".into(),
+                    password: "SuperSecretPassword!".into(),
+                    totp: "JBSWY3DPEHPK3PXP".into(),
+                    uris: vec!["https://example.com".into()],
+                    uri_items: vec![],
+                    has_passkey: true,
+                    password_revision_date: None,
+                    fido2_credentials: vec![DecryptedFido2Credential {
+                        credential_id: "cred-1".into(),
+                        key_value: "private-key-material".into(),
+                        ..Default::default()
+                    }],
+                    fido2_credentials_modified: false,
+                }),
+                card: None,
+                identity: Some(DecryptedIdentity {
+                    title: "Dr".into(),
+                    first_name: "Bob".into(),
+                    middle_name: "Q".into(),
+                    last_name: "Jones".into(),
+                    company: "Acme".into(),
+                    email: "bob@example.com".into(),
+                    phone: "555-0199".into(),
+                    address1: "742 Evergreen".into(),
+                    address2: "Suite 9".into(),
+                    address3: String::new(),
+                    city: "Springfield".into(),
+                    state: "OR".into(),
+                    postal_code: "97477".into(),
+                    country: "US".into(),
+                    ssn: "999-00-1111".into(),
+                    username: "bjones".into(),
+                    passport_number: "P998877".into(),
+                    license_number: "DL-42".into(),
+                }),
+                ssh_key: None,
+                fields: vec![],
+                password_history: vec![],
+                attachments: vec![],
+                creation_date: None,
+                revision_date: None,
+                deleted_date: None,
+                archived_date: None,
+                local_version: None,
+            };
+            drop(login_item);
+        }
+
+        assert_eq!(ITEM_DROPS_ZEROIZED.with(|c| c.get()), 1);
+        assert_eq!(LOGIN_DROPS_ZEROIZED.with(|c| c.get()), 1);
+        assert_eq!(IDENTITY_DROPS_ZEROIZED.with(|c| c.get()), 1);
+    }
 }

@@ -93,6 +93,7 @@ const api = {
     autoCheckUpdates: boolean;
     skippedUpdateVersion: string;
     approvalSound: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
+    showFavicons: boolean;
   }> => ipcRenderer.invoke('system:get-prefs'),
 
   setAppPrefs: (prefs: {
@@ -108,10 +109,22 @@ const api = {
     autoCheckUpdates?: boolean;
     skippedUpdateVersion?: string;
     approvalSound?: 'soft_chime' | 'water_drop' | 'subtle_tap' | 'off';
+    showFavicons?: boolean;
   }): Promise<{ ok: boolean; error?: string; resolvedLocale?: string }> =>
     ipcRenderer.invoke('system:set-prefs', prefs),
 
   relaunchApp: (): Promise<void> => ipcRenderer.invoke('system:relaunch'),
+
+  platform: process.platform,
+  windowMinimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+  windowToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('window:toggle-maximize'),
+  windowClose: (): Promise<void> => ipcRenderer.invoke('window:close'),
+  windowIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+  onWindowMaximizedChange: (listener: (maximized: boolean) => void): (() => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, maximized: boolean) => listener(maximized);
+    ipcRenderer.on('window:maximized-changed', handler);
+    return () => ipcRenderer.removeListener('window:maximized-changed', handler);
+  },
 
   getCliStatus: (): Promise<{
     available: boolean;

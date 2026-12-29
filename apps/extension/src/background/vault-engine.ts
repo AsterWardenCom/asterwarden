@@ -186,6 +186,23 @@ function attachmentsPreserved(
   });
 }
 
+export function sanitizeItemForUi(item: VaultItem): VaultItem {
+  if (!item.login?.fido2Credentials?.length) {
+    return item;
+  }
+  return {
+    ...item,
+    login: {
+      ...item.login,
+      hasPasskey: item.login.hasPasskey ?? item.login.fido2Credentials.length > 0,
+      fido2Credentials: item.login.fido2Credentials.map((cred) => ({
+        ...cred,
+        keyValue: '',
+      })),
+    },
+  };
+}
+
 export function redactRepromptItem(item: VaultItem): VaultItem {
   if ((item.reprompt ?? 0) <= 0) return item;
   return {
@@ -369,6 +386,17 @@ export class VaultEngine {
     return true;
   }
 
+  private requireItemRepromptAuthorized(
+    accountKey: string,
+    itemId: string,
+    revisionDate: string | null,
+    errorMessage = 'REPROMPT_REQUIRED: 访问受保护项目前需要先验证主密码'
+  ): void {
+    if (!this.isItemRepromptAuthorized(accountKey, itemId, revisionDate)) {
+      throw new Error(errorMessage);
+    }
+  }
+
   private pruneStaleRepromptAuthorizations(accountKey: string): void {
     const byId = new Map<string, string | null>();
     for (const i of this.items) byId.set(i.id, i.revisionDate ?? null);
@@ -456,7 +484,8 @@ export class VaultEngine {
   private async beginTrackedCreate(
     accountKey: string,
     kind: 'create_folder' | 'create_item',
-    name: string
+    name: string,
+    redactName = false
   ): Promise<string> {
     const ops = await this.loadUnconfirmedOps();
     const blocking = ops.find((o) => o.accountKey === accountKey && o.kind === kind);
@@ -472,7 +501,7 @@ export class VaultEngine {
         kind,
         accountKey,
         createdAt: Date.now(),
-        name: name.trim().slice(0, 80),
+        name: redactName ? '[Protected Item]' : name.trim().slice(0, 80),
         status: 'pending',
       },
     ];
@@ -662,7 +691,7 @@ export class VaultEngine {
           this.v2Session = v2;
           this.userKey = null;
           this.keyRing = decrypted.orgKeys.size > 0
-            ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+            ? { userKey: null, orgKeys: decrypted.orgKeys }
             : null;
           this.items = decrypted.items;
           this.trashedItems = decrypted.trashedItems;
@@ -974,13 +1003,14 @@ export class VaultEngine {
     if (activity) this.storage.onActivity?.(settings.autoLockMinutes);
 
     // D04: Always redact reprompt-protected items in bulk state snapshots.
+    // AW-138-C01: Strip fido2Credentials[].keyValue from all UI-returned items.
     // Full secrets are served strictly on-demand via getItemDetail / authorizeItemReprompt.
     return {
       status: 'unlocked',
       account,
       accounts,
-      items: this.items.map(redactRepromptItem),
-      trashedItems: this.trashedItems.map(redactRepromptItem),
+      items: this.items.map((item) => sanitizeItemForUi(redactRepromptItem(item))),
+      trashedItems: this.trashedItems.map((item) => sanitizeItemForUi(redactRepromptItem(item))),
       folders: this.folders,
       organizations: this.organizations,
       collections: this.collections,
@@ -1011,12 +1041,12 @@ export class VaultEngine {
     if (!item) throw new Error('未找到该项目');
 
     if ((item.reprompt ?? 0) <= 0) {
-      return { requiresReprompt: false, item: structuredClone(item) };
+      return { requiresReprompt: false, item: sanitizeItemForUi(structuredClone(item)) };
     }
     if (this.isItemRepromptAuthorized(accountKey, item.id, item.revisionDate ?? null)) {
-      return { requiresReprompt: false, item: structuredClone(item) };
+      return { requiresReprompt: false, item: sanitizeItemForUi(structuredClone(item)) };
     }
-    return { requiresReprompt: true, item: redactRepromptItem(item) };
+    return { requiresReprompt: true, item: sanitizeItemForUi(redactRepromptItem(item)) };
   }
 
   async authorizeItemReprompt(itemId: string, masterPassword: string): Promise<VaultItem> {
@@ -1089,7 +1119,7 @@ export class VaultEngine {
     const settings = await this.getSettings();
     this.storage.onActivity?.(settings.autoLockMinutes);
     this.notifyVaultStateChanged();
-    return structuredClone(item);
+    return sanitizeItemForUi(structuredClone(item));
   }
 
   async startDemo(): Promise<VaultStateSnapshot> {
@@ -1262,7 +1292,7 @@ export class VaultEngine {
         this.encryptedSync = sync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
-          ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+          ? { userKey: null, orgKeys: decrypted.orgKeys }
           : null;
         this.v2Session = v2Session;
         this.items = decrypted.items;
@@ -1402,7 +1432,7 @@ export class VaultEngine {
         this.encryptedSync = encSync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
-          ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+          ? { userKey: null, orgKeys: decrypted.orgKeys }
           : null;
         this.v2Session = v2Session;
         this.items = decrypted.items;
@@ -1521,7 +1551,7 @@ export class VaultEngine {
       this.encryptedSync = encSync;
       this.userKey = null;
       this.keyRing = decrypted.orgKeys.size > 0
-        ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+        ? { userKey: null, orgKeys: decrypted.orgKeys }
         : null;
       this.v2Session = v2Session;
       this.items = decrypted.items;
@@ -1837,7 +1867,7 @@ export class VaultEngine {
       }
       this.encryptedSync = sync;
       this.keyRing = decrypted.orgKeys.size > 0
-        ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+        ? { userKey: null, orgKeys: decrypted.orgKeys }
         : null;
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
@@ -1992,7 +2022,7 @@ export class VaultEngine {
     }
     this.encryptedSync = after;
     this.keyRing = decrypted.orgKeys.size > 0
-      ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+      ? { userKey: null, orgKeys: decrypted.orgKeys }
       : null;
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
@@ -2126,7 +2156,12 @@ export class VaultEngine {
       });
 
     if (!id) {
-      const opId = await this.beginTrackedCreate(activeAccountKey, 'create_item', item.name);
+      const opId = await this.beginTrackedCreate(
+        activeAccountKey,
+        'create_item',
+        item.name,
+        (item.reprompt ?? 0) > 0
+      );
       let postSent = false;
       try {
         const res = await runWrite(() => {
@@ -2226,7 +2261,12 @@ export class VaultEngine {
           }
           return this.sync();
         }
-        const opId = await this.beginTrackedCreate(activeAccountKey, 'create_item', item.name);
+        const opId = await this.beginTrackedCreate(
+          activeAccountKey,
+          'create_item',
+          item.name,
+          (item.reprompt ?? 0) > 0
+        );
         try {
           await this.withValidToken((token, server) =>
             createOrgCipherApi(server, token, payload, item.collectionIds || [])
@@ -2378,7 +2418,12 @@ export class VaultEngine {
       savedRaw = mergePreservedRawFields(savedRaw, existingRaw);
     } else {
       // D06: Tracked item create with persisted unconfirmed record
-      const opId = await this.beginTrackedCreate(activeAccountKey, 'create_item', item.name);
+      const opId = await this.beginTrackedCreate(
+        activeAccountKey,
+        'create_item',
+        item.name,
+        (item.reprompt ?? 0) > 0
+      );
       try {
         savedRaw = item.organizationId
           ? await this.withValidToken((token, server) =>
@@ -2780,7 +2825,7 @@ export class VaultEngine {
       (typeof info.key === 'string' ? info.key : null) ??
       existingRaw.attachments?.find((a) => a.id === attachmentId)?.key ??
       null;
-    const encBlob = await downloadBinaryUrlApi(url);
+    const encBlob = await downloadBinaryUrlApi(url, account.server);
 
     let fileName: string;
     let plain: Uint8Array;
@@ -3106,6 +3151,21 @@ export class VaultEngine {
   ): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
     if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const existing = this.items.find((i) => i.id === itemId);
+    const rawTarget = this.encryptedSync.ciphers.find((c) => c.id === itemId);
+    const repromptLevel = existing?.reprompt ?? rawTarget?.reprompt ?? 0;
+    if (repromptLevel > 0) {
+      const accountKey = this.accountProfileKey(account.server, account.email);
+      const revDate = existing?.revisionDate ?? rawTarget?.revisionDate ?? null;
+      this.requireItemRepromptAuthorized(
+        accountKey,
+        itemId,
+        revDate,
+        'REPROMPT_REQUIRED: 修改受保护项目的集合前需要先验证主密码'
+      );
+    }
     await this.withValidToken((token, server) =>
       updateCipherCollectionsApi(server, token, itemId, collectionIds)
     );

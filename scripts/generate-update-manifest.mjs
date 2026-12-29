@@ -19,6 +19,154 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SUPPORTED_LOCALES = ['en', 'es', 'fr', 'de', 'zh-CN', 'zh-TW', 'ko', 'ja'];
+const MANIFEST_SIGNING_DOMAIN = 'asterwarden-update-manifest-v1\n';
+
+function normalizePem(pem) {
+  if (typeof pem !== 'string') return '';
+  const trimmed = pem.trim();
+  if (!trimmed.includes('\n') && trimmed.includes('\\n')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  return trimmed;
+}
+
+function sortJsonValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : sortJsonValue(item)));
+  }
+  if (value && typeof value === 'object') {
+    const sorted = {};
+    const keys = Object.keys(value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const k of keys) {
+      const v = value[k];
+      if (v !== undefined) {
+        sorted[k] = sortJsonValue(v);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function canonicalManifestPayload(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error('Manifest must be a JSON object');
+  }
+  const withoutSignature = {};
+  for (const [k, v] of Object.entries(manifest)) {
+    if (k !== 'signature' && v !== undefined) {
+      withoutSignature[k] = v;
+    }
+  }
+  const sorted = sortJsonValue(withoutSignature);
+  return Buffer.from(`${MANIFEST_SIGNING_DOMAIN}${JSON.stringify(sorted)}`, 'utf8');
+}
+
+export function computeKeyId(keyInput) {
+  const keyObj =
+    typeof keyInput === 'string'
+      ? crypto.createPublicKey(normalizePem(keyInput))
+      : keyInput && typeof keyInput === 'object' && keyInput.type === 'public'
+        ? keyInput
+        : crypto.createPublicKey(keyInput);
+  if (keyObj.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`Expected Ed25519 key, got ${String(keyObj.asymmetricKeyType)}`);
+  }
+  const spkiDer = keyObj.export({ type: 'spki', format: 'der' });
+  return crypto.createHash('sha256').update(spkiDer).digest('hex').slice(0, 16);
+}
+
+export function signManifest(manifest, privateKeyInput) {
+  const privKey =
+    typeof privateKeyInput === 'string'
+      ? crypto.createPrivateKey(normalizePem(privateKeyInput))
+      : privateKeyInput;
+  if (!privKey || privKey.type !== 'private' || privKey.asymmetricKeyType !== 'ed25519') {
+    throw new Error('Signing key must be an Ed25519 private key');
+  }
+  const pubKey = crypto.createPublicKey(privKey);
+  const keyId = computeKeyId(pubKey);
+  const payload = canonicalManifestPayload(manifest);
+  const sig = crypto.sign(null, payload, privKey).toString('base64');
+
+  const out = {};
+  for (const [k, v] of Object.entries(manifest)) {
+    if (k !== 'signature' && v !== undefined) {
+      out[k] = v;
+    }
+  }
+  out.signature = {
+    alg: 'Ed25519',
+    keyId,
+    sig,
+  };
+  return out;
+}
+
+export function verifyManifestSignature(manifest, publicKeys) {
+  try {
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+      return false;
+    }
+    if (!publicKeys || typeof publicKeys !== 'object' || Array.isArray(publicKeys)) {
+      return false;
+    }
+    const sigObj = manifest.signature;
+    if (!sigObj || typeof sigObj !== 'object' || Array.isArray(sigObj)) {
+      return false;
+    }
+    if (sigObj.alg !== 'Ed25519') {
+      return false;
+    }
+    if (typeof sigObj.keyId !== 'string' || !/^[0-9a-f]{16}$/.test(sigObj.keyId)) {
+      return false;
+    }
+    if (typeof sigObj.sig !== 'string' || !sigObj.sig.trim()) {
+      return false;
+    }
+    if (!Object.prototype.hasOwnProperty.call(publicKeys, sigObj.keyId)) {
+      return false;
+    }
+    const rawPem = publicKeys[sigObj.keyId];
+    if (typeof rawPem !== 'string' || !rawPem.trim()) {
+      return false;
+    }
+    const pubKey = crypto.createPublicKey(normalizePem(rawPem));
+    if (pubKey.asymmetricKeyType !== 'ed25519') {
+      return false;
+    }
+    if (computeKeyId(pubKey) !== sigObj.keyId) {
+      return false;
+    }
+    const sigText = sigObj.sig.trim();
+    const sigBuf = Buffer.from(sigText, 'base64');
+    if (sigBuf.length !== 64 || sigBuf.toString('base64') !== sigText) {
+      return false;
+    }
+    const payload = canonicalManifestPayload(manifest);
+    return crypto.verify(null, payload, pubKey, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
+function resolveSigningKey(argVal, envVal) {
+  const candidate =
+    typeof argVal === 'string' && argVal.trim() && argVal !== 'true'
+      ? argVal.trim()
+      : typeof envVal === 'string' && envVal.trim()
+        ? envVal.trim()
+        : '';
+  if (!candidate) return null;
+  if (candidate.includes('-----BEGIN')) {
+    return normalizePem(candidate);
+  }
+  const resolved = path.resolve(candidate);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Signing key file not found: "${resolved}"`);
+  }
+  return normalizePem(fs.readFileSync(resolved, 'utf8'));
+}
 
 export function parseSemver(version) {
   if (typeof version !== 'string') {
@@ -142,10 +290,20 @@ function loadBaselineManifest(mergePath) {
   };
 }
 
-function sha256File(filePath) {
+export function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest('hex');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function extractRawChangelogSection(changelogPath, version) {
@@ -268,6 +426,24 @@ function main() {
   const outManifest = path.resolve(args['out-manifest'] || 'apps/website/public/updates/latest.json');
   const outSums = args['out-sums'] ? path.resolve(args['out-sums']) : null;
   const mergePath = args.merge ? path.resolve(args.merge) : null;
+  const requireSignature = args['require-signature'] === 'true';
+
+  let signingKeyPem = null;
+  try {
+    signingKeyPem = resolveSigningKey(
+      args['signing-key'],
+      process.env.ASTERWARDEN_UPDATE_SIGNING_KEY,
+    );
+  } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  if (requireSignature && !signingKeyPem) {
+    console.error(
+      'Error: --require-signature is set, but no signing key was provided via --signing-key or ASTERWARDEN_UPDATE_SIGNING_KEY.',
+    );
+    process.exit(1);
+  }
 
   const requireSameVersion = args['require-same-version'] === 'true';
   const skipOnVersionMismatch = args['skip-on-version-mismatch'] === 'true';
@@ -392,10 +568,18 @@ function main() {
 
     if (lower.endsWith('.exe') && lower.includes('setup')) {
       assets['win-x64'] = { url: assetUrl, sha256: hash };
-    } else if (lower.endsWith('.dmg') && (lower.includes('arm64') || lower.includes('aarch64'))) {
-      assets['mac-arm64'] = { url: assetUrl, sha256: hash };
+    } else if (lower.endsWith('.dmg')) {
+      if (lower.includes('arm64') || lower.includes('aarch64')) {
+        assets['mac-arm64'] = { url: assetUrl, sha256: hash };
+      } else if (lower.includes('x64') || lower.includes('x86_64') || lower.includes('intel')) {
+        assets['mac-x64'] = { url: assetUrl, sha256: hash };
+      }
     } else if (lower.endsWith('.appimage')) {
-      assets['linux-x64'] = { url: assetUrl, sha256: hash };
+      if (lower.includes('arm64') || lower.includes('aarch64')) {
+        assets['linux-arm64'] = { url: assetUrl, sha256: hash };
+      } else {
+        assets['linux-x64'] = { url: assetUrl, sha256: hash };
+      }
     }
   }
 
@@ -411,7 +595,7 @@ function main() {
     }
   }
 
-  const manifest = {
+  let manifest = {
     version: rawVersion,
     coreVersion: rawVersion,
     pubDate: new Date().toISOString(),
@@ -420,6 +604,18 @@ function main() {
     notes,
     assets,
   };
+
+  if (signingKeyPem) {
+    try {
+      manifest = signManifest(manifest, signingKeyPem);
+    } catch (err) {
+      console.error(`Error: Failed to sign update manifest: ${err.message}`);
+      process.exit(1);
+    }
+  } else if (requireSignature) {
+    console.error('Error: Refusing to write unsigned update manifest (--require-signature).');
+    process.exit(1);
+  }
 
   fs.mkdirSync(path.dirname(outManifest), { recursive: true });
   fs.writeFileSync(outManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

@@ -1,9 +1,11 @@
 //! Local Zero-Knowledge Watchtower Security Audit + Optional HIBP k-Anonymity Breach Check
 
 use chrono::{Datelike, Utc};
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::generator::evaluate_strength_bits;
 use crate::types::{CipherType, VaultItem};
@@ -67,6 +69,28 @@ const HIGH_VALUE_2FA_DOMAINS: &[&str] = &[
     "coinbase.com",
     "digitalocean.com",
 ];
+
+fn extract_uri_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed)
+        .or_else(|_| url::Url::parse(&format!("https://{trimmed}")))
+        .ok()?;
+    parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn is_high_value_2fa_uri(raw: &str) -> bool {
+    let Some(host) = extract_uri_host(raw) else {
+        return false;
+    };
+    HIGH_VALUE_2FA_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
 
 pub fn analyze_vault(items: &[VaultItem]) -> WatchtowerReport {
     analyze_vault_with_breaches(items, &HashMap::new())
@@ -252,10 +276,7 @@ pub fn analyze_vault_with_breaches(
         }
 
         if login.totp.trim().is_empty() && !login.has_passkey {
-            let is_high_value = login.uris.iter().any(|u| {
-                let low = u.to_lowercase();
-                HIGH_VALUE_2FA_DOMAINS.iter().any(|d| low.contains(d))
-            });
+            let is_high_value = login.uris.iter().any(|u| is_high_value_2fa_uri(u));
             if is_high_value {
                 missing_2fa_count += 1;
                 issues.push(WatchtowerIssue {
@@ -319,33 +340,46 @@ pub async fn check_breached_passwords(items: &[VaultItem]) -> Result<HashMap<Str
     }
 
     let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("AsterWarden/", env!("CARGO_PKG_VERSION"), " (k-Anonymity Watchtower)"))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut range_cache: HashMap<String, HashMap<String, u32>> = HashMap::new();
-    for prefix in unique_prefixes {
-        let url = format!("https://api.pwnedpasswords.com/range/{prefix}");
-        let resp = client
-            .get(&url)
-            .header("Add-Padding", "true")
-            .send()
-            .await
-            .map_err(|e| format!("HIBP 网络查询失败: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("HIBP 返回异常状态 {}", resp.status()));
-        }
-        let text = resp.text().await.unwrap_or_default();
-        let mut map = HashMap::new();
-        for line in text.lines() {
-            if let Some((suf, cnt)) = line.trim().split_once(':') {
-                if let Ok(n) = cnt.trim().parse::<u32>() {
-                    if n > 0 {
-                        map.insert(suf.trim().to_ascii_uppercase(), n);
+    let results = stream::iter(unique_prefixes.into_iter().map(|prefix| {
+        let client = client.clone();
+        async move {
+            let url = format!("https://api.pwnedpasswords.com/range/{prefix}");
+            let resp = client
+                .get(&url)
+                .header("Add-Padding", "true")
+                .send()
+                .await
+                .map_err(|e| format!("HIBP 网络查询失败: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("HIBP 返回异常状态 {}", resp.status()));
+            }
+            let text = resp.text().await.unwrap_or_default();
+            let mut map = HashMap::new();
+            for line in text.lines() {
+                if let Some((suf, cnt)) = line.trim().split_once(':') {
+                    if let Ok(n) = cnt.trim().parse::<u32>() {
+                        if n > 0 {
+                            map.insert(suf.trim().to_ascii_uppercase(), n);
+                        }
                     }
                 }
             }
+            Ok::<_, String>((prefix, map))
         }
+    }))
+    .buffer_unordered(4)
+    .collect::<Vec<_>>()
+    .await;
+
+    let mut range_cache: HashMap<String, HashMap<String, u32>> = HashMap::new();
+    for res in results {
+        let (prefix, map) = res?;
         range_cache.insert(prefix, map);
     }
 
@@ -418,5 +452,18 @@ mod tests {
         assert_eq!(report.http_count, 1);
         assert_eq!(report.missing_2fa_count, 1);
         assert!(report.score < 100);
+    }
+
+    #[test]
+    fn high_value_2fa_domain_check_avoids_x_com_substring_false_positives() {
+        assert!(!is_high_value_2fa_uri("https://dropbox.com/login"));
+        assert!(!is_high_value_2fa_uri("https://www.netflix.com/browse"));
+        assert!(!is_high_value_2fa_uri("https://accounts.firefox.com/"));
+        assert!(!is_high_value_2fa_uri("https://evil-x.com/login"));
+
+        assert!(is_high_value_2fa_uri("https://x.com/i/flow/login"));
+        assert!(is_high_value_2fa_uri("https://api.x.com/2/oauth"));
+        assert!(is_high_value_2fa_uri("https://github.com"));
+        assert!(is_high_value_2fa_uri("https://gist.github.com"));
     }
 }

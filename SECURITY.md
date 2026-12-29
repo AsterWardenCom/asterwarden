@@ -6,8 +6,8 @@ Security fixes are applied to the latest release series of Aster Warden:
 
 | Version | Supported |
 | :--- | :--- |
-| `1.1.x` | Yes |
-| `< 1.1.0` | No |
+| `1.3.x` | Yes |
+| `< 1.3.0` | No |
 
 ## Security Architecture Summary
 
@@ -26,10 +26,9 @@ For full architectural details, see [ARCHITECTURE.md](ARCHITECTURE.md) and [www.
 
 If you discover a security vulnerability in Aster Warden, **please do not open a public GitHub issue**.
 
-Instead, please report it privately using one of the following channels:
+Instead, please report it privately via **GitHub Private Security Advisories**:
 
-1. **GitHub Private Security Advisories (Preferred)**: [https://github.com/AsterWardenCom/asterwarden/security/advisories/new](https://github.com/AsterWardenCom/asterwarden/security/advisories/new)
-2. **Email**: `support@asterwarden.com`
+- **GitHub Private Security Advisories**: [https://github.com/AsterWardenCom/asterwarden/security/advisories/new](https://github.com/AsterWardenCom/asterwarden/security/advisories/new)
 
 Please include:
 - Affected component(s) (Desktop, Extension, Android, CLI, or Rust Core) and version number

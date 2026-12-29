@@ -13,9 +13,15 @@ if (
   throw new Error('Expected major.minor.patch with minor and patch in 0..99');
 }
 
+const EXPECT_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const expectIdx = process.argv.indexOf('--expect');
 if (expectIdx !== -1) {
   const rawExpected = (process.argv[expectIdx + 1] || '').trim();
+  if (!EXPECT_TAG_RE.test(rawExpected)) {
+    throw new Error(
+      `Invalid release tag format "${rawExpected}". Expected semver tag like "v${version}" or "v${version}-rc.1".`,
+    );
+  }
   const baseExpected = rawExpected.replace(/^v/i, '').split('-')[0];
   if (!baseExpected || baseExpected !== version) {
     throw new Error(
@@ -54,6 +60,15 @@ for (const app of ['desktop', 'extension', 'website']) {
   const path = 'apps/' + app + '/package-lock.json';
   check(path, /(^  "version": ")[^"]+/m, version);
   check(path, /("packages":\s*\{\s*"":\s*\{[^{}]*?"version": ")[^"]+/, version);
+}
+check('package-lock.json', /(^  "version": ")[^"]+/m, version);
+check('package-lock.json', /("packages":\s*\{\s*"":\s*\{[^{}]*?"version": ")[^"]+/, version);
+for (const ws of ['apps/desktop', 'apps/extension', 'apps/website', 'packages/shared']) {
+  check(
+    'package-lock.json',
+    new RegExp(`("${ws}":\\s*\\{[^{}]*?"version": ")[^"]+`),
+    version,
+  );
 }
 check('Cargo.toml', /(\[workspace\.package\]\s*version = ")[^"]+/, version);
 check('Cargo.lock', /(^name = "asterwarden-[^"]+"\r?\nversion = ")[^"]+/gm, version, 5);

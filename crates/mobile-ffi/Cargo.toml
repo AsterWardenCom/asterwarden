@@ -23,3 +23,9 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+asterwarden-core = { path = "../core", default-features = false, features = ["test-keystore"] }

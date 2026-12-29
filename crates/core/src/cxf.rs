@@ -13,6 +13,8 @@ use crate::types::{
     VaultFolder, VaultItem,
 };
 
+const MAX_CXF_IMPORT_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CxfExportLossReport {
@@ -21,6 +23,8 @@ pub struct CxfExportLossReport {
     pub reprompt_items: usize,
     pub attachment_count: usize,
     pub identity_items: usize,
+    #[serde(default)]
+    pub passkey_private_keys: usize,
 }
 
 impl CxfExportLossReport {
@@ -30,6 +34,7 @@ impl CxfExportLossReport {
             || self.reprompt_items > 0
             || self.attachment_count > 0
             || self.identity_items > 0
+            || self.passkey_private_keys > 0
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -62,6 +67,12 @@ impl CxfExportLossReport {
             out.push(format!(
                 "CXF export does not map structured Identity fields ({} identity items).",
                 self.identity_items
+            ));
+        }
+        if self.passkey_private_keys > 0 {
+            out.push(format!(
+                "CXF export includes passkey metadata only; private key material cannot be exported ({} passkeys).",
+                self.passkey_private_keys
             ));
         }
         out
@@ -138,10 +149,10 @@ pub struct CxfScope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum CxfCredential {
     BasicAuth {
-        #[serde(default)]
+        #[serde(default, alias = "user_name")]
         user_name: Option<CxfFieldVal>,
         #[serde(default)]
         password: Option<CxfFieldVal>,
@@ -158,32 +169,32 @@ pub enum CxfCredential {
     CreditCard {
         #[serde(default)]
         number: String,
-        #[serde(default)]
+        #[serde(default, alias = "full_name")]
         full_name: String,
-        #[serde(default)]
+        #[serde(default, alias = "card_type")]
         card_type: String,
-        #[serde(default)]
+        #[serde(default, alias = "expiry_date")]
         expiry_date: String,
-        #[serde(default)]
+        #[serde(default, alias = "verification_number")]
         verification_number: String,
     },
     Note {
         content: String,
     },
     SshKey {
-        #[serde(default)]
+        #[serde(default, alias = "private_key")]
         private_key: String,
-        #[serde(default)]
+        #[serde(default, alias = "public_key")]
         public_key: String,
         #[serde(default)]
         fingerprint: String,
     },
     Passkey {
-        #[serde(default)]
+        #[serde(default, alias = "credential_id")]
         credential_id: String,
-        #[serde(default)]
+        #[serde(default, alias = "rp_id")]
         rp_id: String,
-        #[serde(default)]
+        #[serde(default, alias = "user_name")]
         user_name: String,
     },
     CustomFields {
@@ -217,6 +228,78 @@ fn default_algo() -> String {
     "sha1".to_string()
 }
 
+fn parse_totp_for_cxf(raw: &str) -> (String, u32, u32, String) {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        if let Ok(url) = url::Url::parse(trimmed) {
+            let mut secret = String::new();
+            let mut period = 30u32;
+            let mut digits = 6u32;
+            let mut algorithm = "sha1".to_string();
+            for (k, v) in url.query_pairs() {
+                match k.as_ref() {
+                    "secret" => secret = v.into_owned(),
+                    "period" => {
+                        if let Ok(p) = v.parse::<u32>() {
+                            if (5..=300).contains(&p) {
+                                period = p;
+                            }
+                        }
+                    }
+                    "digits" => {
+                        if let Ok(d) = v.parse::<u32>() {
+                            if (5..=8).contains(&d) {
+                                digits = d;
+                            }
+                        }
+                    }
+                    "algorithm" => algorithm = v.to_ascii_lowercase(),
+                    _ => {}
+                }
+            }
+            if !secret.is_empty() {
+                return (secret, period, digits, algorithm);
+            }
+        }
+    }
+    (trimmed.to_string(), 30, 6, "sha1".to_string())
+}
+
+fn format_totp_from_cxf(
+    title: &str,
+    secret: &str,
+    period: u32,
+    digits: u32,
+    algorithm: &str,
+) -> String {
+    let trimmed = secret.trim();
+    let norm_alg = algorithm.trim().to_ascii_lowercase();
+    let is_default = period == 30
+        && digits == 6
+        && (norm_alg.is_empty() || norm_alg == "sha1" || norm_alg == "sha-1");
+    if is_default || trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        return trimmed.to_string();
+    }
+    let label = if title.trim().is_empty() {
+        "Account"
+    } else {
+        title.trim()
+    };
+    let mut url = url::Url::parse("otpauth://totp/").expect("valid base");
+    url.path_segments_mut().unwrap().push(label);
+    let alg_upper = match norm_alg.as_str() {
+        "sha256" | "sha-256" => "SHA256",
+        "sha512" | "sha-512" => "SHA512",
+        _ => "SHA1",
+    };
+    url.query_pairs_mut()
+        .append_pair("secret", trimmed)
+        .append_pair("algorithm", alg_upper)
+        .append_pair("digits", &digits.clamp(5, 8).to_string())
+        .append_pair("period", &period.clamp(5, 300).to_string());
+    url.into()
+}
+
 /// Export Aster Warden vault items & folders into FIDO Alliance CXF JSON alongside a loss report
 /// documenting fields that the CXF schema cannot represent.
 pub fn export_cxf_with_report(
@@ -236,6 +319,13 @@ pub fn export_cxf_with_report(
         report.attachment_count += item.attachments.len();
         if item.cipher_type == CipherType::Identity || item.identity.is_some() {
             report.identity_items += 1;
+        }
+        if let Some(login) = &item.login {
+            if !login.fido2_credentials.is_empty() {
+                report.passkey_private_keys += login.fido2_credentials.len();
+            } else if login.has_passkey {
+                report.passkey_private_keys += 1;
+            }
         }
     }
 
@@ -266,14 +356,31 @@ pub fn export_cxf_with_report(
                     });
                 }
                 if !login.totp.trim().is_empty() {
+                    let (secret, period, digits, algorithm) = parse_totp_for_cxf(&login.totp);
                     creds.push(CxfCredential::Totp {
-                        secret: login.totp.clone(),
-                        period: 30,
-                        digits: 6,
-                        algorithm: "sha1".into(),
+                        secret,
+                        period,
+                        digits,
+                        algorithm,
                     });
                 }
-                if login.has_passkey {
+                if !login.fido2_credentials.is_empty() {
+                    for fido in &login.fido2_credentials {
+                        creds.push(CxfCredential::Passkey {
+                            credential_id: fido.credential_id.clone(),
+                            rp_id: if !fido.rp_id.is_empty() {
+                                fido.rp_id.clone()
+                            } else {
+                                login.uris.first().cloned().unwrap_or_default()
+                            },
+                            user_name: if !fido.user_name.is_empty() {
+                                fido.user_name.clone()
+                            } else {
+                                login.username.clone()
+                            },
+                        });
+                    }
+                } else if login.has_passkey {
                     creds.push(CxfCredential::Passkey {
                         credential_id: String::new(),
                         rp_id: login.uris.first().cloned().unwrap_or_default(),
@@ -378,6 +485,9 @@ pub fn export_cxf_json(
 /// Import FIDO CXF JSON preserving collection-to-folder associations.
 /// Each imported `VaultItem.folder_id` references a matching `VaultFolder.id` in `folders`.
 pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
+    if raw.len() > MAX_CXF_IMPORT_BYTES {
+        return Err("CXF 导入文件超过 32 MiB 安全上限".into());
+    }
     let doc: CxfDocument =
         serde_json::from_str(raw).map_err(|e| format!("无效的 CXP / CXF JSON 格式: {e}"))?;
 
@@ -437,7 +547,7 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
             let mut ssh_key: Option<DecryptedSshKey> = None;
             let mut fields: Vec<DecryptedField> = Vec::new();
             let mut notes = ci.notes.clone().unwrap_or_default();
-            let mut cipher_type = CipherType::SecureNote;
+            let mut cipher_type: Option<CipherType> = None;
 
             let mut uris = Vec::new();
             if let Some(scope) = &ci.scope {
@@ -459,7 +569,9 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                         user_name,
                         password,
                     } => {
-                        cipher_type = CipherType::Login;
+                        if cipher_type.is_none() {
+                            cipher_type = Some(CipherType::Login);
+                        }
                         let entry = login.get_or_insert_with(|| DecryptedLogin {
                             username: String::new(),
                             password: String::new(),
@@ -484,8 +596,15 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                             entry.password = p.value;
                         }
                     }
-                    CxfCredential::Totp { secret, .. } => {
-                        cipher_type = CipherType::Login;
+                    CxfCredential::Totp {
+                        secret,
+                        period,
+                        digits,
+                        algorithm,
+                    } => {
+                        if cipher_type.is_none() {
+                            cipher_type = Some(CipherType::Login);
+                        }
                         let entry = login.get_or_insert_with(|| DecryptedLogin {
                             username: String::new(),
                             password: String::new(),
@@ -503,12 +622,14 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                             fido2_credentials: vec![],
                             fido2_credentials_modified: false,
                         });
-                        entry.totp = secret;
+                        entry.totp = format_totp_from_cxf(&ci.title, &secret, period, digits, &algorithm);
                     }
                     CxfCredential::Passkey {
                         rp_id, user_name, ..
                     } => {
-                        cipher_type = CipherType::Login;
+                        if cipher_type.is_none() {
+                            cipher_type = Some(CipherType::Login);
+                        }
                         let entry = login.get_or_insert_with(|| DecryptedLogin {
                             username: user_name.clone(),
                             password: String::new(),
@@ -545,7 +666,9 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                         expiry_date,
                         verification_number,
                     } => {
-                        cipher_type = CipherType::Card;
+                        if cipher_type.is_none() {
+                            cipher_type = Some(CipherType::Card);
+                        }
                         let (exp_year, exp_month) = expiry_date
                             .split_once('-')
                             .map(|(y, m)| (y.to_string(), m.to_string()))
@@ -564,7 +687,9 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                         public_key,
                         fingerprint,
                     } => {
-                        cipher_type = CipherType::SshKey;
+                        if cipher_type.is_none() {
+                            cipher_type = Some(CipherType::SshKey);
+                        }
                         ssh_key = Some(DecryptedSshKey {
                             private_key,
                             public_key,
@@ -595,7 +720,7 @@ pub fn import_cxf_with_folders(raw: &str) -> Result<CxfImportResult, String> {
                 organization_id: None,
                 folder_id,
                 collection_ids: vec![],
-                cipher_type,
+                cipher_type: cipher_type.unwrap_or(CipherType::SecureNote),
                 name: if ci.title.trim().is_empty() {
                     "Imported Item".into()
                 } else {
@@ -872,11 +997,12 @@ mod tests {
                 reprompt: false,
                 login: None,
                 card: None,
-                identity: Some(DecryptedIdentity {
-                    first_name: "Jane".into(),
-                    last_name: "Doe".into(),
-                    email: "jane@example.com".into(),
-                    ..Default::default()
+                identity: Some({
+                    let mut id = DecryptedIdentity::default();
+                    id.first_name = "Jane".into();
+                    id.last_name = "Doe".into();
+                    id.email = "jane@example.com".into();
+                    id
                 }),
                 ssh_key: None,
                 fields: vec![],
@@ -898,5 +1024,94 @@ mod tests {
         assert_eq!(report.attachment_count, 2);
         assert_eq!(report.identity_items, 1);
         assert_eq!(report.warnings().len(), 5);
+    }
+
+    #[test]
+    fn cxf_camelcase_serialization_totp_params_multi_cred_passkey_and_size_cap() {
+        use crate::types::DecryptedFido2Credential;
+
+        let item = VaultItem {
+            id: "i1".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: "GitHub".into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice@example.com".into(),
+                password: "pw".into(),
+                totp: "otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60".into(),
+                uris: vec!["https://github.com".into()],
+                uri_items: vec![],
+                has_passkey: true,
+                password_revision_date: None,
+                fido2_credentials: vec![DecryptedFido2Credential {
+                    credential_id: "cred-123".into(),
+                    rp_id: "github.com".into(),
+                    user_name: "alice@github".into(),
+                    ..Default::default()
+                }],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+
+        let (json, report) = export_cxf_with_report(&[item], &[], "alice@example.com");
+        // Standard camelCase field names inside CxfCredential enum variants
+        assert!(json.contains("\"userName\""));
+        assert!(json.contains("\"credentialId\": \"cred-123\""));
+        assert!(json.contains("\"rpId\": \"github.com\""));
+        assert!(!json.contains("\"user_name\""));
+        assert!(!json.contains("\"credential_id\""));
+        assert_eq!(report.passkey_private_keys, 1);
+        assert!(report.has_losses());
+
+        // Non-default TOTP params preserved via otpauth:// on import
+        let imported = import_cxf_with_folders(&json).unwrap();
+        let totp = &imported.items[0].login.as_ref().unwrap().totp;
+        assert!(totp.starts_with("otpauth://totp/"));
+        assert!(totp.contains("algorithm=SHA256"));
+        assert!(totp.contains("digits=8"));
+        assert!(totp.contains("period=60"));
+
+        // Multi-credential item preserves primary cipher_type (CreditCard + Totp stays Card)
+        let multi_json = r#"{
+            "version": {"major": 1, "minor": 0},
+            "exporter": "Test",
+            "timestamp": 1,
+            "accounts": [{
+                "id": "a1",
+                "userName": "u",
+                "email": "u@e.com",
+                "items": [{
+                    "id": "c1",
+                    "title": "Corp Card",
+                    "credentials": [
+                        {"type": "credit-card", "number": "4111", "fullName": "Alice", "cardType": "Visa", "expiryDate": "2029-12", "verificationNumber": "123"},
+                        {"type": "totp", "secret": "JBSWY3DPEHPK3PXP", "period": 30, "digits": 6, "algorithm": "sha1"}
+                    ]
+                }]
+            }]
+        }"#;
+        let multi = import_cxf_with_folders(multi_json).unwrap();
+        assert_eq!(multi.items[0].cipher_type, CipherType::Card);
+        assert!(multi.items[0].card.is_some());
+
+        // Oversized import rejected before JSON parse
+        let huge = " ".repeat(MAX_CXF_IMPORT_BYTES + 1);
+        assert!(import_cxf_with_folders(&huge).is_err());
     }
 }

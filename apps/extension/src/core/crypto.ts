@@ -197,16 +197,39 @@ export async function makeMasterKey(
   const emailBytes = textEncoder.encode(normalizedEmail);
 
   if (kdfConfig.kdf === KdfType.PBKDF2_SHA256) {
-    const iterations = Math.max(5000, kdfConfig.kdfIterations || 600000);
+    const iterations = kdfConfig.kdfIterations;
+    if (
+      typeof iterations !== 'number' ||
+      !Number.isInteger(iterations) ||
+      iterations < 5_000 ||
+      iterations > 2_000_000
+    ) {
+      throw new Error(`Invalid PBKDF2 iterations: ${String(iterations)} (allowed 5000..2000000)`);
+    }
     return pbkdf2Sha256(passwordBytes, emailBytes, iterations, 32);
   }
 
   if (kdfConfig.kdf === KdfType.Argon2id) {
     // Bitwarden Argon2id spec: salt = SHA-256(lowercase email), m in KiB = kdfMemory * 1024
+    const memoryMiB = kdfConfig.kdfMemory ?? 64;
+    const t = kdfConfig.kdfIterations ?? 3;
+    const p = kdfConfig.kdfParallelism ?? 4;
+    if (
+      typeof memoryMiB !== 'number' ||
+      !Number.isInteger(memoryMiB) ||
+      memoryMiB < 15 ||
+      memoryMiB > 1024
+    ) {
+      throw new Error(`Invalid Argon2id memory: ${String(memoryMiB)} MiB (allowed 15..1024)`);
+    }
+    if (typeof t !== 'number' || !Number.isInteger(t) || t < 2 || t > 10) {
+      throw new Error(`Invalid Argon2id iterations: ${String(t)} (allowed 2..10)`);
+    }
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 16) {
+      throw new Error(`Invalid Argon2id parallelism: ${String(p)} (allowed 1..16)`);
+    }
     const salt = await sha256(emailBytes);
-    const m = (kdfConfig.kdfMemory || 64) * 1024;
-    const t = kdfConfig.kdfIterations || 3;
-    const p = kdfConfig.kdfParallelism || 4;
+    const m = memoryMiB * 1024;
     return argon2id(passwordBytes, salt, { m, t, p, dkLen: 32 });
   }
 
@@ -390,6 +413,19 @@ export async function decryptToBytes(
   throw new Error(`Unsupported symmetric encryption type: ${parsed.encryptionType}`);
 }
 
+export async function decryptToBytesAuthenticated(
+  encString: string,
+  key: SymmetricCryptoKey
+): Promise<Uint8Array> {
+  const parsed = parseEncString(encString);
+  if (parsed.encryptionType !== EncryptionType.AesCbc256_HmacSha256_B64) {
+    throw new Error(
+      `Unauthenticated or unsupported key-wrapping encryption type: ${parsed.encryptionType}`
+    );
+  }
+  return decryptToBytes(encString, key);
+}
+
 export async function decryptToString(
   encString: string | null | undefined,
   key: SymmetricCryptoKey
@@ -410,15 +446,16 @@ export async function rsaDecrypt(
 
   switch (parsed.encryptionType) {
     case EncryptionType.Rsa2048_OaepSha256_B64:
-    case EncryptionType.Rsa2048_OaepSha256_HmacSha256_B64:
       hashName = 'SHA-256';
       break;
     case EncryptionType.Rsa2048_OaepSha1_B64:
-    case EncryptionType.Rsa2048_OaepSha1_HmacSha256_B64:
       hashName = 'SHA-1';
       break;
     default:
       throw new Error(`Unsupported RSA encryption type: ${parsed.encryptionType}`);
+  }
+  if (parsed.mac !== undefined) {
+    throw new Error('Unexpected MAC segment on RSA EncString');
   }
 
   const rsaKey = await crypto.subtle.importKey(
@@ -444,7 +481,7 @@ export async function decryptUserKey(
   protectedUserKey: string,
   stretchedMasterKey: SymmetricCryptoKey
 ): Promise<SymmetricCryptoKey> {
-  const rawUserKey = await decryptToBytes(protectedUserKey, stretchedMasterKey);
+  const rawUserKey = await decryptToBytesAuthenticated(protectedUserKey, stretchedMasterKey);
   return makeSymmetricKeyFromBytes(rawUserKey);
 }
 

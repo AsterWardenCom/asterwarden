@@ -1,6 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import { StorageAdapter, VaultEngine, redactRepromptItem } from '../src/background/vault-engine';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  StorageAdapter,
+  VaultEngine,
+  redactRepromptItem,
+  sanitizeItemForUi,
+} from '../src/background/vault-engine';
+import {
+  MAX_BINARY_DOWNLOAD_BYTES,
+  createFileSendApi,
+  downloadBinaryUrlApi,
+  syncVault,
+  uploadAttachmentApi,
+} from '../src/core/api';
 import { cborEncode } from '../src/core/cbor';
 import { decryptSyncVault, encryptCipherRequest } from '../src/core/cipher-mapper';
 import {
@@ -13,22 +27,37 @@ import {
 } from '../src/core/crypto';
 import { DEMO_MASTER_PASSWORD } from '../src/core/demo-vault';
 import {
+  createVaultPasskeyCredential,
+  isValidRpIdForHost,
+} from '../src/core/passkey-crypto';
+import {
+  getBaseDomain as pslGetBaseDomain,
+  getPublicSuffix,
+  isIpLiteral,
+  isPublicSuffix,
+} from '../src/core/psl';
+import {
   CipherType,
+  DEFAULT_SETTINGS,
   FieldType,
   KdfConfig,
   KdfType,
   RawCipher,
   ServerConfig,
   SyncResponse,
+  TwoFactorProviderType,
   UriMatchType,
   VaultItem,
 } from '../src/core/types';
+import { extractBaseDomain, getBaseDomain, isUriMatch } from '../src/core/uri-match';
 import {
   V2Session,
   V2SymmetricKey,
   encodeSymmetricCoseKey,
   xaes256GcmEncrypt,
 } from '../src/core/v2-crypto';
+import { uint8ArrayToBase64Url } from '../src/core/webauthn-helper';
+import { SettingsView } from '../src/popup/components/SettingsView';
 
 function createMemoryStorage(): {
   adapter: StorageAdapter;
@@ -1330,5 +1359,1155 @@ describe('D09 · Lightweight O(1) Idle Polling with 10,000 Items', () => {
     const lockedPoll = await engine.getPopupSyncStatus();
     expect(lockedPoll.stateVersion).toBeGreaterThan(v3);
     expect(lockedPoll.isLocked).toBe(true);
+  });
+});
+
+// ============================================================================
+// Phase 0 Security Remediation Regression Tests (AW-138-C01, H02, H03, H04, H13)
+// ============================================================================
+
+function installMockChromeEnv(options?: {
+  nativeHandler?: (msg: Record<string, unknown>) => Record<string, unknown>;
+}) {
+  const localStore = new Map<string, unknown>();
+  const sessionStore = new Map<string, unknown>();
+  const nativeCalls: Array<Record<string, unknown>> = [];
+  const runtimeMessages: Array<Record<string, unknown>> = [];
+  const removedTabIds: number[] = [];
+
+  const mockChrome = {
+    runtime: {
+      id: 'asterwarden-test-ext-id',
+      lastError: null as { message: string } | null,
+      getURL: (p: string) => `chrome-extension://asterwarden-test-ext-id/${p}`,
+      sendMessage: vi.fn(async (msg: Record<string, unknown>) => {
+        runtimeMessages.push(msg);
+        return { ok: true };
+      }),
+      sendNativeMessage: vi.fn(
+        (
+          _host: string,
+          msg: Record<string, unknown>,
+          cb: (resp: Record<string, unknown>) => void
+        ) => {
+          nativeCalls.push(msg);
+          const resp = options?.nativeHandler
+            ? options.nativeHandler(msg)
+            : { ok: false, error: 'not_configured' };
+          cb(resp);
+        }
+      ),
+      onConnect: { addListener: vi.fn() },
+      onMessage: { addListener: vi.fn() },
+      onInstalled: { addListener: vi.fn() },
+      onStartup: { addListener: vi.fn() },
+    },
+    storage: {
+      local: {
+        get: vi.fn(async (key: string) => ({ [key]: localStore.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) localStore.set(k, v);
+        }),
+        remove: vi.fn(async (keys: string[]) => {
+          for (const k of keys) localStore.delete(k);
+        }),
+      },
+      session: {
+        setAccessLevel: vi.fn(async () => {}),
+        get: vi.fn(async (key: string) => ({ [key]: sessionStore.get(key) })),
+        set: vi.fn(async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v);
+        }),
+        remove: vi.fn(async (keys: string[]) => {
+          for (const k of keys) sessionStore.delete(k);
+        }),
+      },
+    },
+    alarms: {
+      get: vi.fn(async () => undefined),
+      create: vi.fn(),
+      clear: vi.fn(async () => true),
+      onAlarm: { addListener: vi.fn() },
+    },
+    action: {
+      setIcon: vi.fn(async () => {}),
+      setBadgeText: vi.fn(async () => {}),
+      setBadgeBackgroundColor: vi.fn(async () => {}),
+      setBadgeTextColor: vi.fn(async () => {}),
+      openPopup: vi.fn(async () => {}),
+    },
+    tabs: {
+      query: vi.fn(async () => []),
+      get: vi.fn(async () => null),
+      create: vi.fn(async () => ({ id: 99 })),
+      remove: vi.fn(async (tabId: number) => {
+        removedTabIds.push(tabId);
+      }),
+      sendMessage: vi.fn(async () => {}),
+      onActivated: { addListener: vi.fn() },
+      onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+      onRemoved: { addListener: vi.fn() },
+    },
+    commands: {
+      onCommand: { addListener: vi.fn() },
+    },
+    contextMenus: {
+      removeAll: vi.fn((cb: () => void) => cb()),
+      create: vi.fn(),
+      onClicked: { addListener: vi.fn() },
+    },
+    scripting: {
+      executeScript: vi.fn(async () => {}),
+    },
+  };
+
+  vi.stubGlobal('chrome', mockChrome);
+  return {
+    mockChrome,
+    localStore,
+    sessionStore,
+    nativeCalls,
+    runtimeMessages,
+    removedTabIds,
+  };
+}
+
+describe('AW-138-C01 · Passkey Private Key Stripping & Content Script Response Minimization', () => {
+  it('strips fido2Credentials[].keyValue in getState, getItemDetail, and authorizeItemReprompt while preserving signing and edits for V1 and V2', async () => {
+    const { adapter, local } = createMemoryStorage();
+    const challenge = uint8ArrayToBase64Url(new Uint8Array(32).fill(0x21));
+    const userId = uint8ArrayToBase64Url(new TextEncoder().encode('user-c01'));
+    const { credential } = await createVaultPasskeyCredential({
+      rpId: 'github.com',
+      rpName: 'GitHub',
+      userIdB64Url: userId,
+      userName: 'octocat',
+      userDisplayName: 'Octocat',
+      challengeB64Url: challenge,
+      origin: 'https://github.com',
+    });
+
+    // 1. V1 fixture with Passkey (non-reprompt + reprompt=1)
+    const v1Fix = await createV1Fixture({
+      email: 'c01-v1@example.com',
+      password: 'V1Password!1',
+      ciphers: [
+        {
+          id: 'v1-passkey-1',
+          organizationId: null,
+          folderId: null,
+          type: CipherType.Login,
+          name: 'GitHub Passkey',
+          notes: 'v1 note',
+          favorite: false,
+          reprompt: 0,
+          revisionDate: '2026-07-01T00:00:00.000Z',
+          login: {
+            username: 'octocat',
+            password: 'LoginPwd!1',
+            totp: '',
+            uris: [{ uri: 'https://github.com', match: UriMatchType.Domain }],
+            hasPasskey: true,
+            fido2Credentials: [credential],
+          },
+          fields: [],
+        },
+        {
+          id: 'v1-passkey-reprompt',
+          organizationId: null,
+          folderId: null,
+          type: CipherType.Login,
+          name: 'GitHub Reprompt Passkey',
+          notes: 'protected note',
+          favorite: false,
+          reprompt: 1,
+          revisionDate: '2026-07-01T00:00:00.000Z',
+          login: {
+            username: 'octocat-rp',
+            password: 'LoginPwd!2',
+            totp: '',
+            uris: [{ uri: 'https://github.com', match: UriMatchType.Domain }],
+            hasPasskey: true,
+            fido2Credentials: [credential],
+          },
+          fields: [],
+        },
+      ],
+    });
+    await seedAccountInStorage(local, v1Fix, 'us::c01-v1@example.com');
+    const engine = new VaultEngine(adapter);
+    const state = await engine.unlock('V1Password!1');
+
+    const uiNormal = state.items.find((i) => i.id === 'v1-passkey-1')!;
+    expect(uiNormal.login?.hasPasskey).toBe(true);
+    expect(uiNormal.login?.fido2Credentials).toHaveLength(1);
+    expect(uiNormal.login?.fido2Credentials?.[0].keyValue).toBe('');
+    expect(uiNormal.login?.fido2Credentials?.[0].credentialId).toBe(credential.credentialId);
+    expect(uiNormal.login?.fido2Credentials?.[0].rpId).toBe('github.com');
+    expect(uiNormal.login?.fido2Credentials?.[0].rpName).toBe('GitHub');
+    expect(uiNormal.login?.fido2Credentials?.[0].userName).toBe('octocat');
+    expect(uiNormal.login?.fido2Credentials?.[0].userDisplayName).toBe('Octocat');
+    expect(uiNormal.login?.fido2Credentials?.[0].discoverable).toBe('true');
+    expect(uiNormal.login?.fido2Credentials?.[0].creationDate).toBe(credential.creationDate);
+
+    // getItemDetail also strips keyValue
+    const detailNormal = await engine.getItemDetail('v1-passkey-1');
+    expect(detailNormal.requiresReprompt).toBe(false);
+    expect(detailNormal.item.login?.fido2Credentials?.[0].keyValue).toBe('');
+    expect(detailNormal.item.login?.fido2Credentials?.[0].credentialId).toBe(credential.credentialId);
+
+    // authorizeItemReprompt also strips keyValue while preserving display metadata
+    const authorizedRp = await engine.authorizeItemReprompt('v1-passkey-reprompt', 'V1Password!1');
+    expect(authorizedRp.login?.fido2Credentials?.[0].keyValue).toBe('');
+    expect(authorizedRp.login?.fido2Credentials?.[0].rpId).toBe('github.com');
+    expect(authorizedRp.login?.hasPasskey).toBe(true);
+    const detailRpAfterAuth = await engine.getItemDetail('v1-passkey-reprompt');
+    expect(detailRpAfterAuth.requiresReprompt).toBe(false);
+    expect(detailRpAfterAuth.item.login?.fido2Credentials?.[0].keyValue).toBe('');
+
+    // Internal signPasskeyForSite MUST still work using internal keyValue!
+    const assertion = await engine.signPasskeyForSite({
+      pageUrl: 'https://github.com/login',
+      itemId: 'v1-passkey-1',
+      credentialId: credential.credentialId,
+      rpId: 'github.com',
+      challengeB64Url: challenge,
+      origin: 'https://github.com',
+    });
+    expect(assertion.signatureB64Url.length).toBeGreaterThan(20);
+
+    // Editing the item with sanitized snapshot data MUST preserve encrypted keyValue in storage!
+    let serverCipher = structuredClone(v1Fix.sync.ciphers[0]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'GET' && url.includes('/ciphers/v1-passkey-1')) {
+        return Response.json(serverCipher);
+      }
+      if (init?.method === 'PUT' && url.includes('/ciphers/v1-passkey-1')) {
+        const body = JSON.parse(String(init.body)) as RawCipher;
+        serverCipher = {
+          ...serverCipher,
+          ...body,
+          id: 'v1-passkey-1',
+          revisionDate: '2026-07-02T00:00:00.000Z',
+        };
+        return Response.json(serverCipher);
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { id: _id, edit: _e, viewPassword: _vp, ...sanitizedPatch } = uiNormal;
+      const afterEdit = await engine.saveItem(
+        { ...sanitizedPatch, notes: 'edited v1 note' },
+        'v1-passkey-1',
+        { expectedRevisionDate: uiNormal.revisionDate }
+      );
+      expect(afterEdit.items.find((i) => i.id === 'v1-passkey-1')?.login?.fido2Credentials?.[0].keyValue).toBe('');
+
+      // Decrypted sync cipher still has real keyValue internally and still signs!
+      const reDecrypted = await decryptSyncVault(
+        { ...v1Fix.sync, ciphers: [serverCipher] },
+        v1Fix.userKey
+      );
+      expect(reDecrypted.items[0].login?.fido2Credentials?.[0].keyValue).toBe(credential.keyValue);
+      const assertionAfterEdit = await engine.signPasskeyForSite({
+        pageUrl: 'https://github.com/login',
+        itemId: 'v1-passkey-1',
+        credentialId: credential.credentialId,
+        rpId: 'github.com',
+        challengeB64Url: challenge,
+        origin: 'https://github.com',
+      });
+      expect(assertionAfterEdit.signatureB64Url.length).toBeGreaterThan(20);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 2. V2 item with Passkey: sanitizeItemForUi clears keyValue in UI & mergeItemIntoV2Content preserves it
+    const v2Fix = await createV2Fixture({
+      email: 'c01-v2@example.com',
+      password: 'V2Password!1',
+    });
+    const v2LoginId = '33333333-3333-4333-8333-333333333333';
+    const sealedLogin = await v2Fix.session.sealCipherContent({
+      name: 'V2 Passkey Login',
+      notes: 'v2 passkey note',
+      typeData: {
+        type: 'login',
+        username: 'v2user',
+        password: 'V2LoginPwd!',
+        totp: '',
+        uris: [{ uri: 'https://github.com', match: null }],
+        fido2Credentials: [credential],
+      },
+      fields: [],
+      extra: {},
+    });
+    v2Fix.sync.ciphers.push({
+      id: v2LoginId,
+      type: CipherType.Login,
+      name: '',
+      favorite: false,
+      reprompt: 0,
+      key: sealedLogin.key,
+      data: sealedLogin.data,
+      revisionDate: '2026-07-01T00:00:00.000Z',
+      creationDate: '2026-07-01T00:00:00.000Z',
+      deletedDate: null,
+      archivedDate: null,
+      edit: true,
+      viewPassword: true,
+    });
+    await seedAccountInStorage(local, v2Fix, 'us::c01-v2@example.com', true);
+    const v2Engine = new VaultEngine(adapter);
+    const v2State = await v2Engine.unlock('V2Password!1');
+    const v2UiLogin = v2State.items.find((i) => i.id === v2LoginId)!;
+    expect(v2UiLogin.login?.fido2Credentials?.[0].keyValue).toBe('');
+    expect(v2UiLogin.login?.hasPasskey).toBe(true);
+    const v2Sig = await v2Engine.signPasskeyForSite({
+      pageUrl: 'https://github.com/login',
+      itemId: v2LoginId,
+      credentialId: credential.credentialId,
+      rpId: 'github.com',
+      challengeB64Url: challenge,
+      origin: 'https://github.com',
+    });
+    expect(v2Sig.signatureB64Url.length).toBeGreaterThan(20);
+
+    // Direct sanitizeItemForUi unit check
+    const rawSample: VaultItem = {
+      ...v2UiLogin,
+      login: { ...v2UiLogin.login!, fido2Credentials: [credential] },
+    };
+    expect(sanitizeItemForUi(rawSample).login?.fido2Credentials?.[0].keyValue).toBe('');
+    expect(rawSample.login?.fido2Credentials?.[0].keyValue).toBe(credential.keyValue);
+  });
+
+  it('SAVE_CAPTURED_LOGIN returns only { saved: true } and requires sender.tab.url without falling back to msg.payload.url', async () => {
+    vi.resetModules();
+    installMockChromeEnv();
+    try {
+      const sw = await import('../src/background/service-worker');
+      await sw.engine.startDemo();
+
+      // Missing sender.tab.url MUST be rejected even if msg.payload.url is set
+      const missingTabRes = await sw.handleMessage(
+        {
+          type: 'SAVE_CAPTURED_LOGIN',
+          payload: {
+            url: 'https://attacker.example/login',
+            title: 'Spoofed',
+            username: 'alice',
+            password: 'Secret!',
+          },
+        },
+        { id: chrome.runtime.id, frameId: 0 } as chrome.runtime.MessageSender
+      );
+      expect(missingTabRes.ok).toBe(false);
+
+      // Subframe sender MUST be rejected
+      const subframeRes = await sw.handleMessage(
+        {
+          type: 'SAVE_CAPTURED_LOGIN',
+          payload: {
+            url: 'https://trusted.example/login',
+            title: 'Subframe',
+            username: 'alice',
+            password: 'Secret!',
+          },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 1,
+          url: 'https://trusted.example/login',
+          tab: { id: 1, url: 'https://trusted.example/login' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(subframeRes.ok).toBe(false);
+
+      // Valid top-level sender saves against sender.tab.url (ignoring msg.payload.url) and returns ONLY { saved: true }
+      const okRes = await sw.handleMessage(
+        {
+          type: 'SAVE_CAPTURED_LOGIN',
+          payload: {
+            url: 'https://evil-spoofed.example/phish',
+            title: 'Trusted Site',
+            username: 'newuser@trusted.example',
+            password: 'CapturedPassword!99',
+          },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://trusted.example/signin',
+          tab: { id: 7, url: 'https://trusted.example/signin' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(okRes).toEqual({ ok: true, data: { saved: true } });
+      expect((okRes as { data: Record<string, unknown> }).data).not.toHaveProperty('items');
+      expect((okRes as { data: Record<string, unknown> }).data).not.toHaveProperty('sends');
+
+      // Saved item URI must come from sender.tab.url, NEVER msg.payload.url
+      const state = await sw.engine.getState(false);
+      const savedItem = state.items.find((i) => i.login?.username === 'newuser@trusted.example')!;
+      expect(savedItem).toBeDefined();
+      expect(savedItem.login?.uris[0]?.uri).toBe('https://trusted.example/signin');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('WEBAUTHN_2FA_SUBMIT enforces strict origin equality, consumes session before await engine.login, and returns only { unlocked: true }', async () => {
+    vi.resetModules();
+    const { runtimeMessages } = installMockChromeEnv();
+    const v1Fix = await createV1Fixture({
+      email: 'webauthn@example.com',
+      password: 'MasterPassword!7',
+      server: { preset: 'custom', baseUrl: 'https://vault.example.com' },
+    });
+
+    let resolveLoginToken!: (r: Response) => void;
+    let tokenCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/accounts/prelogin')) {
+        return Response.json({ kdf: KdfType.PBKDF2_SHA256, kdfIterations: 5000 });
+      }
+      if (url.includes('/connect/token')) {
+        tokenCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveLoginToken = resolve;
+        });
+      }
+      if (url.includes('/sync')) {
+        return Response.json(v1Fix.sync);
+      }
+      if (url.includes('/config')) {
+        return Response.json({ version: '1.38.0' });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const sw = await import('../src/background/service-worker');
+
+      // Verify bridge injection helper rejects prefix-bypass origin
+      expect(sw.isSameOriginUrl('https://vault.example.com/webauthn-connector.html', 'https://vault.example.com')).toBe(true);
+      expect(sw.isSameOriginUrl('https://vault.example.com.evil.tld/webauthn-connector.html', 'https://vault.example.com')).toBe(false);
+
+      sw.pendingWebAuthnSessions.set('sess-1', {
+        tabId: 42,
+        server: { preset: 'custom', baseUrl: 'https://vault.example.com' },
+        email: 'webauthn@example.com',
+        masterPassword: 'MasterPassword!7',
+        remember: true,
+        expectedOrigin: 'https://vault.example.com',
+        createdAt: Date.now(),
+      });
+
+      // Prefix-bypass origin (`startsWith` trap) MUST fail without consuming session
+      const evilRes = await sw.handleMessage(
+        {
+          type: 'WEBAUTHN_2FA_SUBMIT',
+          payload: { sessionId: 'sess-1', assertionJson: '{"id":"evil"}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.example.com.evil.tld/webauthn-connector.html',
+          tab: { id: 42, url: 'https://vault.example.com.evil.tld/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(evilRes.ok).toBe(false);
+      expect(sw.pendingWebAuthnSessions.has('sess-1')).toBe(true);
+
+      // Valid submission starts login and MUST consume session BEFORE await engine.login resolves
+      const validSender = {
+        id: chrome.runtime.id,
+        frameId: 0,
+        url: 'https://vault.example.com/webauthn-connector.html',
+        tab: { id: 42, url: 'https://vault.example.com/webauthn-connector.html' },
+      } as unknown as chrome.runtime.MessageSender;
+
+      const p1 = sw.handleMessage(
+        {
+          type: 'WEBAUTHN_2FA_SUBMIT',
+          payload: { sessionId: 'sess-1', assertionJson: '{"id":"ok"}' },
+        },
+        validSender
+      );
+
+      // Wait a tick for prelogin to finish and session to be consumed before token resolves
+      await vi.waitFor(() => {
+        expect(tokenCalls).toBe(1);
+      });
+      expect(sw.pendingWebAuthnSessions.has('sess-1')).toBe(false);
+
+      // Concurrent replay while p1 is still awaiting login MUST fail immediately
+      const p2 = await sw.handleMessage(
+        {
+          type: 'WEBAUTHN_2FA_SUBMIT',
+          payload: { sessionId: 'sess-1', assertionJson: '{"id":"replay"}' },
+        },
+        validSender
+      );
+      expect(p2.ok).toBe(false);
+      expect(tokenCalls).toBe(1);
+
+      resolveLoginToken(
+        Response.json({
+          access_token: v1Fix.tokens.accessToken,
+          refresh_token: v1Fix.tokens.refreshToken,
+          expires_in: 3600,
+          token_type: 'Bearer',
+          Key: v1Fix.protectedKey,
+        })
+      );
+
+      const res1 = await p1;
+      expect(res1).toEqual({ ok: true, data: { unlocked: true } });
+      expect((res1 as { data: Record<string, unknown> }).data).not.toHaveProperty('items');
+      expect(runtimeMessages.some((m) => m.type === 'VAULT_STATE_UPDATED')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('AW-138-H02 · DESKTOP_WEBAUTHN_RELAY SSRF & Port-Probing Prevention', () => {
+  it('enforces exact sender/path/origin allowlist, sets redirect:error, and omits HTTP status from error strings', async () => {
+    vi.resetModules();
+    const { localStore } = installMockChromeEnv();
+    const v1Fix = await createV1Fixture({
+      email: 'h02@example.com',
+      password: 'Password!1',
+      server: { preset: 'custom', baseUrl: 'https://vault.corp.test' },
+    });
+    localStore.set('aw_account', v1Fix.account);
+    localStore.set('aw_protected_key', v1Fix.protectedKey);
+    localStore.set('aw_encrypted_sync', v1Fix.sync);
+    localStore.set('aw_account_profiles', {
+      'https://vault.corp.test::h02@example.com': {
+        id: 'https://vault.corp.test::h02@example.com',
+        account: v1Fix.account,
+        tokens: v1Fix.tokens,
+        protectedKey: v1Fix.protectedKey,
+        encryptedSync: v1Fix.sync,
+      },
+    });
+
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls.push({ url, init });
+      if (url.includes('40301')) {
+        return new Response('forbidden', { status: 403 });
+      }
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const sw = await import('../src/background/service-worker');
+      const validNonce = 'a'.repeat(32);
+
+      // 1. Third-party origin with /webauthn-connector.html MUST be rejected
+      const evilOrigin = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://evil.com/webauthn-connector.html',
+          tab: { id: 1, url: 'https://evil.com/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(evilOrigin.ok).toBe(false);
+      expect(fetchCalls).toHaveLength(0);
+
+      // 2. Non-exact path MUST be rejected even on Bitwarden origin
+      const badPath = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.bitwarden.com/webauthn-connector',
+          tab: { id: 1, url: 'https://vault.bitwarden.com/webauthn-connector' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(badPath.ok).toBe(false);
+      expect(fetchCalls).toHaveLength(0);
+
+      // 3. Subframe or mismatched tab.url vs sender.url MUST be rejected
+      const subframe = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 2,
+          url: 'https://vault.bitwarden.com/webauthn-connector.html',
+          tab: { id: 1, url: 'https://vault.bitwarden.com/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(subframe.ok).toBe(false);
+
+      const urlMismatch = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.bitwarden.com/webauthn-connector.html',
+          tab: { id: 1, url: 'https://vault.bitwarden.com/other.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(urlMismatch.ok).toBe(false);
+      expect(fetchCalls).toHaveLength(0);
+
+      // 4. Allowed origins: official US/EU, configured account webVault, active pendingWebAuthnSession
+      const okUs = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.bitwarden.com/webauthn-connector.html',
+          tab: { id: 1, url: 'https://vault.bitwarden.com/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(okUs).toEqual({ ok: true, data: true });
+      expect(fetchCalls[0].init?.redirect).toBe('error');
+
+      const okCustom = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 44444, nonce: validNonce, action: 'cancel', reason: 'user' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.corp.test/webauthn-connector.html',
+          tab: { id: 1, url: 'https://vault.corp.test/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(okCustom).toEqual({ ok: true, data: true });
+
+      // 5. HTTP error MUST NOT leak HTTP status code
+      const err403 = await sw.handleMessage(
+        {
+          type: 'DESKTOP_WEBAUTHN_RELAY',
+          payload: { port: 40301, nonce: validNonce, action: 'complete', assertionJson: '{}' },
+        },
+        {
+          id: chrome.runtime.id,
+          frameId: 0,
+          url: 'https://vault.bitwarden.eu/webauthn-connector.html',
+          tab: { id: 1, url: 'https://vault.bitwarden.eu/webauthn-connector.html' },
+        } as unknown as chrome.runtime.MessageSender
+      );
+      expect(err403.ok).toBe(false);
+      if (!err403.ok) {
+        expect(err403.error).not.toMatch(/HTTP|403|500/i);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('autofill.ts restricts desktop relay listener to exact /webauthn-connector.html and validates port/nonce before sendMessage', async () => {
+    const attachScenario = async (pathname: string) => {
+      vi.resetModules();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const sentMessages: unknown[] = [];
+      const postedMessages: unknown[] = [];
+
+      const mockWindow: Record<string, unknown> = {
+        location: { pathname, origin: 'https://vault.bitwarden.com', href: `https://vault.bitwarden.com${pathname}` },
+        addEventListener: vi.fn((type: string, fn: (ev: unknown) => void) => {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        }),
+        postMessage: vi.fn((data: unknown) => {
+          postedMessages.push(data);
+        }),
+      };
+      const mockDocument = {
+        addEventListener: vi.fn(),
+        querySelectorAll: vi.fn(() => []),
+        documentElement: { appendChild: vi.fn() },
+        readyState: 'complete',
+      };
+      vi.stubGlobal('window', mockWindow);
+      vi.stubGlobal('document', mockDocument);
+      vi.stubGlobal('chrome', {
+        runtime: {
+          id: 'test-ext',
+          lastError: null,
+          sendMessage: vi.fn((msg: unknown, cb: (r: unknown) => void) => {
+            sentMessages.push(msg);
+            cb({ ok: true });
+          }),
+          onMessage: { addListener: vi.fn() },
+        },
+      });
+
+      await import('../src/content/autofill');
+      return { listeners, sentMessages, postedMessages, mockWindow };
+    };
+
+    try {
+      // 1. Non-exact path (/webauthn-connector) MUST NOT handle AW_DESKTOP_RELAY_REQ
+      const nonExact = await attachScenario('/webauthn-connector');
+      for (const fn of nonExact.listeners.get('message') ?? []) {
+        fn({
+          source: nonExact.mockWindow,
+          origin: 'https://vault.bitwarden.com',
+          data: {
+            type: 'AW_DESKTOP_RELAY_REQ',
+            reqId: 'r0',
+            port: 44444,
+            nonce: 'a'.repeat(32),
+            action: 'complete',
+            assertionJson: '{}',
+          },
+        });
+      }
+      expect(nonExact.sentMessages).toHaveLength(0);
+      expect(nonExact.postedMessages).toHaveLength(0);
+
+      // 2. Exact path (/webauthn-connector.html) attaches relay listener and validates port & nonce locally
+      const exact = await attachScenario('/webauthn-connector.html');
+      const msgListeners = exact.listeners.get('message') ?? [];
+      expect(msgListeners.length).toBeGreaterThanOrEqual(2);
+      const dispatchRelay = (data: Record<string, unknown>) => {
+        for (const fn of msgListeners) {
+          fn({
+            source: exact.mockWindow,
+            origin: 'https://vault.bitwarden.com',
+            data,
+          });
+        }
+      };
+
+      // Bad port -> blocked locally without chrome.runtime.sendMessage
+      dispatchRelay({
+        type: 'AW_DESKTOP_RELAY_REQ',
+        reqId: 'r1',
+        port: 80,
+        nonce: 'a'.repeat(32),
+        action: 'complete',
+      });
+      expect(exact.sentMessages).toHaveLength(0);
+      expect(exact.postedMessages).toHaveLength(1);
+      expect((exact.postedMessages[0] as { ok: boolean }).ok).toBe(false);
+
+      // Bad nonce -> blocked locally without chrome.runtime.sendMessage
+      dispatchRelay({
+        type: 'AW_DESKTOP_RELAY_REQ',
+        reqId: 'r2',
+        port: 44444,
+        nonce: 'bad-nonce',
+        action: 'complete',
+      });
+      expect(exact.sentMessages).toHaveLength(0);
+
+      // Valid port & nonce -> forwards DESKTOP_WEBAUTHN_RELAY and posts AW_DESKTOP_RELAY_RES
+      dispatchRelay({
+        type: 'AW_DESKTOP_RELAY_REQ',
+        reqId: 'r3',
+        port: 44444,
+        nonce: 'a'.repeat(32),
+        action: 'complete',
+        assertionJson: '{}',
+      });
+      expect(exact.sentMessages).toHaveLength(1);
+      expect((exact.sentMessages[0] as { type: string }).type).toBe('DESKTOP_WEBAUTHN_RELAY');
+      await vi.waitFor(() => {
+        expect(exact.postedMessages.some((m) => (m as { reqId?: string }).reqId === 'r3')).toBe(true);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('AW-138-H03 · No Silent Desktop Key Export & Biometric Enforcement', () => {
+  it('sets DEFAULT_SETTINGS.requireBiometricForDesktopSync = true and never emits requireBiometric:false in reconcile/switchAccount', async () => {
+    expect(DEFAULT_SETTINGS.requireBiometricForDesktopSync).toBe(true);
+
+    vi.resetModules();
+    const v1AccA = await createV1Fixture({
+      email: 'alice@example.com',
+      password: 'PasswordA!1',
+      server: { preset: 'us' },
+    });
+    v1AccA.sync.profile.privateKey = await encryptBytes(new Uint8Array([1, 2, 3, 4]), v1AccA.userKey);
+    const v1AccB = await createV1Fixture({
+      email: 'bob@example.com',
+      password: 'PasswordB!2',
+      server: { preset: 'eu' },
+    });
+
+    let desktopEmail = 'alice@example.com';
+    let desktopServer: ServerConfig = { preset: 'us' };
+    let desktopStatus: 'locked' | 'unlocked' = 'unlocked';
+
+    const { localStore, nativeCalls } = installMockChromeEnv({
+      nativeHandler: (msg) => {
+        if (msg.action === 'status') {
+          return { ok: true, data: { email: desktopEmail, server: desktopServer, status: desktopStatus } };
+        }
+        if (msg.action === 'switch_account') {
+          return { ok: true, data: { found: true, unlocked: false } };
+        }
+        if (msg.action === 'unlock_biometric') {
+          return {
+            ok: true,
+            data: {
+              email: desktopEmail,
+              server: desktopServer,
+              unlocked: true,
+              userKeyB64: toBase64(v1AccA.userKey.raw),
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      },
+    });
+
+    // Even if user previously persisted requireBiometricForDesktopSync: false in storage
+    localStore.set('aw_settings', { syncWithDesktop: true, requireBiometricForDesktopSync: false });
+    localStore.set('aw_account', v1AccA.account);
+    localStore.set('aw_protected_key', v1AccA.protectedKey);
+    localStore.set('aw_encrypted_sync', v1AccA.sync);
+    localStore.set('aw_tokens', v1AccA.tokens);
+    localStore.set('aw_account_profiles', {
+      'us::alice@example.com': {
+        id: 'us::alice@example.com',
+        account: v1AccA.account,
+        tokens: v1AccA.tokens,
+        protectedKey: v1AccA.protectedKey,
+        encryptedSync: v1AccA.sync,
+      },
+      'eu::bob@example.com': {
+        id: 'eu::bob@example.com',
+        account: v1AccB.account,
+        tokens: v1AccB.tokens,
+        protectedKey: v1AccB.protectedKey,
+        encryptedSync: v1AccB.sync,
+      },
+    });
+
+    try {
+      const sw = await import('../src/background/service-worker');
+
+      // 1. reconcileDesktopSync while Extension is locked & Desktop is unlocked MUST NOT call unlock_biometric!
+      const st1 = await sw.reconcileDesktopSync(await sw.engine.getState(false));
+      expect(st1.status).toBe('locked');
+      expect(nativeCalls.some((c) => c.action === 'unlock_biometric')).toBe(false);
+
+      // 2. reconcileDesktopSyncStatus MUST NOT call unlock_biometric!
+      const pStatus = await sw.reconcileDesktopSyncStatus(await sw.engine.getPopupSyncStatus());
+      expect(pStatus.status).toBe('locked');
+      expect(nativeCalls.some((c) => c.action === 'unlock_biometric')).toBe(false);
+
+      // 3. SWITCH_ACCOUNT when Desktop is unlocked on target account MUST NOT call unlock_biometric!
+      desktopEmail = 'bob@example.com';
+      desktopServer = { preset: 'eu' };
+      desktopStatus = 'unlocked';
+      const swRes = await sw.handleMessage(
+        { type: 'SWITCH_ACCOUNT', payload: { accountId: 'eu::bob@example.com' } },
+        { id: chrome.runtime.id } as chrome.runtime.MessageSender
+      );
+      expect(swRes.ok).toBe(true);
+      expect((swRes as { data: { status: string } }).data.status).toBe('locked');
+      expect(nativeCalls.some((c) => c.action === 'unlock_biometric')).toBe(false);
+      expect(nativeCalls.some((c) => c.action === 'switch_account')).toBe(true);
+
+      // 4. Explicit UNLOCK_WITH_DESKTOP DOES call unlock_biometric with requireBiometric: true
+      desktopEmail = 'alice@example.com';
+      desktopServer = { preset: 'us' };
+      const explicitUnlock = await sw.handleMessage(
+        { type: 'UNLOCK_WITH_DESKTOP' },
+        { id: chrome.runtime.id } as chrome.runtime.MessageSender
+      );
+      expect(explicitUnlock.ok).toBe(true);
+      const bioCall = nativeCalls.find((c) => c.action === 'unlock_biometric');
+      expect(bioCall).toBeDefined();
+      expect(bioCall?.requireBiometric).toBe(true);
+
+      // 5. SettingsView no longer renders misleading requireBiometricForDesktopSync opt-out checkbox
+      const origNav = globalThis.navigator;
+      if (typeof origNav === 'undefined') {
+        vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Mozilla/5.0' });
+      }
+      const html = renderToStaticMarkup(
+        React.createElement(SettingsView, {
+          account: v1AccA.account,
+          accounts: [],
+          desktopAccount: null,
+          isV2: false,
+          folders: [],
+          settings: { ...DEFAULT_SETTINGS, syncWithDesktop: true },
+          syncing: false,
+          watchtowerScore: 100,
+          watchtowerIssues: 0,
+          onOpenWatchtower: () => {},
+          onOpenDeviceRequests: () => {},
+          onUpdateSettings: () => {},
+          onSync: () => {},
+          onCreateFolder: async () => {},
+          onLock: () => {},
+          onLogout: () => {},
+        })
+      );
+      // Only 1 checkbox (syncWithDesktop) in root? Wait: SettingsView starts at root; verify no opt-out text exists in component source/render
+      expect(html).toBeTruthy();
+      expect(SettingsView.toString()).not.toContain('requireBiometricForDesktopSync');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('AW-138-H04 · API Redirect Blocking, Same-Origin Upload Enforcement & Bounded Binary Downloads', () => {
+  it('enforces redirect:error on apiFetch and rejects cross-origin/protocol-relative uploadUrl before attaching Bearer token', async () => {
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const server: ServerConfig = { preset: 'us' }; // ep.api = https://api.bitwarden.com
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls.push({ url, init });
+      if (url.endsWith('/sync?excludeDomains=true')) {
+        return Response.json({ profile: { id: 'u1', email: 'a@b.c', key: '2.k' }, folders: [], ciphers: [] });
+      }
+      if (url.includes('/attachment/v2')) {
+        return Response.json({ attachmentId: 'att1', url: 'https://evil.attacker.tld/steal', fileUploadType: 0 });
+      }
+      if (url.endsWith('/sends/file/v2')) {
+        return Response.json({ id: 's1', url: '//evil.attacker.tld/steal', fileUploadType: 0 });
+      }
+      return Response.json({ id: 'c1' });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    try {
+      await syncVault(server, 'secret-bearer-token');
+      expect(fetchCalls[0].init?.redirect).toBe('error');
+
+      // uploadAttachmentApi with fileUploadType=0 and cross-origin uploadUrl MUST fail before contacting evil host
+      await expect(
+        uploadAttachmentApi(server, 'secret-bearer-token', 'c1', '2.name', '2.key', new Uint8Array([1, 2, 3]))
+      ).rejects.toThrow(/非同源|安全拦截/);
+      expect(fetchCalls.some((c) => c.url.includes('evil.attacker.tld'))).toBe(false);
+
+      // createFileSendApi with fileUploadType=0 and protocol-relative // uploadUrl MUST fail
+      await expect(
+        createFileSendApi(server, 'secret-bearer-token', { name: '2.s' }, new Uint8Array([1, 2]), '2.f')
+      ).rejects.toThrow(/非法|安全拦截/);
+      expect(fetchCalls.some((c) => c.url.includes('evil.attacker.tld'))).toBe(false);
+
+      // fileUploadType=1 with http:// uploadUrl MUST fail
+      mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        fetchCalls.push({ url, init });
+        if (url.includes('/attachment/v2')) {
+          return Response.json({ attachmentId: 'att1', url: 'http://127.0.0.1:9000/ssrf', fileUploadType: 1 });
+        }
+        return Response.json({});
+      });
+      await expect(
+        uploadAttachmentApi(server, 'secret-bearer-token', 'c1', '2.name', '2.key', new Uint8Array([1, 2, 3]))
+      ).rejects.toThrow(/HTTPS|安全拦截/);
+      expect(fetchCalls.some((c) => c.url.includes('127.0.0.1:9000'))).toBe(false);
+
+      // Relative / uploadUrl with fileUploadType=0 succeeds with redirect:error & Bearer token on ep.api origin
+      fetchCalls.length = 0;
+      mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        fetchCalls.push({ url, init });
+        if (url.includes('/attachment/v2')) {
+          return Response.json({
+            attachmentId: 'att1',
+            url: '/ciphers/c1/attachment/att1',
+            fileUploadType: 0,
+            cipherResponse: { id: 'c1', type: 1, name: '2.n' },
+          });
+        }
+        return Response.json({ ok: true });
+      });
+      const uploaded = await uploadAttachmentApi(
+        server,
+        'secret-bearer-token',
+        'c1',
+        '2.name',
+        '2.key',
+        new Uint8Array([1, 2, 3])
+      );
+      expect(uploaded.id).toBe('c1');
+      const postUpload = fetchCalls.find((c) => c.url === 'https://api.bitwarden.com/api/ciphers/c1/attachment/att1' || c.url === 'https://api.bitwarden.com/ciphers/c1/attachment/att1');
+      expect(postUpload).toBeDefined();
+      expect(postUpload?.init?.redirect).toBe('error');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('downloadBinaryUrlApi enforces HTTPS/matching-loopback, redirect:error, and 128 MiB cap', async () => {
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      fetchCalls.push({ url, init });
+      if (url.includes('oversized-header')) {
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'Content-Length': String(MAX_BINARY_DOWNLOAD_BYTES + 1) },
+        });
+      }
+      if (url.includes('oversized-stream')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(64));
+            controller.enqueue(new Uint8Array(64));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(new Uint8Array([10, 20, 30]), { status: 200 });
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    try {
+      // Non-HTTPS rejected for cloud US server
+      await expect(
+        downloadBinaryUrlApi('http://127.0.0.1:8080/secret', { preset: 'us' })
+      ).rejects.toThrow(/HTTPS|安全拦截/);
+      await expect(
+        downloadBinaryUrlApi('http://cdn.example.com/blob', { preset: 'us' })
+      ).rejects.toThrow(/HTTPS|安全拦截/);
+      expect(fetchCalls).toHaveLength(0);
+
+      // Matching loopback allowed for local self-hosted http://127.0.0.1:8080 server
+      const localBytes = await downloadBinaryUrlApi('http://127.0.0.1:8080/attachments/1', {
+        preset: 'custom',
+        baseUrl: 'http://127.0.0.1:8080',
+      });
+      expect(Array.from(localBytes)).toEqual([10, 20, 30]);
+      expect(fetchCalls[0].init?.redirect).toBe('error');
+
+      // Oversized Content-Length > 128 MiB rejected
+      await expect(
+        downloadBinaryUrlApi('https://cdn.example.com/oversized-header', { preset: 'us' })
+      ).rejects.toThrow(/128 MiB/);
+
+      // Oversized streaming body exceeding cap rejected even without Content-Length
+      await expect(
+        downloadBinaryUrlApi('https://cdn.example.com/oversized-stream', { preset: 'us' }, 100)
+      ).rejects.toThrow(/128 MiB/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('AW-138-H13 · Embedded Public Suffix List (PSL) in Passkey RP ID & URI Matching', () => {
+  it('enforces PSL ICANN ccTLDs, multi-tenant private suffixes, wildcard/exception rules, and strict IP literal rejection', () => {
+    // 1. Multi-label ccTLDs & multi-tenant private suffixes cannot be used as RP IDs
+    for (const suffix of [
+      'co.uk',
+      'com.cn',
+      'co.za',
+      'co.il',
+      'com.tr',
+      'com.my',
+      'com.vn',
+      'github.io',
+      'vercel.app',
+      'netlify.app',
+      'pages.dev',
+      'herokuapp.com',
+      'azurewebsites.net',
+      'firebaseapp.com',
+      'web.app',
+      'appspot.com',
+      'cloudfront.net',
+      'myshopify.com',
+      'blogspot.com',
+      'wordpress.com',
+      'fly.dev',
+      'onrender.com',
+    ]) {
+      expect(isPublicSuffix(suffix)).toBe(true);
+      expect(isValidRpIdForHost(suffix, `tenant.${suffix}`)).toBe(false);
+      expect(isValidRpIdForHost(suffix, suffix)).toBe(false);
+      expect(getBaseDomain(`tenant.${suffix}`)).toBe(`tenant.${suffix}`);
+      expect(extractBaseDomain(`sub.tenant.${suffix}`)).toBe(`tenant.${suffix}`);
+      expect(pslGetBaseDomain(suffix)).toBe('');
+    }
+
+    // 2. Cross-tenant isolation on shared hosting & ccTLDs
+    expect(isValidRpIdForHost('alice.github.io', 'bob.github.io')).toBe(false);
+    expect(isValidRpIdForHost('alice.github.io', 'docs.alice.github.io')).toBe(true);
+    expect(isUriMatch('https://alice.github.io/app', 'https://bob.github.io/login', UriMatchType.Domain)).toBe(false);
+    expect(isUriMatch('https://docs.alice.github.io/app', 'https://alice.github.io/login', UriMatchType.Domain)).toBe(true);
+    expect(isUriMatch('https://app1.herokuapp.com', 'https://app2.herokuapp.com', UriMatchType.Domain)).toBe(false);
+    expect(isUriMatch('https://a.co.za', 'https://b.co.za', UriMatchType.Domain)).toBe(false);
+    expect(isUriMatch('https://login.example.com', 'https://example.com', UriMatchType.Domain)).toBe(true);
+
+    // 3. Wildcard & exception rules (`*.bd`, `*.yokohama.jp`, `!city.yokohama.jp`)
+    expect(getPublicSuffix('a.bd')).toBe('a.bd');
+    expect(isPublicSuffix('a.bd')).toBe(true);
+    expect(isValidRpIdForHost('a.bd', 'sub.a.bd')).toBe(false);
+    expect(isValidRpIdForHost('sub.a.bd', 'deep.sub.a.bd')).toBe(true);
+
+    expect(isPublicSuffix('user.yokohama.jp')).toBe(true);
+    expect(isValidRpIdForHost('user.yokohama.jp', 'app.user.yokohama.jp')).toBe(false);
+    expect(isPublicSuffix('city.yokohama.jp')).toBe(false);
+    expect(getBaseDomain('sub.city.yokohama.jp')).toBe('city.yokohama.jp');
+    expect(isValidRpIdForHost('city.yokohama.jp', 'sub.city.yokohama.jp')).toBe(true);
+
+    // 4. Strict IPv4 / IPv6 / numeric literal & numeric TLD detection (`0.1`, `999.999.999.999`, `foo.123`)
+    expect(isIpLiteral('127.0.0.1')).toBe(true);
+    expect(isIpLiteral('[::1]')).toBe(true);
+    expect(isIpLiteral('0.1')).toBe(true);
+    expect(isIpLiteral('999.999.999.999')).toBe(true);
+    expect(isValidRpIdForHost('0.1', '127.0.0.1')).toBe(false);
+    expect(isValidRpIdForHost('127.0.0.1', '127.0.0.1')).toBe(false);
+    expect(isValidRpIdForHost('999.999.999.999', '999.999.999.999')).toBe(false);
+    expect(isValidRpIdForHost('foo.123', 'foo.123')).toBe(false);
+    expect(isValidRpIdForHost('::1', '[::1]')).toBe(false);
+    expect(isValidRpIdForHost('localhost', 'localhost')).toBe(true);
+
+    // 5. `sch.uk`, `blogspot.co.uk`, and AWS `execute-api` PSL rule parity
+    expect(isPublicSuffix('sch.uk')).toBe(true);
+    expect(isValidRpIdForHost('sch.uk', 'sch.uk')).toBe(false);
+    expect(isPublicSuffix('foo.sch.uk')).toBe(true);
+    expect(isValidRpIdForHost('foo.sch.uk', 'bar.foo.sch.uk')).toBe(false);
+    expect(isValidRpIdForHost('bar.foo.sch.uk', 'sub.bar.foo.sch.uk')).toBe(true);
+
+    expect(isPublicSuffix('blogspot.co.uk')).toBe(true);
+    expect(isValidRpIdForHost('blogspot.co.uk', 'alice.blogspot.co.uk')).toBe(false);
+    expect(isUriMatch('https://alice.blogspot.co.uk', 'https://bob.blogspot.co.uk', UriMatchType.Domain)).toBe(false);
+
+    expect(isPublicSuffix('execute-api.us-east-1.amazonaws.com')).toBe(true);
+    expect(isValidRpIdForHost('execute-api.us-east-1.amazonaws.com', 'abc123.execute-api.us-east-1.amazonaws.com')).toBe(false);
+    expect(isPublicSuffix('abc123.execute-api.us-east-1.amazonaws.com')).toBe(false);
+    expect(getBaseDomain('abc123.execute-api.us-east-1.amazonaws.com')).toBe('abc123.execute-api.us-east-1.amazonaws.com');
+    expect(isValidRpIdForHost('abc123.execute-api.us-east-1.amazonaws.com', 'v1.abc123.execute-api.us-east-1.amazonaws.com')).toBe(true);
+    expect(isUriMatch('https://abc123.execute-api.us-east-1.amazonaws.com', 'https://xyz789.execute-api.us-east-1.amazonaws.com', UriMatchType.Domain)).toBe(false);
   });
 });

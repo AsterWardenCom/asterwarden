@@ -22,15 +22,22 @@ import androidx.credentials.provider.BeginGetCredentialRequest
 import androidx.credentials.provider.BeginGetCredentialResponse
 import androidx.credentials.provider.BeginGetPasswordOption
 import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
+import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.CreateEntry
 import androidx.credentials.provider.CredentialProviderService
 import androidx.credentials.provider.PasswordCredentialEntry
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
 import dev.asterwarden.android.core.AppI18n
+import dev.asterwarden.android.core.AssetLinksVerifier
+import dev.asterwarden.android.core.BrowserAllowlist
+import dev.asterwarden.android.core.DecryptedFido2Credential
 import dev.asterwarden.android.core.I18nCatalog
 import dev.asterwarden.android.core.NativeBridge
+import dev.asterwarden.android.core.OriginMatchEntry
+import dev.asterwarden.android.core.OriginMatchResponse
 import dev.asterwarden.android.core.PasskeyCrypto
+import dev.asterwarden.android.core.VaultItem
 import dev.asterwarden.android.core.VaultSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,8 +49,11 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Android 14+ (API 34+) System Credential Manager & Passkey Provider Service.
  *
- * Supports full Password + Passkey (FIDO2/WebAuthn) Get and Create flows via
- * [AsterCredentialProviderActivity] and enforces monotonic-clock auto-lock on every entry.
+ * Security invariants (AW-138-C03):
+ * - Cross-option isolation: `BeginGetPublicKeyCredentialOption.rpId` NEVER leaks into `BeginGetPasswordOption`.
+ * - Privileged browsers are verified via `CallingAppInfo.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSER_ALLOWLIST_JSON)`.
+ * - Native apps require valid `signingInfo` + Digital Asset Links verification (`AssetLinksVerifier`).
+ * - Blank/missing/public-suffix/IP-literal `rpId` values are rejected (never enumerate all passkeys).
  */
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class AsterCredentialProviderService : CredentialProviderService() {
@@ -132,6 +142,14 @@ class AsterCredentialProviderService : CredentialProviderService() {
                     )
                     return@launch
                 }
+                if (snapshot.readOnly || (snapshot.encryptionVersion == 2 && !snapshot.v2Write)) {
+                    callback.onError(
+                        CreateCredentialUnsupportedException(
+                            i18n.l("当前加密库为只读模式，无法保存新凭据", "Vault is read-only; cannot save new credentials"),
+                        ),
+                    )
+                    return@launch
+                }
 
                 val accountName = snapshot.account?.email?.ifBlank { "Aster Warden" } ?: "Aster Warden"
 
@@ -198,24 +216,173 @@ class AsterCredentialProviderService : CredentialProviderService() {
             }
         }
 
+        internal data class CallerContext(
+            val packageName: String?,
+            val privilegedHttpsOrigin: String?,
+            val certSha256List: List<String>,
+        )
+
+        internal sealed interface BeginGetOptionInput {
+            data class Password(val allowedUserIds: Set<String>) : BeginGetOptionInput
+            data class PublicKey(val requestJson: String) : BeginGetOptionInput
+        }
+
+        internal data class PlannedBeginGetResults(
+            val passwordEntries: List<Pair<BeginGetOptionInput.Password, List<OriginMatchEntry>>>,
+            val passkeyEntries: List<Pair<BeginGetOptionInput.PublicKey, List<Pair<VaultItem, DecryptedFido2Credential>>>>,
+        )
+
+        internal fun extractCallerContext(callingAppInfo: CallingAppInfo?): CallerContext {
+            if (callingAppInfo == null) {
+                return CallerContext(
+                    packageName = null,
+                    privilegedHttpsOrigin = null,
+                    certSha256List = emptyList(),
+                )
+            }
+            val rawBrowserOrigin = runCatching {
+                callingAppInfo.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSER_ALLOWLIST_JSON)
+            }.getOrNull()
+            val verifiedHttpsOrigin = rawBrowserOrigin?.takeIf {
+                PasskeyCrypto.extractHttpsOriginHost(it) != null
+            }
+            val certs = BrowserAllowlist.extractSigningCertSha256(callingAppInfo.signingInfo)
+            return CallerContext(
+                packageName = callingAppInfo.packageName,
+                privilegedHttpsOrigin = verifiedHttpsOrigin,
+                certSha256List = certs,
+            )
+        }
+
+        /**
+         * Resolves the `(webOrigin, androidPackage)` query for [BeginGetPasswordOption] strictly from
+         * [caller], completely isolated from any sibling [BeginGetPublicKeyCredentialOption].
+         */
+        internal fun resolveBeginGetPasswordMatchQuery(caller: CallerContext): Pair<String?, String?> {
+            val browserOrigin = caller.privilegedHttpsOrigin
+                ?.takeIf { PasskeyCrypto.extractHttpsOriginHost(it) != null }
+            if (browserOrigin != null) {
+                return browserOrigin to null
+            }
+            val pkg = caller.packageName?.trim()?.takeIf { it.isNotEmpty() }
+            return if (pkg != null) null to pkg else null to null
+        }
+
+        internal suspend fun isCallerAuthorizedForRpId(
+            caller: CallerContext,
+            rpId: String,
+            assetLinksVerifier: AssetLinksVerifier = AssetLinksVerifier.default,
+        ): Boolean {
+            val cleanRpId = rpId.trim()
+            if (cleanRpId.isEmpty() || !PasskeyCrypto.isValidRpIdForHost(cleanRpId, cleanRpId)) {
+                return false
+            }
+            val browserOrigin = caller.privilegedHttpsOrigin
+            if (browserOrigin != null) {
+                val originHost = PasskeyCrypto.extractHttpsOriginHost(browserOrigin) ?: return false
+                return PasskeyCrypto.isValidRpIdForHost(cleanRpId, originHost)
+            }
+            val pkg = caller.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+            if (caller.certSha256List.isEmpty()) return false
+            return assetLinksVerifier.verify(cleanRpId, pkg, caller.certSha256List)
+        }
+
+        internal suspend fun filterPasskeysForOption(
+            caller: CallerContext,
+            requestJson: String,
+            items: List<VaultItem>,
+            assetLinksVerifier: AssetLinksVerifier = AssetLinksVerifier.default,
+        ): List<Pair<VaultItem, DecryptedFido2Credential>> {
+            val rpId = PasskeyCrypto.extractRequestRpId(requestJson)?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return emptyList()
+            if (!isCallerAuthorizedForRpId(caller, rpId, assetLinksVerifier)) {
+                return emptyList()
+            }
+            val allowIds = PasskeyCrypto.extractAllowCredentialIds(requestJson)
+            return items
+                .asSequence()
+                .filter { !it.reprompt && it.archivedDate.isNullOrBlank() && it.deletedDate.isNullOrBlank() }
+                .flatMap { item ->
+                    item.login?.fido2Credentials.orEmpty().asSequence().map { cred -> item to cred }
+                }
+                .filter { (_, cred) ->
+                    cred.keyValue.isNotBlank() &&
+                        cred.rpId.equals(rpId, ignoreCase = true) &&
+                        (allowIds.isEmpty() || PasskeyCrypto.normalizedCredentialId(cred.credentialId) in allowIds)
+                }
+                .take(10)
+                .toList()
+        }
+
+        internal suspend fun planUnlockedBeginGetEntries(
+            caller: CallerContext,
+            options: List<BeginGetOptionInput>,
+            items: List<VaultItem>,
+            matchForOrigin: suspend (String?, String?) -> OriginMatchResponse?,
+            assetLinksVerifier: AssetLinksVerifier = AssetLinksVerifier.default,
+        ): PlannedBeginGetResults {
+            val passwordResults = ArrayList<Pair<BeginGetOptionInput.Password, List<OriginMatchEntry>>>()
+            val passkeyResults = ArrayList<Pair<BeginGetOptionInput.PublicKey, List<Pair<VaultItem, DecryptedFido2Credential>>>>()
+
+            for (option in options) {
+                when (option) {
+                    is BeginGetOptionInput.Password -> {
+                        val (webOrigin, androidPkg) = resolveBeginGetPasswordMatchQuery(caller)
+                        val matchRes = if (webOrigin != null || androidPkg != null) {
+                            runCatching { matchForOrigin(webOrigin, androidPkg) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val allowedIds = option.allowedUserIds
+                        val matchedEntries = matchRes?.matches.orEmpty()
+                            .filter { entry ->
+                                val item = entry.item
+                                val login = item.login
+                                !item.reprompt &&
+                                    item.archivedDate.isNullOrBlank() &&
+                                    item.deletedDate.isNullOrBlank() &&
+                                    login != null &&
+                                    login.username.isNotBlank() &&
+                                    (allowedIds.isEmpty() || login.username in allowedIds)
+                            }
+                            .take(10)
+                        passwordResults.add(option to matchedEntries)
+                    }
+
+                    is BeginGetOptionInput.PublicKey -> {
+                        val passkeyPairs = filterPasskeysForOption(
+                            caller = caller,
+                            requestJson = option.requestJson,
+                            items = items,
+                            assetLinksVerifier = assetLinksVerifier,
+                        )
+                        passkeyResults.add(option to passkeyPairs)
+                    }
+                }
+            }
+
+            return PlannedBeginGetResults(passwordResults, passkeyResults)
+        }
+
         internal suspend fun buildUnlockedBeginGetResponse(
             context: Context,
             request: BeginGetCredentialRequest,
             snapshot: VaultSnapshot,
             i18n: AppI18n,
+            assetLinksVerifier: AssetLinksVerifier = AssetLinksVerifier.default,
         ): BeginGetCredentialResponse {
             val builder = BeginGetCredentialResponse.Builder()
-            val pkg = request.callingAppInfo?.packageName
-            val hintRpId = request.beginGetCredentialOptions
-                .filterIsInstance<BeginGetPublicKeyCredentialOption>()
-                .firstNotNullOfOrNull { PasskeyCrypto.extractRequestRpId(it.requestJson) }
+            val caller = extractCallerContext(request.callingAppInfo)
 
             for (option in request.beginGetCredentialOptions) {
                 when (option) {
                     is BeginGetPasswordOption -> {
-                        val matchRes = runCatching {
-                            NativeBridge.matchForOrigin(hintRpId, pkg)
-                        }.getOrNull()
+                        val (webOrigin, androidPkg) = resolveBeginGetPasswordMatchQuery(caller)
+                        val matchRes = if (webOrigin != null || androidPkg != null) {
+                            runCatching { NativeBridge.matchForOrigin(webOrigin, androidPkg) }.getOrNull()
+                        } else {
+                            null
+                        }
                         val allowedIds = option.allowedUserIds
                         val matchedEntries = matchRes?.matches.orEmpty()
                             .filter { entry ->
@@ -261,22 +428,12 @@ class AsterCredentialProviderService : CredentialProviderService() {
                     }
 
                     is BeginGetPublicKeyCredentialOption -> {
-                        val rpId = PasskeyCrypto.extractRequestRpId(option.requestJson)
-                        val allowIds = PasskeyCrypto.extractAllowCredentialIds(option.requestJson)
-
-                        val passkeyPairs = snapshot.items
-                            .asSequence()
-                            .filter { !it.reprompt && it.archivedDate.isNullOrBlank() && it.deletedDate.isNullOrBlank() }
-                            .flatMap { item ->
-                                item.login?.fido2Credentials.orEmpty().asSequence().map { cred -> item to cred }
-                            }
-                            .filter { (_, cred) ->
-                                cred.keyValue.isNotBlank() &&
-                                    (rpId.isNullOrBlank() || cred.rpId.equals(rpId, ignoreCase = true)) &&
-                                    (allowIds.isEmpty() || PasskeyCrypto.normalizedCredentialId(cred.credentialId) in allowIds)
-                            }
-                            .take(10)
-                            .toList()
+                        val passkeyPairs = filterPasskeysForOption(
+                            caller = caller,
+                            requestJson = option.requestJson,
+                            items = snapshot.items,
+                            assetLinksVerifier = assetLinksVerifier,
+                        )
 
                         for ((item, cred) in passkeyPairs) {
                             val entryUsername = cred.userName

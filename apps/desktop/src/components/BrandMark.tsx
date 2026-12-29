@@ -50,39 +50,153 @@ export const AsterLogo: React.FC<{ size?: number; className?: string }> = ({
   </svg>
 );
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const SAFE_FAVICON_DATA_URI_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/i;
+const PRIVATE_OR_INTERNAL_TLDS = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.lan',
+  '.corp',
+  '.home',
+  '.arpa',
+  '.onion',
+  '.intranet',
+  '.localdomain',
+  '.invalid',
+  '.test',
+  '.example',
+];
+const MAX_FAVICON_CACHE_ENTRIES = 400;
+const faviconCache = new Map<string, string | null>();
+const faviconInFlight = new Map<string, Promise<string | null>>();
+
+export function sanitizeHexColor(raw: unknown, fallback = '#6366f1'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
+export function isSafeFaviconDataUri(raw: unknown): raw is string {
+  return typeof raw === 'string' && SAFE_FAVICON_DATA_URI_RE.test(raw.trim());
+}
+
+export function clearFaviconCache(): void {
+  faviconCache.clear();
+  faviconInFlight.clear();
+}
+
+export function isPublicFaviconHost(rawHost: string): boolean {
+  if (typeof rawHost !== 'string') return false;
+  const host = rawHost.trim().toLowerCase().replace(/\.+$/, '');
+  if (!host || host.length > 253) return false;
+  if (/[\s\u0000-\u001F\u007F[\]:]/.test(host)) return false;
+  if (!host.includes('.') || host === 'localhost') return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(host)) return false;
+  if (PRIVATE_OR_INTERNAL_TLDS.some((suffix) => host.endsWith(suffix))) return false;
+  const labels = host.split('.');
+  if (labels.some((label) => !label || label.length > 63 || !/^[a-z0-9-]+$/.test(label))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1];
+  if (/^\d+$/.test(tld)) return false;
+  return true;
+}
+
 export function resolveIconBaseUrl(account: AccountMetadata | null): string {
-  if (!account || account.isDemo) return 'https://icons.bitwarden.net';
+  if (!account || account.isDemo) return '';
   if (account.server.preset === 'eu') return 'https://icons.bitwarden.eu';
   if (account.server.preset === 'custom' && account.server.baseUrl) {
     const clean = account.server.baseUrl.trim().replace(/\/+$/, '');
-    return `${clean}/icons`;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== 'https:' || !isPublicFaviconHost(parsed.hostname)) {
+        return '';
+      }
+      return `${clean}/icons`;
+    } catch {
+      return '';
+    }
   }
   return 'https://icons.bitwarden.net';
 }
 
-export function extractFaviconHost(item: VaultItem | VaultItemSummary): string | null {
+export function extractFaviconHost(
+  item: VaultItem | VaultItemSummary,
+  account?: AccountMetadata | null,
+): string | null {
+  if (account?.isDemo) return null;
   if (item.cipherType !== 'Login') return null;
-  const raw = ('subtitle' in item ? undefined : item.login?.uriItems?.[0]?.uri) || item.login?.uris?.[0];
+  const uriItem = 'subtitle' in item ? undefined : item.login?.uriItems?.[0];
+  if (uriItem?.matchType === 4) return null;
+  const raw = uriItem?.uri || item.login?.uris?.[0];
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('androidapp://') || trimmed.startsWith('iosapp://')) {
     return null;
   }
+  if (/^[\\^$.*+?()[\]{}|]/.test(trimmed)) {
+    return null;
+  }
   try {
     const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     const host = new URL(normalized).hostname;
-    if (!host || !host.includes('.') || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    if (!isPublicFaviconHost(host)) {
       return null;
     }
-    return host;
+    return host.toLowerCase();
   } catch {
     return null;
   }
 }
 
+function setBoundedFaviconCache(key: string, value: string | null) {
+  if (faviconCache.has(key)) {
+    faviconCache.delete(key);
+  } else if (faviconCache.size >= MAX_FAVICON_CACHE_ENTRIES) {
+    const oldest = faviconCache.keys().next().value;
+    if (oldest !== undefined) faviconCache.delete(oldest);
+  }
+  faviconCache.set(key, value);
+}
+
+async function fetchFaviconDataUri(host: string, iconBaseUrl: string): Promise<string | null> {
+  const cacheKey = `${iconBaseUrl}|${host}`;
+  if (faviconCache.has(cacheKey)) {
+    return faviconCache.get(cacheKey) ?? null;
+  }
+  const existing = faviconInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const url = `${iconBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(host)}/icon.png`;
+  const req = (async () => {
+    try {
+      const res = await window.asterwarden.invoke<{ dataUri?: string | null }>('fetch_favicon', {
+        host,
+        iconBaseUrl,
+        url,
+      });
+      const uri = isSafeFaviconDataUri(res?.dataUri) ? res.dataUri.trim() : null;
+      setBoundedFaviconCache(cacheKey, uri);
+      return uri;
+    } catch {
+      setBoundedFaviconCache(cacheKey, null);
+      return null;
+    } finally {
+      faviconInFlight.delete(cacheKey);
+    }
+  })();
+
+  faviconInFlight.set(cacheKey, req);
+  return req;
+}
+
 interface ItemAvatarProps {
   item: VaultItem | VaultItemSummary;
   iconBaseUrl: string;
+  showFavicons?: boolean;
   templates?: VaultTemplateSpec[];
   selected?: boolean;
   size?: 'sm' | 'lg';
@@ -91,16 +205,44 @@ interface ItemAvatarProps {
 export const ItemAvatar: React.FC<ItemAvatarProps> = ({
   item,
   iconBaseUrl,
+  showFavicons = false,
   templates = BUILTIN_TEMPLATES,
   selected = false,
   size = 'sm',
 }) => {
-  const host = extractFaviconHost(item);
+  const host = showFavicons && iconBaseUrl ? extractFaviconHost(item) : null;
   const [imgFailed, setImgFailed] = useState(false);
+  const [faviconDataUri, setFaviconDataUri] = useState<string | null>(() => {
+    if (!showFavicons || !host || !iconBaseUrl) return null;
+    return faviconCache.get(`${iconBaseUrl}|${host}`) ?? null;
+  });
 
   useEffect(() => {
     setImgFailed(false);
-  }, [host, item.id]);
+    if (!showFavicons || !host || !iconBaseUrl) {
+      setFaviconDataUri(null);
+      return;
+    }
+    const cached = faviconCache.get(`${iconBaseUrl}|${host}`);
+    if (cached !== undefined) {
+      setFaviconDataUri(cached);
+      if (cached === null) setImgFailed(true);
+      return;
+    }
+    let alive = true;
+    setFaviconDataUri(null);
+    void fetchFaviconDataUri(host, iconBaseUrl).then((uri) => {
+      if (!alive) return;
+      if (uri) {
+        setFaviconDataUri(uri);
+      } else {
+        setImgFailed(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [showFavicons, host, iconBaseUrl, item.id]);
 
   const boxCls =
     size === 'lg'
@@ -112,12 +254,13 @@ export const ItemAvatar: React.FC<ItemAvatarProps> = ({
   // Extended Template Badge (unified across Desktop, Extension & Android!)
   const templateSpec = findTemplateSpec(resolveTemplateId(item), templates);
   if (templateSpec) {
+    const safeAccent = sanitizeHexColor(templateSpec.accent);
     if (size === 'lg') {
       return (
         <div
           className={`${boxCls} shrink-0 flex items-center justify-center shadow-lg text-white`}
           style={{
-            background: `linear-gradient(135deg, ${templateSpec.accent}, ${templateSpec.accent}cc)`,
+            background: `linear-gradient(135deg, ${safeAccent}, ${safeAccent}cc)`,
           }}
         >
           <TemplateIcon icon={templateSpec.icon} className={iconSize} />
@@ -133,9 +276,9 @@ export const ItemAvatar: React.FC<ItemAvatarProps> = ({
           selected
             ? undefined
             : {
-                backgroundColor: `${templateSpec.accent}1f`,
-                border: `1px solid ${templateSpec.accent}33`,
-                color: templateSpec.accent,
+                backgroundColor: `${safeAccent}1f`,
+                border: `1px solid ${safeAccent}33`,
+                color: safeAccent,
               }
         }
       >
@@ -144,9 +287,8 @@ export const ItemAvatar: React.FC<ItemAvatarProps> = ({
     );
   }
 
-  // Website Favicon for Login items (crisp light backing so dark logos stay sharp in dark mode & selected blue rows!)
-  if (host && !imgFailed && iconBaseUrl) {
-    const src = `${iconBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(host)}/icon.png`;
+  // Website Favicon for Login items (fetched via isolated Rust engine as data: URI)
+  if (showFavicons && host && !imgFailed && faviconDataUri && isSafeFaviconDataUri(faviconDataUri)) {
     return (
       <div
         className={`${boxCls} shrink-0 flex items-center justify-center overflow-hidden ${
@@ -156,9 +298,10 @@ export const ItemAvatar: React.FC<ItemAvatarProps> = ({
         }`}
       >
         <img
-          src={src}
+          src={faviconDataUri}
           alt=""
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className={size === 'lg' ? 'w-8 h-8 object-contain' : 'w-5 h-5 object-contain'}
         />

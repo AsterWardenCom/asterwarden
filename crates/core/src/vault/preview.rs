@@ -60,6 +60,7 @@ impl VaultService {
             biometric_wrapped_key: None,
             pin_wrapped_key: None,
             pin_salt: None,
+            pin_failed_attempts: 0,
             is_active: true,
         };
         upsert_account(&rec)?;
@@ -78,7 +79,11 @@ impl VaultService {
         view: View,
         is_refresh: bool,
     ) {
+        let preserved_tokens = self.active_record.as_mut().and_then(|r| r.tokens.take());
         self.clear_unlocked_memory();
+        if let Some(rec) = self.active_record.as_mut() {
+            rec.tokens = preserved_tokens;
+        }
         self.session_epoch += 1;
         if !is_refresh {
             self.lock_epoch += 1;
@@ -230,8 +235,8 @@ impl VaultService {
     ) -> Result<String, VaultError> {
         let op_kind = change.op_kind();
         let target_id = change.target_id();
-        let (api, epoch, server, token, plan) = {
-            let mut svc = vault.lock().await;
+        let (api, epoch, plan) = {
+            let svc = vault.lock().await;
             if svc.active_account_id() != Some(expected_account) || !svc.can_create_personal() {
                 return Err(VaultError::Locked);
             }
@@ -241,16 +246,31 @@ impl VaultService {
             let rec = svc.active_record.as_ref().ok_or(VaultError::LoggedOut)?;
             let plan = svc.v2_session.as_ref().ok_or(VaultError::Locked)?
                 .plan(change,&rec.encrypted_sync)?;
-            let (server, token) = match svc.valid_access_token().await {
-                Err(VaultError::Api(ApiError::Unauthorized)) => {
-                    svc.expire_session();
-                    return Err(ApiError::Unauthorized.into());
-                }
-                result => result?,
-            };
-            svc.sync_in_flight = true;
-            (svc.api.clone(), svc.generation(), server, token, plan)
+            (svc.api.clone(), svc.generation(), plan)
         };
+        let (server, token) = match Self::valid_access_token_shared(vault).await {
+            Err(VaultError::Api(ApiError::Unauthorized)) => {
+                let mut svc = vault.lock().await;
+                if svc.generation() == epoch && svc.active_account_id() == Some(expected_account) {
+                    svc.expire_session();
+                }
+                return Err(ApiError::Unauthorized.into());
+            }
+            result => result?,
+        };
+        {
+            let mut svc = vault.lock().await;
+            if svc.generation() != epoch
+                || svc.active_account_id() != Some(expected_account)
+                || !svc.can_create_personal()
+            {
+                return Err(VaultError::Locked);
+            }
+            if svc.sync_in_flight || crate::outbox::next(expected_account)?.is_some() {
+                return Err(VaultError::Custom("请等待同步完成后再新建。".into()));
+            }
+            svc.sync_in_flight = true;
+        }
         let current = |svc: &Self| {
             svc.generation() == epoch && svc.active_account_id() == Some(expected_account)
         };
@@ -777,7 +797,9 @@ mod lock_epoch_tests {
             api: BitwardenClient::new(),
             active_record: None,
             key_ring: None,
+            #[cfg(feature = "v2-preview")]
             v2_session: None,
+            refresh_mutex: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             items: Vec::new(),
             trashed_items: Vec::new(),
             folders: Vec::new(),

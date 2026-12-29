@@ -10,7 +10,7 @@
 
 import {
   SymmetricCryptoKey,
-  decryptToBytes,
+  decryptToBytesAuthenticated,
   decryptToString,
   encryptBytes,
   encryptString,
@@ -117,7 +117,7 @@ export async function decryptSend(
   userKey: SymmetricCryptoKey,
   webVaultBase: string
 ): Promise<VaultSend> {
-  const seed = await decryptToBytes(raw.key, userKey);
+  const seed = await decryptToBytesAuthenticated(raw.key, userKey);
   return decryptSendWithSeed(raw, seed, webVaultBase);
 }
 
