@@ -2,6 +2,18 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.11] - 2026-12-29
+
+### Added
+- **Desktop → Browser Extension Single-Use Unlock Sync**: Unlocking Desktop (via Master Password, PIN, Biometrics, or `aw unlock`) now arms a single-use, lock-epoch-bound RAM handoff (`pending_extension_handoff`) claimed once over Native Messaging so Desktop ↔ Extension synchronization works in all 4 directions across Windows, macOS, and Linux without weakening `AW-138-H03` biometric checks.
+- **Browser Extension Local PIN Unlock**: Added Argon2id-encrypted (`19 MiB`, 128-bit salt, Type 2 AES-256-CBC/HMAC-SHA256) local PIN unlock with 5-attempt persistent auto-wipe (`PIN_WIPED`), per-account storage, Settings management (`Security & Autofill`), lock-screen PIN/Master Password switcher, and desktop unlock sync on `UNLOCK_PIN`.
+- **`aw unlock` CLI Command & IPC Support**: Added `aw unlock` (interactive hidden prompt, `--password-stdin`, `--pin`, `--pin-stdin`, `--biometric`) backed by authenticated `IpcCommand::UnlockPassword` and `IpcCommand::UnlockPin` while strictly disallowing cleartext secret CLI arguments (`AW-138-H19`).
+
+### Fixed
+- **Windows Auto-Updater Installer Disappearing on App Exit**: Switched Windows NSIS installer launch from non-detached `execFile` (which libuv places inside a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object) to `spawn(..., { detached: true, stdio: 'ignore', windowsHide: false, shell: false })` with `child.unref()` and `app.releaseSingleInstanceLock()` so the installer stays open after Electron exits.
+- **Top-Right Window Controls Clickable During Active Updates**: Locked `setMinimizable(false)`, `setMaximizable(false)`, `setClosable(false)`, guarded `mainWindow.on('close')` and Linux window-control IPCs, dimmed Windows `titleBarOverlay` to match the modal backdrop during update downloads/verification, and cleanly unlocked before `app.quit()` or on failure.
+- **Codemagic macOS `latest.json` Push HTTP 403**: Cleared preconfigured git credential helpers and GitHub extraheader (`-c credential.helper= -c http.https://github.com/.extraheader=`) when pushing `latest.json` via `GIT_ASKPASS` and `GH_TOKEN`.
+
 ## [1.3.10] - 2026-12-29
 
 ### Added
