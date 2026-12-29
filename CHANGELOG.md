@@ -2,6 +2,16 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.10] - 2026-12-29
+
+### Added
+- **Linux `.deb` vs `.AppImage` Split Auto-Updates**: Added `linux-x64-deb` and `linux-arm64-deb` entries to Ed25519-signed `latest.json` manifests; Desktop automatically detects `.deb` vs AppImage installs, launches verified `.deb` updates directly via `shell.openPath`, and atomically replaces running AppImages (`chmod 0755` + single-instance lock release + relaunch) with folder fallback on read-only paths.
+
+### Fixed
+- **Desktop Unlock Crash (`Minified React error #310`)**: Moved `isRepromptRequiredError`, `isItemLoadedRepromptAuthorized`, and `promptRepromptForAction` `useCallback` hooks above early returns in `apps/desktop/src/App.tsx`, and added a TypeScript AST Rules-of-Hooks regression test across all desktop, extension, and website `.tsx` components.
+- **Ubuntu / Linux Secret Service Login Without `secret-tool`**: Loaded `libsecret-1.so.0` + `libglib-2.0.so.0` directly via runtime `dlopen` (using the `org.freedesktop.Secret.Generic` schema interoperable with `secret-tool`), with `secret-tool` CLI fallback and a hardened `0o600` `.local.key` fallback inside `0o700` `data_dir` for headless/WSL Linux environments.
+- **Ubuntu `.deb` Application Icon**: Added standard `16x16`–`512x512` Linux hicolor PNG icons (`apps/desktop/build/icons`), enabled `syncDesktopName: true` and `StartupWMClass: "aster-warden"`, and added `gtk-update-icon-cache` / `update-desktop-database` hooks in `linux-after-install.sh` and `linux-after-remove.sh`.
+
 ## [1.3.9] - 2026-12-29
 
 ### Security
