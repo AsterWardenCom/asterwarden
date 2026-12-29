@@ -35,6 +35,7 @@ import {
   isValidSha256Hex,
   pickPlatformAsset,
   RELEASE_MANIFEST_PUBLIC_KEYS,
+  replaceLinuxAppImage,
   resolveUpdateConfig,
   validateAssetUrl,
   validateReleasePageUrl,
@@ -451,7 +452,42 @@ async function downloadAndInstallDesktopUpdate(): Promise<{ ok: boolean; state: 
       const openErr = await shell.openPath(verifiedPath);
       if (openErr) shell.showItemInFolder(verifiedPath);
     } else {
-      shell.showItemInFolder(verifiedPath);
+      const lowerPath = verifiedPath.toLowerCase();
+      if (lowerPath.endsWith('.deb')) {
+        const openErr = await shell.openPath(verifiedPath);
+        if (openErr) shell.showItemInFolder(verifiedPath);
+      } else if (lowerPath.endsWith('.appimage')) {
+        try {
+          fs.chmodSync(verifiedPath, 0o755);
+        } catch {
+          // ignore
+        }
+        const currentAppImage = (process.env.APPIMAGE || '').trim();
+        if (currentAppImage) {
+          const swap = replaceLinuxAppImage(verifiedPath, currentAppImage);
+          if (swap.replaced) {
+            isQuitting = true;
+            app.releaseSingleInstanceLock();
+            await new Promise<void>((resolve, reject) => {
+              const child = spawn(swap.targetPath, [], { detached: true, stdio: 'ignore' });
+              child.once('error', reject);
+              child.once('spawn', () => {
+                child.unref();
+                resolve();
+              });
+            });
+            setTimeout(() => {
+              app.quit();
+            }, 300);
+          } else {
+            shell.showItemInFolder(verifiedPath);
+          }
+        } else {
+          shell.showItemInFolder(verifiedPath);
+        }
+      } else {
+        shell.showItemInFolder(verifiedPath);
+      }
     }
 
     return { ok: true, state: updateState };

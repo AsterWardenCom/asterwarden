@@ -1041,11 +1041,15 @@ test('18. Streaming sha256File, mac-x64 DMG, arch-qualified AppImage & Android F
     const macArmDmg = 'asterwarden-desktop-1.3.8-mac-arm64.dmg';
     const linuxX64Img = 'asterwarden-desktop-1.3.8-linux-x86_64.AppImage';
     const linuxArmImg = 'asterwarden-desktop-1.3.8-linux-arm64.AppImage';
+    const linuxX64Deb = 'asterwarden-desktop-1.3.8-linux-amd64.deb';
+    const linuxArmDeb = 'asterwarden-desktop-1.3.8-linux-arm64.deb';
     for (const [name, content] of [
       [macX64Dmg, 'mac-x64-payload'],
       [macArmDmg, 'mac-arm64-payload'],
       [linuxX64Img, 'linux-x64-payload'],
       [linuxArmImg, 'linux-arm64-payload'],
+      [linuxX64Deb, 'linux-x64-deb-payload'],
+      [linuxArmDeb, 'linux-arm64-deb-payload'],
     ]) {
       fs.writeFileSync(path.join(artifactsDir, name), content);
     }
@@ -1071,6 +1075,10 @@ test('18. Streaming sha256File, mac-x64 DMG, arch-qualified AppImage & Android F
     assert.equal(manifest.assets['linux-x64']?.sha256, sha256('linux-x64-payload'));
     assert.equal(manifest.assets['linux-arm64']?.url, `${baseUrl}/${linuxArmImg}`);
     assert.equal(manifest.assets['linux-arm64']?.sha256, sha256('linux-arm64-payload'));
+    assert.equal(manifest.assets['linux-x64-deb']?.url, `${baseUrl}/${linuxX64Deb}`);
+    assert.equal(manifest.assets['linux-x64-deb']?.sha256, sha256('linux-x64-deb-payload'));
+    assert.equal(manifest.assets['linux-arm64-deb']?.url, `${baseUrl}/${linuxArmDeb}`);
+    assert.equal(manifest.assets['linux-arm64-deb']?.sha256, sha256('linux-arm64-deb-payload'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

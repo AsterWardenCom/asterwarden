@@ -175,13 +175,36 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+export type LinuxPackageFormat = 'appimage' | 'deb';
+
+export function detectLinuxPackageFormat(
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+  existsSync: (p: string) => boolean = fs.existsSync,
+): LinuxPackageFormat {
+  const appImage = typeof env.APPIMAGE === 'string' ? env.APPIMAGE.trim() : '';
+  if (appImage || execPath.startsWith('/tmp/.mount_')) {
+    return 'appimage';
+  }
+  if (
+    execPath.startsWith('/opt/Aster Warden/') ||
+    execPath.startsWith('/usr/') ||
+    existsSync('/var/lib/dpkg/status')
+  ) {
+    return 'deb';
+  }
+  return 'appimage';
+}
+
 export function currentPlatformAssetKey(
   platform: string = process.platform,
   arch: string = process.arch,
+  linuxFormat?: LinuxPackageFormat,
 ): string {
   if (platform === 'win32') return 'win-x64';
   if (platform === 'darwin') return arch === 'arm64' ? 'mac-arm64' : 'mac-x64';
-  return 'linux-x64';
+  const base = arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+  return linuxFormat === 'deb' ? `${base}-deb` : base;
 }
 
 function normalizePem(pem: string): string {
@@ -465,11 +488,21 @@ export function pickPlatformAsset(
   platform: string = process.platform,
   arch: string = process.arch,
   allowLoopback = false,
+  linuxFormat?: LinuxPackageFormat,
 ): UpdateAsset | null {
-  const key = currentPlatformAssetKey(platform, arch);
+  const effectiveLinuxFormat =
+    platform === 'linux' ? (linuxFormat ?? detectLinuxPackageFormat()) : undefined;
+  const key = currentPlatformAssetKey(platform, arch, effectiveLinuxFormat);
   const direct = manifest.assets?.[key];
   if (isUsableAsset(direct, allowLoopback, platform)) {
     return { url: direct.url.trim(), sha256: direct.sha256.trim().toLowerCase() };
+  }
+  if (platform === 'linux' && effectiveLinuxFormat === 'deb') {
+    const appImageKey = currentPlatformAssetKey(platform, arch, 'appimage');
+    const fallback = manifest.assets?.[appImageKey];
+    if (isUsableAsset(fallback, allowLoopback, platform)) {
+      return { url: fallback.url.trim(), sha256: fallback.sha256.trim().toLowerCase() };
+    }
   }
   if (platform === 'darwin') {
     const fallback = manifest.assets?.['mac-x64'];
@@ -478,6 +511,57 @@ export function pickPlatformAsset(
     }
   }
   return null;
+}
+
+/**
+ * Atomically replace the running Linux AppImage with a verified download.
+ * Copies into a sibling temporary file in the same directory first to avoid EXDEV
+ * across mount points, refuses symlinks, sets 0755, then renames over the target.
+ */
+export function replaceLinuxAppImage(
+  verifiedPath: string,
+  currentAppImagePath: string,
+): { replaced: boolean; targetPath: string; error?: string } {
+  const target = (currentAppImagePath || '').trim();
+  if (!target || !path.isAbsolute(target) || /[\r\n\0]/.test(target)) {
+    return { replaced: false, targetPath: verifiedPath, error: 'Invalid APPIMAGE target path' };
+  }
+  let tmpTarget = '';
+  try {
+    const srcStat = fs.lstatSync(verifiedPath);
+    if (!srcStat.isFile() || srcStat.isSymbolicLink()) {
+      return { replaced: false, targetPath: verifiedPath, error: 'Verified update is not a regular file' };
+    }
+    const dstStat = fs.lstatSync(target);
+    if (!dstStat.isFile() || dstStat.isSymbolicLink()) {
+      return { replaced: false, targetPath: verifiedPath, error: 'Refusing to replace non-regular/symlink AppImage' };
+    }
+    const targetDir = path.dirname(target);
+    tmpTarget = path.join(targetDir, `.aster-warden-update-${process.pid}-${Date.now()}.AppImage`);
+    fs.copyFileSync(verifiedPath, tmpTarget, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(tmpTarget, 0o755);
+    fs.renameSync(tmpTarget, target);
+    tmpTarget = '';
+    try {
+      fs.unlinkSync(verifiedPath);
+    } catch {
+      // Best-effort cleanup of staged copy
+    }
+    return { replaced: true, targetPath: target };
+  } catch (err) {
+    if (tmpTarget) {
+      try {
+        fs.unlinkSync(tmpTarget);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    return {
+      replaced: false,
+      targetPath: verifiedPath,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function sanitizeFileName(rawUrl: string, fallbackExt: string, platform: string): string {

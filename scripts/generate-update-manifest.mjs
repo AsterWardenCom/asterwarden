@@ -580,6 +580,12 @@ function main() {
       } else {
         assets['linux-x64'] = { url: assetUrl, sha256: hash };
       }
+    } else if (lower.endsWith('.deb')) {
+      if (lower.includes('arm64') || lower.includes('aarch64')) {
+        assets['linux-arm64-deb'] = { url: assetUrl, sha256: hash };
+      } else {
+        assets['linux-x64-deb'] = { url: assetUrl, sha256: hash };
+      }
     }
   }
 

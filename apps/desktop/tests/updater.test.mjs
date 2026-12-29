@@ -12,11 +12,13 @@ import {
   DEFAULT_DOWNLOAD_TIMEOUT_MS,
   DEFAULT_MAX_INSTALLER_BYTES,
   DEFAULT_UPDATE_MANIFEST_URL,
+  detectLinuxPackageFormat,
   downloadAndVerifyFile,
   fetchUpdateManifest,
   isAllowedInstallerExtension,
   pickPlatformAsset,
   RELEASE_MANIFEST_PUBLIC_KEYS,
+  replaceLinuxAppImage,
   resolveUpdateConfig,
   validateAssetUrl,
   validateManifestUrl,
@@ -544,6 +546,85 @@ test('DSK-L03: downloadAndVerifyFile enforces 512 MiB default cap, chunk-level m
       r.destroy();
     }
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Linux updater distinguishes .deb vs AppImage, falls back cleanly, and atomically replaces AppImage', () => {
+  assert.equal(
+    detectLinuxPackageFormat({ APPIMAGE: '/home/u/AsterWarden.AppImage' }, '/tmp/.mount_aw/aster-warden', () => true),
+    'appimage',
+  );
+  assert.equal(
+    detectLinuxPackageFormat({}, '/tmp/.mount_aw123/aster-warden', () => true),
+    'appimage',
+  );
+  assert.equal(
+    detectLinuxPackageFormat({}, '/opt/Aster Warden/aster-warden', () => false),
+    'deb',
+  );
+  assert.equal(
+    detectLinuxPackageFormat({}, '/custom/aster-warden', (p) => p === '/var/lib/dpkg/status'),
+    'deb',
+  );
+  assert.equal(
+    detectLinuxPackageFormat({}, '/custom/aster-warden', () => false),
+    'appimage',
+  );
+
+  const debHash = 'a'.repeat(64);
+  const appImgHash = 'b'.repeat(64);
+  const fullManifest = {
+    version: '1.3.10',
+    assets: {
+      'linux-x64': {
+        url: 'https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.10/asterwarden-desktop-1.3.10-linux-x86_64.AppImage',
+        sha256: appImgHash,
+      },
+      'linux-x64-deb': {
+        url: 'https://github.com/AsterWardenCom/asterwarden/releases/download/v1.3.10/asterwarden-desktop-1.3.10-linux-amd64.deb',
+        sha256: debHash,
+      },
+    },
+  };
+
+  assert.equal(
+    pickPlatformAsset(fullManifest, 'linux', 'x64', false, 'deb')?.sha256,
+    debHash,
+  );
+  assert.equal(
+    pickPlatformAsset(fullManifest, 'linux', 'x64', false, 'appimage')?.sha256,
+    appImgHash,
+  );
+
+  // Older manifest without linux-x64-deb falls back cleanly to linux-x64 AppImage
+  const legacyManifest = {
+    version: '1.3.9',
+    assets: { 'linux-x64': fullManifest.assets['linux-x64'] },
+  };
+  assert.equal(
+    pickPlatformAsset(legacyManifest, 'linux', 'x64', false, 'deb')?.sha256,
+    appImgHash,
+  );
+
+  // Atomic AppImage replacement test
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-appimage-swap-'));
+  try {
+    const staged = path.join(tmpDir, 'stage-new.AppImage');
+    const target = path.join(tmpDir, 'AsterWarden.AppImage');
+    fs.writeFileSync(staged, 'NEW_APPIMAGE_BINARY');
+    fs.writeFileSync(target, 'OLD_APPIMAGE_BINARY');
+
+    const swap = replaceLinuxAppImage(staged, target);
+    assert.equal(swap.replaced, true);
+    assert.equal(swap.targetPath, target);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'NEW_APPIMAGE_BINARY');
+    assert.equal(fs.existsSync(staged), false);
+
+    // Reject invalid/relative target paths
+    const bad = replaceLinuxAppImage(target, 'relative/AsterWarden.AppImage');
+    assert.equal(bad.replaced, false);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
