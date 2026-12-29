@@ -3,14 +3,6 @@
 export type ExtraLocale = 'zh-TW' | 'ja' | 'ko' | 'es' | 'fr' | 'de';
 
 export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, string>>> = {
-  " with your platform and app version.": {
-    "zh-TW": "，並請附上您的平台與應用程式版本。",
-    "ja": " にお使いのプラットフォームとアプリバージョンを添えてご連絡ください。",
-    "ko": "에 플랫폼과 앱 버전을 함께 적어 보내주세요.",
-    "es": " indicando tu plataforma y versión de la aplicación.",
-    "fr": " en précisant votre plateforme et la version de l'application.",
-    "de": " unter Angabe Ihrer Plattform und App-Version."
-  },
   "0x... / WIF / Base58 Private Key": {
     "zh-TW": "0x... / WIF / Base58 私鑰",
     "ja": "0x... / WIF / Base58 秘密鍵",
@@ -739,21 +731,21 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Extension",
     "de": "Erweiterung"
   },
-  "FIDO CXP & Portability: ": {
-    "zh-TW": "FIDO CXP 與多格式遷移：",
-    "ja": "FIDO CXP ＆ ポータビリティ: ",
-    "ko": "FIDO CXP 및 이식성: ",
-    "es": "FIDO CXP y portabilidad: ",
-    "fr": "FIDO CXP et portabilité : ",
-    "de": "FIDO CXP & Portabilität: "
+  "Multi-Format Portability: ": {
+    "zh-TW": "多格式無損遷移：",
+    "ja": "マルチフォーマット移行：",
+    "ko": "다중 포맷 무손실 마이그레이션: ",
+    "es": "Portabilidad multiformato: ",
+    "fr": "Portabilité multiformat : ",
+    "de": "Multiformat-Portabilität: "
   },
-  "FIDO CXP Protocol & Multi-Format Portability": {
-    "zh-TW": "FIDO CXP 協定與多格式無損遷移",
-    "ja": "FIDO CXP プロトコル ＆ マルチフォーマット移行",
-    "ko": "FIDO CXP 프로토콜 및 다중 포맷 이식성",
-    "es": "Protocolo FIDO CXP y portabilidad multiformato",
-    "fr": "Protocole FIDO CXP et portabilité multiformat",
-    "de": "FIDO CXP-Protokoll & Multiformat-Portabilität"
+  "Multi-Format Lossless Portability & FIDO CXF (Android 14+)": {
+    "zh-TW": "多格式無損遷移與 FIDO CXF（Android 14+）",
+    "ja": "マルチフォーマット無損失移行 ＆ FIDO CXF（Android 14+）",
+    "ko": "다중 포맷 무손실 이식성 및 FIDO CXF (Android 14+)",
+    "es": "Portabilidad multiformato sin pérdida y FIDO CXF (Android 14+)",
+    "fr": "Portabilité multiformat sans perte et FIDO CXF (Android 14+)",
+    "de": "Verlustfreie Multiformat-Portabilität & FIDO CXF (Android 14+)"
   },
   "Full Security Spec": {
     "zh-TW": "完整安全規範",
@@ -763,13 +755,45 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Spécification de sécurité complète",
     "de": "Vollständige Sicherheitsspezifikation"
   },
-  "Full support for 10 Smart Templates, Custom Templates, Argon2id generator, Send, and CXP/.1pux export.": {
-    "zh-TW": "完整支援 10 種智慧範本、自訂範本、Argon2id 產生器、Send 及 CXP/.1pux 匯出。",
-    "ja": "10 種のスマートテンプレート、カスタムテンプレート、Argon2id ジェネレーター、Send、CXP/.1pux エクスポートに完全対応。",
-    "ko": "10가지 스마트 템플릿, 사용자 지정 템플릿, Argon2id 생성기, Send 및 CXP/.1pux 내보내기를 완벽하게 지원합니다.",
-    "es": "Soporte completo para 10 plantillas inteligentes, plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
-    "fr": "Prise en charge complète de 10 modèles intelligents, modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
-    "de": "Volle Unterstützung für 10 Smart-Vorlagen, benutzerdefinierte Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
+  "FIDO CXF (Android 14+) & Local Derivation": {
+    "zh-TW": "FIDO CXF（Android 14+）與離線衍生",
+    "ja": "FIDO CXF（Android 14+）＆ ローカル導出",
+    "ko": "FIDO CXF (Android 14+) 및 로컬 파생",
+    "es": "FIDO CXF (Android 14+) y derivación local",
+    "fr": "FIDO CXF (Android 14+) et dérivation locale",
+    "de": "FIDO CXF (Android 14+) & lokale Ableitung"
+  },
+  "Supports FIDO CXF (Credential Exchange Format) JSON import/export on Android 14+ (API 34+)—OS-level FIDO CXP is not supported by all operating systems—alongside strictly offline RFC 6238 TOTP and BIP-39 / BIP-32 / SLIP-0010 wallet derivation.": {
+    "zh-TW": "在支援系統級憑證交換的 Android 14+ (API 34+) 上支援 FIDO CXF (Credential Exchange Format) JSON 匯入匯出（註：FIDO CXP 並非所有作業系統皆支援）；同時全程本機離線計算 RFC 6238 TOTP 與 BIP-39 / BIP-32 / SLIP-0010 錢包衍生。",
+    "ja": "OS レベルの認証情報交換に対応する Android 14+（API 34+）で FIDO CXF（Credential Exchange Format）JSON の入出力に対応（注：FIDO CXP はすべての OS でサポートされているわけではありません）。あわせて RFC 6238 TOTP および BIP-39 / BIP-32 / SLIP-0010 ウォレット導出を完全にローカル・オフラインで計算します。",
+    "ko": "OS 수준 자격 증명 교환을 지원하는 Android 14+(API 34+)에서 FIDO CXF(Credential Exchange Format) JSON 가져오기/내보내기를 지원하며(참고: FIDO CXP는 모든 운영체제에서 지원되지 않습니다), RFC 6238 TOTP 및 BIP-39 / BIP-32 / SLIP-0010 지갑 파생을 전 과정 로컬 오프라인으로 계산합니다.",
+    "es": "Admite importación y exportación JSON de FIDO CXF (Credential Exchange Format) en Android 14+ (API 34+) —el protocolo FIDO CXP a nivel de SO no está disponible en todos los sistemas operativos—, junto con TOTP RFC 6238 y derivación de billeteras BIP-39 / BIP-32 / SLIP-0010 estrictamente sin conexión.",
+    "fr": "Prend en charge l'import/export JSON FIDO CXF (Credential Exchange Format) sur Android 14+ (API 34+) — le protocole FIDO CXP au niveau du système n'étant pas pris en charge par tous les OS — ainsi que le TOTP RFC 6238 et la dérivation de portefeuilles BIP-39 / BIP-32 / SLIP-0010 strictement hors ligne.",
+    "de": "Unterstützt den JSON-Import/-Export per FIDO CXF (Credential Exchange Format) auf Android 14+ (API 34+) – FIDO CXP auf Betriebssystemebene wird nicht von allen Systemen unterstützt – sowie strikt lokale Offline-Berechnung von RFC-6238-TOTP und BIP-39-/BIP-32-/SLIP-0010-Wallets."
+  },
+  "GitHub Issues": {
+    "zh-TW": "提交 Issue",
+    "ja": "Issue を作成",
+    "ko": "Issue 등록",
+    "es": "GitHub Issues",
+    "fr": "GitHub Issues",
+    "de": "GitHub Issues"
+  },
+  "Pull Requests": {
+    "zh-TW": "提交 PR",
+    "ja": "Pull Request を送信",
+    "ko": "Pull Request 제출",
+    "es": "Pull Requests",
+    "fr": "Pull Requests",
+    "de": "Pull Requests"
+  },
+  "GitHub Security Advisories": {
+    "zh-TW": "GitHub Security Advisories",
+    "ja": "GitHub Security Advisories",
+    "ko": "GitHub Security Advisories",
+    "es": "GitHub Security Advisories",
+    "fr": "GitHub Security Advisories",
+    "de": "GitHub Security Advisories"
   },
   "GitHub Releases": {
     "zh-TW": "GitHub Releases",
@@ -835,13 +859,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Immédiatement (à la fermeture)",
     "de": "Sofort (beim Schließen)"
   },
-  "Import/export via FIDO CXP, 1Password .1pux, Bitwarden JSON, and CSV.": {
-    "zh-TW": "支援透過 FIDO CXP、1Password .1pux、Bitwarden JSON 與 CSV 匯入及匯出。",
-    "ja": "FIDO CXP、1Password .1pux、Bitwarden JSON、CSV でのインポート・エクスポートに対応。",
-    "ko": "FIDO CXP, 1Password .1pux, Bitwarden JSON 및 CSV를 통한 가져오기/내보내기를 지원합니다.",
-    "es": "Importa y exporta mediante FIDO CXP, 1Password .1pux, Bitwarden JSON y CSV.",
-    "fr": "Importation/exportation via FIDO CXP, 1Password .1pux, Bitwarden JSON et CSV.",
-    "de": "Import/Export über FIDO CXP, 1Password .1pux, Bitwarden JSON und CSV."
+  "Import/export via Bitwarden encrypted/plain JSON, 1Password (.1pux / CSV), Bitwarden CSV, and Chrome CSV.": {
+    "zh-TW": "支援 Bitwarden 加密/明文 JSON、1Password (.1pux / CSV)、Bitwarden CSV 與 Chrome CSV 匯入匯出。",
+    "ja": "Bitwarden 暗号化/平文 JSON、1Password（.1pux / CSV）、Bitwarden CSV、Chrome CSV のインポート・エクスポートに対応。",
+    "ko": "Bitwarden 암호화/평문 JSON, 1Password(.1pux / CSV), Bitwarden CSV, Chrome CSV 가져오기 및 내보내기를 지원합니다.",
+    "es": "Importa y exporta mediante Bitwarden JSON cifrado/plano, 1Password (.1pux / CSV), Bitwarden CSV y Chrome CSV.",
+    "fr": "Importation/exportation via Bitwarden JSON chiffré/clair, 1Password (.1pux / CSV), Bitwarden CSV et Chrome CSV.",
+    "de": "Import/Export über verschlüsseltes/unverschlüsseltes Bitwarden JSON, 1Password (.1pux / CSV), Bitwarden CSV und Chrome CSV."
   },
   "Isolated Rust Core": {
     "zh-TW": "Rust 隔離核心",
@@ -963,21 +987,21 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Chiffrement de compte Bitwarden V1 & V2 natif",
     "de": "Native Bitwarden-Kontoverschlüsselung V1 & V2"
   },
-  "Native Compose + Rust FFI · Autofill, Passkeys & CXP": {
-    "zh-TW": "原生 Compose + Rust FFI · 自動填入、Passkeys 與 CXP",
-    "ja": "ネイティブ Compose + Rust FFI · 自動入力、Passkey ＆ CXP",
-    "ko": "네이티브 Compose + Rust FFI · 자동 완성, Passkeys 및 CXP",
-    "es": "Compose nativo + Rust FFI · Autocompletado, Passkeys y CXP",
-    "fr": "Compose natif + Rust FFI · Remplissage auto, Passkeys et CXP",
-    "de": "Natives Compose + Rust FFI · Autofill, Passkeys & CXP"
+  "Native Compose + Rust FFI · Autofill, Passkeys & FIDO CXF (Android 14+)": {
+    "zh-TW": "原生 Jetpack Compose + Rust FFI · 自動填入、Passkeys 與 FIDO CXF (Android 14+)",
+    "ja": "ネイティブ Compose + Rust FFI · 自動入力、Passkey ＆ FIDO CXF (Android 14+)",
+    "ko": "네이티브 Compose + Rust FFI · 자동 완성, Passkeys 및 FIDO CXF (Android 14+)",
+    "es": "Compose nativo + Rust FFI · Autocompletado, Passkeys y FIDO CXF (Android 14+)",
+    "fr": "Compose natif + Rust FFI · Remplissage auto, Passkeys et FIDO CXF (Android 14+)",
+    "de": "Natives Compose + Rust FFI · Autofill, Passkeys & FIDO CXF (Android 14+)"
   },
-  "Native Jetpack Compose + Rust FFI (JNI) · Android Keystore biometrics · System Autofill & Passkeys · CXP / .1pux / Bitwarden export": {
-    "zh-TW": "原生 Jetpack Compose + Rust FFI (JNI) · Android Keystore 生物辨識 · 系統自動填入與 Passkeys · 支援 CXP / .1pux / Bitwarden 匯出",
-    "ja": "ネイティブ Jetpack Compose + Rust FFI (JNI) · Android Keystore 生体認証 · システム自動入力 ＆ Passkey · CXP / .1pux / Bitwarden エクスポート",
-    "ko": "네이티브 Jetpack Compose + Rust FFI (JNI) · Android Keystore 생체 인식 · 시스템 자동 완성 및 Passkeys · CXP / .1pux / Bitwarden 내보내기",
-    "es": "Jetpack Compose nativo + Rust FFI (JNI) · Biometría Android Keystore · Autocompletado del sistema y Passkeys · Exportación CXP / .1pux / Bitwarden",
-    "fr": "Jetpack Compose natif + Rust FFI (JNI) · Biométrie Android Keystore · Remplissage auto système et Passkeys · Export CXP / .1pux / Bitwarden",
-    "de": "Natives Jetpack Compose + Rust FFI (JNI) · Android Keystore-Biometrie · System-Autofill & Passkeys · CXP / .1pux / Bitwarden-Export"
+  "Native Jetpack Compose + Rust FFI (JNI) · Android Keystore biometrics · System Autofill & Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)": {
+    "zh-TW": "原生 Jetpack Compose + Rust FFI (JNI) · Android Keystore 硬體生物辨識 · 系統自動填入與 Passkeys · 支援 Bitwarden JSON / .1pux / FIDO CXF (Android 14+)",
+    "ja": "ネイティブ Jetpack Compose + Rust FFI (JNI) · Android Keystore 生体認証 · システム自動入力 ＆ Passkey · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)",
+    "ko": "네이티브 Jetpack Compose + Rust FFI (JNI) · Android Keystore 생체 인식 · 시스템 자동 완성 및 Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)",
+    "es": "Jetpack Compose nativo + Rust FFI (JNI) · Biometría Android Keystore · Autocompletado del sistema y Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)",
+    "fr": "Jetpack Compose natif + Rust FFI (JNI) · Biométrie Android Keystore · Remplissage auto système et Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)",
+    "de": "Natives Jetpack Compose + Rust FFI (JNI) · Android Keystore-Biometrie · System-Autofill & Passkeys · Bitwarden JSON / .1pux / FIDO CXF (Android 14+)"
   },
   "Native Rust CLI · aw": {
     "zh-TW": "原生 Rust 命令列 · aw",
@@ -1203,21 +1227,21 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Cœur Rust isolé par processus, bâti sur la cryptographie Bitwarden.",
     "de": "Prozessisolierter Rust-Kern, aufgebaut auf Bitwarden-Kryptografie."
   },
-  "Real commands for all 19 aw CLI subcommands, built-in OpenSSH Agent, Argon2id generator, FIDO CXP portability, Send, Organizations, and browser Passkeys.": {
-    "zh-TW": "涵蓋全部 19 個 aw CLI 子命令實戰指令、內建 OpenSSH Agent、Argon2id 產生器、FIDO CXP 遷移、Send、組織及瀏覽器 Passkey 設定。",
-    "ja": "全 19 種の aw CLI サブコマンドの実例、内蔵 OpenSSH Agent、Argon2id ジェネレーター、FIDO CXP 移行、Send、組織機能、ブラウザ Passkey を網羅。",
-    "ko": "19개 aw CLI 하위 명령어 실전 예제, 내장 OpenSSH Agent, Argon2id 생성기, FIDO CXP 이식성, Send, 조직 및 브라우저 Passkey 안내.",
-    "es": "Comandos reales para los 19 subcomandos de aw CLI, OpenSSH Agent integrado, generador Argon2id, portabilidad FIDO CXP, Send, Organizaciones y Passkeys en navegador.",
-    "fr": "Commandes réelles pour les 19 sous-commandes aw CLI, OpenSSH Agent intégré, générateur Argon2id, portabilité FIDO CXP, Send, Organisations et Passkeys navigateur.",
-    "de": "Echte Befehle für alle 19 aw CLI-Unterbefehle, integrierten OpenSSH Agent, Argon2id-Generator, FIDO CXP-Portabilität, Send, Organisationen und Browser-Passkeys."
+  "Real commands for all 19 aw CLI subcommands, built-in OpenSSH Agent, Argon2id generator, multi-format portability, Send, Organizations, and browser Passkeys.": {
+    "zh-TW": "涵蓋全部 19 個 aw CLI 子命令實戰指令、內建 OpenSSH Agent、Argon2id 產生器、多格式資料遷移、Send、組織及瀏覽器 Passkey 設定。",
+    "ja": "全 19 種の aw CLI サブコマンドの実例、内蔵 OpenSSH Agent、Argon2id ジェネレーター、マルチフォーマット移行、Send、組織機能、ブラウザ Passkey を網羅。",
+    "ko": "19개 aw CLI 하위 명령어 실전 예제, 내장 OpenSSH Agent, Argon2id 생성기, 다중 포맷 데이터 마이그레이션, Send, 조직 및 브라우저 Passkey 안내.",
+    "es": "Comandos reales para los 19 subcomandos de aw CLI, OpenSSH Agent integrado, generador Argon2id, portabilidad multiformato, Send, Organizaciones y Passkeys en navegador.",
+    "fr": "Commandes réelles pour les 19 sous-commandes aw CLI, OpenSSH Agent intégré, générateur Argon2id, portabilité multiformat, Send, Organisations et Passkeys navigateur.",
+    "de": "Echte Befehle für alle 19 aw CLI-Unterbefehle, integrierten OpenSSH Agent, Argon2id-Generator, Multiformat-Portabilität, Send, Organisationen und Browser-Passkeys."
   },
-  "Report security findings privately via ": {
-    "zh-TW": "如發現安全漏洞，請私下聯絡：",
-    "ja": "セキュリティ上の問題は以下の窓口へ非公開でご報告ください：",
-    "ko": "보안 취약점을 발견하신 경우 다음 경로로 비공개 제보해 주세요: ",
-    "es": "Informa hallazgos de seguridad de forma privada mediante ",
-    "fr": "Signalez toute faille de sécurité en privé via ",
-    "de": "Melden Sie Sicherheitsfunde vertraulich über "
+  "Report security findings privately via GitHub Security Advisories or submit a fix PR: ": {
+    "zh-TW": "如發現安全隱患，請透過 GitHub Security Advisories 私下提交安全報告，或提交修復 PR：",
+    "ja": "セキュリティ上の問題を発見された場合は、GitHub Security Advisories から非公開でご報告いただくか、修正 PR をご提出ください：",
+    "ko": "보안 취약점을 발견하신 경우 GitHub Security Advisories로 비공개 제보하거나 수정 PR을 제출해 주세요: ",
+    "es": "Informa hallazgos de seguridad de forma privada en GitHub Security Advisories o envía un PR con la corrección: ",
+    "fr": "Signalez toute faille de sécurité en privé via GitHub Security Advisories ou proposez un correctif par PR : ",
+    "de": "Melden Sie Sicherheitsfunde vertraulich über GitHub Security Advisories oder reichen Sie einen Fix als PR ein: "
   },
   "Resizable 3-column workspace · Nested Organization collections · 2FA/Passkeys · OpenSSH Agent · Quick Access": {
     "zh-TW": "可調式三欄工作區 · 組織巢狀集合 · 2FA / Passkeys · OpenSSH Agent · 快速存取",
@@ -1355,13 +1379,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Mnémonique BIP-39 en anglais séparé par des espaces",
     "de": "Durch Leerzeichen getrennte englische BIP-39-Mnemonik"
   },
-  "Still need help? ": {
-    "zh-TW": "仍需要協助嗎？",
-    "ja": "さらにサポートが必要ですか？ ",
-    "ko": "추가 도움이 필요하신가요? ",
-    "es": "¿Sigues necesitando ayuda? ",
-    "fr": "Besoin d'aide supplémentaire ? ",
-    "de": "Benötigen Sie noch Hilfe? "
+  "Still need help or want to contribute a fix? Open a GitHub Issue or Pull Request with your platform and app version: ": {
+    "zh-TW": "仍需進一步協助或有改進建議？歡迎前往 GitHub 提交 Issue 或 PR（請附上平台與版本號）：",
+    "ja": "さらにサポートが必要な場合や改善提案がある場合は、プラットフォームとバージョンを添えて GitHub から Issue または PR をお寄せください：",
+    "ko": "추가 도움이 필요하거나 개선 사항을 제안하고 싶으신가요? 플랫폼과 앱 버전을 함께 적어 GitHub에서 Issue나 PR을 등록해 주세요: ",
+    "es": "¿Necesitas más ayuda o quieres aportar una mejora? Abre un Issue o Pull Request en GitHub indicando tu plataforma y versión: ",
+    "fr": "Besoin d'aide supplémentaire ou envie de proposer un correctif ? Ouvrez une Issue ou une Pull Request sur GitHub en précisant votre plateforme et votre version : ",
+    "de": "Benötigen Sie weitere Hilfe oder möchten Sie eine Verbesserung beitragen? Öffnen Sie ein GitHub Issue oder einen Pull Request mit Ihrer Plattform und App-Version: "
   },
   "Store Compliance & Legal": {
     "zh-TW": "商店合規與法律條款",
@@ -1403,13 +1427,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Assistance et FAQ — Aster Warden",
     "de": "Support & FAQ — Aster Warden"
   },
-  "Supports FIDO Credential Exchange Protocol (CXP / CXF) alongside 1Password (.1pux), Bitwarden encrypted/plain JSON, CSV, and Chrome CSV for seamless migration.": {
-    "zh-TW": "支援 FIDO Credential Exchange Protocol (CXP / CXF)，並相容 1Password (.1pux)、Bitwarden 加密/明文 JSON、CSV 與 Chrome CSV，實現無縫遷移。",
-    "ja": "FIDO Credential Exchange Protocol (CXP / CXF) に加え、1Password (.1pux)、Bitwarden 暗号化/平文 JSON、CSV、Chrome CSV に対応し、シームレスな移行を実現します。",
-    "ko": "FIDO Credential Exchange Protocol(CXP / CXF)과 함께 1Password(.1pux), Bitwarden 암호화/평문 JSON, CSV, Chrome CSV를 지원해 원활한 마이그레이션이 가능합니다.",
-    "es": "Admite FIDO Credential Exchange Protocol (CXP / CXF) junto con 1Password (.1pux), JSON cifrado/plano de Bitwarden, CSV y Chrome CSV para una migración fluida.",
-    "fr": "Prend en charge le protocole FIDO Credential Exchange (CXP / CXF) ainsi que 1Password (.1pux), JSON chiffré/en clair Bitwarden, CSV et Chrome CSV pour une migration fluide.",
-    "de": "Unterstützt FIDO Credential Exchange Protocol (CXP / CXF) sowie 1Password (.1pux), verschlüsseltes/unverschlüsseltes Bitwarden JSON, CSV und Chrome CSV für nahtlose Migration."
+  "Cross-platform migration via Bitwarden encrypted/plain JSON, 1Password (.1pux / CSV), Bitwarden CSV, and Chrome CSV on Desktop & Android. Because OS-level FIDO CXP is not supported on all operating systems, FIDO CXF JSON exchange is provided on Android 14+ (API 34+).": {
+    "zh-TW": "桌面版與 Android 全面支援 Bitwarden 加密/明文 JSON、1Password (.1pux / CSV)、Bitwarden CSV 與 Chrome CSV 無損遷移；因系統級 FIDO CXP 並非所有作業系統都支援，我們在 Android 14+ (API 34+) 上額外提供 FIDO CXF JSON 匯入匯出。",
+    "ja": "デスクトップおよび Android で Bitwarden 暗号化/平文 JSON、1Password（.1pux / CSV）、Bitwarden CSV、Chrome CSV による無損失移行に対応。OS レベルの FIDO CXP はすべての OS で利用できないため、Android 14+（API 34+）では FIDO CXF JSON の入出力も追加提供しています。",
+    "ko": "데스크톱과 Android 모두에서 Bitwarden 암호화/평문 JSON, 1Password(.1pux / CSV), Bitwarden CSV, Chrome CSV 무손실 마이그레이션을 지원합니다. OS 수준의 FIDO CXP는 모든 운영체제에서 지원되지 않으므로 Android 14+(API 34+)에서 FIDO CXF JSON 가져오기/내보내기를 추가로 제공합니다.",
+    "es": "Migración multiplataforma mediante Bitwarden JSON cifrado/plano, 1Password (.1pux / CSV), Bitwarden CSV y Chrome CSV en Escritorio y Android. Dado que FIDO CXP a nivel de SO no es compatible con todos los sistemas operativos, ofrecemos intercambio JSON FIDO CXF en Android 14+ (API 34+).",
+    "fr": "Migration multiplateforme via Bitwarden JSON chiffré/clair, 1Password (.1pux / CSV), Bitwarden CSV et Chrome CSV sur Bureau et Android. Comme FIDO CXP au niveau du système n'est pas pris en charge par tous les OS, l'échange JSON FIDO CXF est proposé sur Android 14+ (API 34+).",
+    "de": "Plattformübergreifende Migration per verschlüsseltem/unverschlüsseltem Bitwarden JSON, 1Password (.1pux / CSV), Bitwarden CSV und Chrome CSV auf Desktop & Android. Da FIDO CXP auf Betriebssystemebene nicht überall verfügbar ist, steht auf Android 14+ (API 34+) zusätzlich der FIDO-CXF-JSON-Austausch bereit."
   },
   "Switch client platform": {
     "zh-TW": "切換用戶端平台",
@@ -1675,13 +1699,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Cliquez sur un modèle pour comparer la vue structurée d'Aster Warden au DTO Bitwarden standard. Inclut 10 modèles intégrés (portefeuilles BIP-39 & signature de code) et des modèles personnalisés synchronisés.",
     "de": "Klicke auf eine Vorlage, um die strukturierte Ansicht mit dem Standard-Bitwarden-DTO zu vergleichen. Enthält 10 integrierte Vorlagen (inkl. BIP-39-Wallets & Code-Signierung) plus synchronisierte eigene Vorlagen."
   },
-  "Full support for 10 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and CXP/.1pux export.": {
-    "zh-TW": "完整支援 10 大範本（含程式碼簽章憑證）、自訂範本、Argon2id 產生器、文字/檔案 Send 與 CXP / .1pux 匯出。",
-    "ja": "10種類のスマートテンプレート（コード署名含む）、カスタムテンプレート、Argon2id 生成器、Send、CXP/.1pux エクスポートに完全対応。",
-    "ko": "10가지 스마트 템플릿(코드 서명 포함), 사용자 지정 템플릿, Argon2id 생성기, Send 및 CXP/.1pux 내보내기를 완벽 지원합니다.",
-    "es": "Soporte completo para 10 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación CXP/.1pux.",
-    "fr": "Prise en charge complète de 10 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export CXP/.1pux.",
-    "de": "Volle Unterstützung für 10 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send und CXP/.1pux-Export."
+  "Full support for 10 Smart Templates (including Code Signing), Custom Templates, Argon2id generator, Send, and Bitwarden JSON / .1pux / FIDO CXF (Android 14+) export.": {
+    "zh-TW": "完整支援 10 大範本（含程式碼簽章憑證）、自訂範本、Argon2id 產生器、文字/檔案 Send，以及 Bitwarden JSON / .1pux / FIDO CXF (Android 14+) 匯出。",
+    "ja": "10 種類のスマートテンプレート（コード署名含む）、カスタムテンプレート、Argon2id 生成器、Send、さらに Bitwarden JSON / .1pux / FIDO CXF (Android 14+) エクスポートに完全対応。",
+    "ko": "10가지 스마트 템플릿(코드 서명 포함), 사용자 지정 템플릿, Argon2id 생성기, Send 및 Bitwarden JSON / .1pux / FIDO CXF (Android 14+) 내보내기를 완벽 지원합니다.",
+    "es": "Soporte completo para 10 plantillas inteligentes (incluida firma de código), plantillas personalizadas, generador Argon2id, Send y exportación Bitwarden JSON / .1pux / FIDO CXF (Android 14+).",
+    "fr": "Prise en charge complète de 10 modèles intelligents (dont signature de code), modèles personnalisés, générateur Argon2id, Send et export Bitwarden JSON / .1pux / FIDO CXF (Android 14+).",
+    "de": "Volle Unterstützung für 10 smarte Vorlagen (inkl. Code-Signierung), eigene Vorlagen, Argon2id-Generator, Send sowie Bitwarden JSON / .1pux / FIDO CXF (Android 14+)-Export."
   },
   "Aster Warden is an open-source password and passkey manager compatible with Bitwarden Cloud and self-hosted Vaultwarden. This policy details what data the clients handle, how local encryption and isolation protect it, and why each platform permission is requested.": {
     "zh-TW": "Aster Warden 是一款開源、相容 Bitwarden 雲端與自託管 Vaultwarden 協定的密碼與通行金鑰管理員。本政策說明各端應用處理的資料範圍、加密與隔離保護方式，以及各平台權限的具體用途。",
@@ -1995,21 +2019,13 @@ export const WEBSITE_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, st
     "fr": "Suppression de compte et de données",
     "de": "Konto- und Datenlöschung"
   },
-  ". For privacy inquiries, ": {
-    "zh-TW": "。如有隱私疑問，可 ",
-    "ja": " をご覧ください。プライバシーに関するお問い合わせは ",
-    "ko": "를 참고하세요. 개인정보 관련 문의는 ",
-    "es": ". Para consultas de privacidad, ",
-    "fr": ". Pour toute question relative à la confidentialité, ",
-    "de": ". Bei Datenschutzfragen "
-  },
-  "contact our privacy desk": {
-    "zh-TW": "點擊顯示聯絡信箱",
-    "ja": "プライバシー窓口のメールを表示",
-    "ko": "개인정보 문의 이메일 보기",
-    "es": "mostrar correo de privacidad",
-    "fr": "afficher l'e-mail de confidentialité",
-    "de": "Datenschutz-E-Mail anzeigen"
+  ". For privacy questions or improvements, contribute via GitHub: ": {
+    "zh-TW": "。如有隱私疑問或改進建議，歡迎透過 GitHub 提交回饋或程式碼貢獻：",
+    "ja": " をご覧ください。プライバシーに関するご質問や改善提案は GitHub からお寄せください：",
+    "ko": "를 참고하세요. 개인정보 관련 문의나 개선 제안은 GitHub에서 남겨 주세요: ",
+    "es": ". Para dudas de privacidad o mejoras, participa en GitHub: ",
+    "fr": ". Pour toute question de confidentialité ou amélioration, contribuez sur GitHub : ",
+    "de": ". Bei Datenschutzfragen oder Verbesserungsvorschlägen nutzen Sie GitHub: "
   },
   ".": {
     "zh-TW": "。",

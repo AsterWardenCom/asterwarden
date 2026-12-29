@@ -2,7 +2,9 @@
 
 > **Open-source Rust password & passkey manager suite — 100% compatible with [Bitwarden](https://bitwarden.com) Cloud and self-hosted [Vaultwarden](https://github.com/dani-garcia/vaultwarden) (Account Encryption V1 & V2).**
 
-**[Website](https://www.asterwarden.com)** · **[中文文档](README.zh-CN.md)** · **[Architecture](ARCHITECTURE.md)** · **[Security Policy](SECURITY.md)** · **[Releases](https://github.com/AsterWardenCom/asterwarden/releases)** · **[License (AGPL-3.0)](LICENSE)**
+**[Website](https://www.asterwarden.com)** · **[Architecture](ARCHITECTURE.md)** · **[Security Policy](SECURITY.md)** · **[Releases](https://github.com/AsterWardenCom/asterwarden/releases)** · **[License (AGPL-3.0)](LICENSE)**
+
+**English** · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
 ---
 
@@ -22,7 +24,7 @@ Aster Warden natively implements both Bitwarden account encryption protocols and
 | Protocol / Capability | Support Status |
 | :--- | :--- |
 | **Account Encryption V1** (`PBKDF2-SHA256` / `Argon2id` + `AES-256-CBC` + `HMAC-SHA256`) | Full bidirectional read/write |
-| **Account Encryption V2** (`COSE_Key` / `XAES-256-GCM` + `CoseEncrypt0`) | Full bidirectional read/write across all 5 native cipher types, templates, folders & organizations |
+| **Account Encryption V2** (`COSE_Key` / `XAES-256-GCM` + `CoseEncrypt0`) | Full bidirectional read/write across all 5 native cipher types, templates, encrypted attachments, folders, organizations, biometric/PIN unlock & Login with Device |
 | **Native Cipher Types** | Login (TOTP + Passkeys), Payment Card, Identity, Secure Note, SSH Key |
 | **Organizations & Collections** | Full nested collection tree, item assignment & collection filtering |
 | **Encrypted Send** | End-to-end encrypted Text & File Sends |
@@ -47,9 +49,9 @@ Aster Warden natively implements both Bitwarden account encryption protocols and
 
 | Client | Stack | Key Capabilities |
 | :--- | :--- | :--- |
-| **Desktop** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 3-pane virtualized vault, Quick Access global hotkey, built-in **OpenSSH Agent** (approval prompt per signature), **Desktop Biometric Bridge** for Chrome/Edge, bundled **`aw` CLI** with automatic/one-click PATH setup, 8-language UI, SHA-256 verified update checker |
-| **Browser Extension** (`apps/extension`) | Manifest V3 + React + `@noble/*` | Virtualized vault list, on-demand inline autofill, **WebAuthn Passkey creation & sign-in**, live RFC 6238 TOTP ring, Argon2id PHC generator, Desktop biometric unlock via Native Messaging, Encrypted Send, 8-language UI |
-| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | System Autofill Service (6-mode URI matching), **Android 14+ Credential Manager** (Passwords & Passkeys Get/Create), monotonic-clock auto-lock in Rust FFI, Hardware BiometricPrompt, **FIDO CXP** & Encrypted JSON import/export, 8-language UI, full V1/V2 & organization support |
+| **Desktop** (`apps/desktop`) | Electron + React + Rust `asterwarden-engine` | 3-pane virtualized vault, Quick Access global hotkey, built-in **OpenSSH Agent** (per-key toggle, `.pub` export, SSH Config generator & approval chime), **Desktop ↔ Extension bidirectional sync & biometric bridge** (V1/V2), bundled **`aw` CLI** with one-click PATH setup, 8-language UI, SHA-256 verified update checker |
+| **Browser Extension** (`apps/extension`) | Manifest V3 + React + `@noble/*` | Virtualized vault list, on-demand inline autofill, **WebAuthn Passkey creation & sign-in**, live RFC 6238 TOTP ring, Argon2id PHC generator, **live Desktop ↔ Extension sync & biometric unlock** (V1/V2 via Native Messaging), Encrypted Attachments & Send, 8-language UI |
+| **Android** (`apps/android`) | Kotlin + Jetpack Compose + Rust JNI (`crates/mobile-ffi`) | System Autofill Service (6-mode URI matching), **Android 14+ Credential Manager** (Passwords & Passkeys Get/Create), monotonic-clock auto-lock in Rust FFI, Hardware BiometricPrompt & Argon2id local PIN (V1/V2), **FIDO CXF (Android 14+)** & Encrypted JSON import/export, 8-language UI, full V1/V2 & organization support |
 | **Native CLI** (`crates/cli` → `aw`) | Pure Rust binary | 19 subcommands (`status`, `login`, `sync`, `list`, `get`, `run`, `wallet`, `totp`, `gen`, `send`, `export`, etc.) with V1 & V2 read/write parity; auto-connects to unlocked Desktop via 256-bit authenticated local IPC or runs standalone in headless servers/CI; `aw run --env-file .env -- <cmd>` injects `aw://<item>/<field>` strictly in child process memory |
 
 ### Extended Templates, Crypto Wallet & Generators
@@ -57,7 +59,7 @@ Aster Warden natively implements both Bitwarden account encryption protocols and
 - **Local BIP-39 Crypto Wallet Generator**: Offline 12/24-word mnemonic & keypair derivation for **EVM** (Ethereum/L2s), **Solana**, and **Bitcoin** (Native SegWit Bech32) with hidden private keys/mnemonics.
 - **Unified Generators**: High-entropy random passwords, EFF passphrases, PINs, usernames, and **Argon2id PHC verifier hashes** with configurable memory (`m`), iterations (`t`), parallelism (`p`), key length, and salt length.
 - **8-Language Localization**: Native UI support for English, Spanish, French, German, Simplified Chinese, Traditional Chinese, Korean, and Japanese across Desktop, Browser Extension, Android, and Website (with automatic OS language detection and English fallback).
-- **Open Portability**: Lossless round-trip import and export for **Bitwarden Encrypted/Plain JSON** (preserving URI match rules, all 4 custom field types & linked IDs, folders, archived status, password history, and full identity fields), **FIDO CXP**, **Bitwarden CSV**, **1Password (`.1pux` / CSV)**, and **Chrome CSV**.
+- **Open Portability**: Cross-platform lossless round-trip import and export for **Bitwarden Encrypted/Plain JSON** (preserving URI match rules, all 4 custom field types & linked IDs, folders, archived status, password history, and full identity fields), **1Password (`.1pux` / CSV)**, **Bitwarden CSV**, and **Chrome CSV** on Desktop & Android, plus **FIDO CXF JSON on Android 14+ (API 34+)** (note: OS-level FIDO CXP depends on operating system support and is not available on all platforms).
 
 ---
 
@@ -66,7 +68,7 @@ Aster Warden natively implements both Bitwarden account encryption protocols and
 ```text
 asterwarden/
 ├── crates/
-│   ├── core/            # Rust zero-knowledge engine (V1 & V2 crypto, SQLite WAL, SignalR, templates, wallets, CXP)
+│   ├── core/            # Rust zero-knowledge engine (V1 & V2 crypto, SQLite WAL, SignalR, templates, wallets, CXF)
 │   ├── ipc/             # Authenticated local loopback IPC bridge (256-bit session token, constant-time verify)
 │   ├── engine/          # Standalone Rust daemon for Desktop (JSON-RPC stdio + IPC + OpenSSH Agent + Native Messaging)
 │   ├── cli/             # `aw` native Rust CLI binary

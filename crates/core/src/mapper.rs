@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use zeroize::Zeroize;
 
 use crate::crypto::{
-    decrypt_bytes, decrypt_string, encrypt_string, rsa_decrypt, CryptoError, SymmetricKey,
+    decrypt_bytes_authenticated, decrypt_string, encrypt_string, rsa_decrypt, CryptoError,
+    SymmetricKey,
 };
 use crate::send::decrypt_send;
 use crate::types::{
@@ -35,7 +36,7 @@ pub fn build_key_ring(user_key: SymmetricKey, sync: &SyncResponse) -> KeyRing {
     let mut org_keys = HashMap::new();
 
     if let (Some(enc_priv), Some(orgs)) = (&sync.profile.private_key, &sync.profile.organizations) {
-        if let Ok(mut pkcs8) = decrypt_bytes(enc_priv, &user_key) {
+        if let Ok(mut pkcs8) = decrypt_bytes_authenticated(enc_priv, &user_key) {
             for org in orgs {
                 if !org.enabled {
                     continue;
@@ -56,14 +57,14 @@ pub fn build_key_ring(user_key: SymmetricKey, sync: &SyncResponse) -> KeyRing {
     KeyRing { user_key, org_keys }
 }
 
-fn resolve_cipher_key(raw: &RawCipher, ring: &KeyRing) -> Option<SymmetricKey> {
+pub(crate) fn resolve_cipher_key(raw: &RawCipher, ring: &KeyRing) -> Option<SymmetricKey> {
     let base = match &raw.organization_id {
         Some(oid) => ring.org_keys.get(oid)?,
         None => &ring.user_key,
     };
 
     if let Some(enc_cipher_key) = &raw.key {
-        let mut raw_bytes = decrypt_bytes(enc_cipher_key, base).ok()?;
+        let mut raw_bytes = decrypt_bytes_authenticated(enc_cipher_key, base).ok()?;
         let ck = SymmetricKey::from_bytes(&raw_bytes).ok();
         raw_bytes.zeroize();
         ck
@@ -372,14 +373,23 @@ pub fn encrypt_cipher_request(
     ring: &KeyRing,
     existing_raw: Option<&RawCipher>,
 ) -> Result<serde_json::Value, CryptoError> {
-    let key = match existing_raw.and_then(|r| resolve_cipher_key(r, ring)) {
-        Some(k) => k,
+    if let Some(oid) = &item.organization_id {
+        if !ring.org_keys.contains_key(oid) {
+            return Err(CryptoError::InvalidFormat(
+                "缺少目标组织的加密密钥".into(),
+            ));
+        }
+    }
+    let key = match existing_raw {
+        Some(r) => resolve_cipher_key(r, ring).ok_or_else(|| {
+            CryptoError::InvalidFormat(
+                "无法解析目标条目密钥（缺少组织密钥或条目密钥损坏）".into(),
+            )
+        })?,
         None => match &item.organization_id {
-            Some(oid) => ring
-                .org_keys
-                .get(oid)
-                .cloned()
-                .unwrap_or_else(|| ring.user_key.clone()),
+            Some(oid) => ring.org_keys.get(oid).cloned().ok_or_else(|| {
+                CryptoError::InvalidFormat("缺少目标组织的加密密钥".into())
+            })?,
             None => ring.user_key.clone(),
         },
     };
@@ -992,5 +1002,103 @@ mod tests {
                 assert_eq!(got.last_used_date, exp.last_used_date);
             }
         }
+    }
+
+    #[test]
+    fn org_cipher_key_resolution_and_encrypt_cipher_request_fail_closed() {
+        use crate::crypto::encrypt_bytes;
+
+        let user_key = SymmetricKey::from_bytes(&[0x11u8; 64]).unwrap();
+        let org_key = SymmetricKey::from_bytes(&[0x22u8; 64]).unwrap();
+        let item_key = SymmetricKey::from_bytes(&[0x33u8; 64]).unwrap();
+        let mut org_keys = HashMap::new();
+        org_keys.insert("org-1".to_string(), org_key.clone());
+        let ring = KeyRing {
+            user_key: user_key.clone(),
+            org_keys,
+        };
+
+        let enc_item_key = encrypt_bytes(&item_key.to_bytes(), &org_key).unwrap();
+        let mut item = VaultItem {
+            id: "org-cipher-1".into(),
+            organization_id: Some("org-1".into()),
+            folder_id: None,
+            collection_ids: vec!["col-1".into()],
+            cipher_type: CipherType::Login,
+            name: "Org Secret".into(),
+            notes: "org note".into(),
+            favorite: false,
+            reprompt: false,
+            login: None,
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+
+        // Raw org cipher with per-cipher key encrypted under org_key
+        let existing_raw = RawCipher {
+            id: "org-cipher-1".into(),
+            organization_id: Some("org-1".into()),
+            folder_id: None,
+            collection_ids: Some(vec!["col-1".into()]),
+            cipher_type: 1,
+            name: encrypt_string("Old Name", &item_key).unwrap(),
+            notes: None,
+            favorite: false,
+            reprompt: 0,
+            key: Some(enc_item_key.clone()),
+            login: None,
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: None,
+            password_history: None,
+            attachments: None,
+            revision_date: None,
+            creation_date: None,
+            deleted_date: None,
+            archived_date: None,
+            edit: Some(true),
+            view_password: Some(true),
+        };
+
+        let resolved = resolve_cipher_key(&existing_raw, &ring).unwrap();
+        assert_eq!(resolved.to_bytes(), item_key.to_bytes());
+
+        // Edit encrypts under per-cipher key (not user_key) and preserves wrapped key
+        let mut req = encrypt_cipher_request(&item, &ring, Some(&existing_raw)).unwrap();
+        req["id"] = serde_json::json!("org-cipher-1");
+        let updated_raw: RawCipher = serde_json::from_value(req).unwrap();
+        assert_eq!(updated_raw.key.as_deref(), Some(enc_item_key.as_str()));
+        assert!(decrypt_string(Some(&updated_raw.name), &user_key).is_err());
+        assert_eq!(
+            decrypt_string(Some(&updated_raw.name), &item_key).unwrap(),
+            "Org Secret"
+        );
+
+        // Corrupted per-cipher key MUST fail closed (never fall back to user_key or org_key)
+        let mut bad_key_raw = existing_raw.clone();
+        bad_key_raw.key = Some("2.corrupted|key|mac".into());
+        assert!(resolve_cipher_key(&bad_key_raw, &ring).is_none());
+        assert!(encrypt_cipher_request(&item, &ring, Some(&bad_key_raw)).is_err());
+
+        // Missing org_key MUST fail closed (both with existing_raw and with None)
+        let empty_ring = KeyRing {
+            user_key,
+            org_keys: HashMap::new(),
+        };
+        assert!(resolve_cipher_key(&existing_raw, &empty_ring).is_none());
+        assert!(encrypt_cipher_request(&item, &empty_ring, Some(&existing_raw)).is_err());
+        assert!(encrypt_cipher_request(&item, &empty_ring, None).is_err());
+        item.organization_id = Some("org-missing".into());
+        assert!(encrypt_cipher_request(&item, &ring, None).is_err());
     }
 }

@@ -19,9 +19,13 @@ if (-not $ndkVer) { throw "Valid Android NDK with clang.exe not found under $ndk
 $toolchain = Join-Path $ndkRoot "$ndkVer\toolchains\llvm\prebuilt\windows-x86_64\bin"
 Write-Host "Using Android NDK $ndkVer ($toolchain)"
 
+if ($NoV2 -and $V2Create) {
+  throw "Cannot specify both -NoV2 and -V2Create."
+}
+$enableV2Create = if ($NoV2) { $false } elseif ($V2Create) { $true } else { $true }
 $profile = if ($Release) { "release" } else { "debug" }
 $cargoFlags = @("build", "--locked", "-p", "asterwarden-mobile-ffi")
-if ($NoV2) {
+if (-not $enableV2Create) {
   $cargoFlags += "--no-default-features"
 } else {
   $cargoFlags += @("--features", "v2-create")

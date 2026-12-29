@@ -6,6 +6,7 @@
 import {
   SymmetricCryptoKey,
   decryptToBytes,
+  decryptToBytesAuthenticated,
   decryptToString,
   encryptBytes,
   encryptString,
@@ -37,7 +38,7 @@ import {
 } from './types';
 
 export interface KeyRing {
-  userKey: SymmetricCryptoKey;
+  userKey: SymmetricCryptoKey | null;
   orgKeys: Map<string, SymmetricCryptoKey>;
 }
 
@@ -52,7 +53,7 @@ export async function buildKeyRing(
 
   if (sync.profile.privateKey && sync.profile.organizations?.length) {
     try {
-      const privateKeyPkcs8 = await decryptToBytes(sync.profile.privateKey, userKey);
+      const privateKeyPkcs8 = await decryptToBytesAuthenticated(sync.profile.privateKey, userKey);
       for (const org of sync.profile.organizations as RawOrganization[]) {
         if (!org.key || !org.enabled) continue;
         try {
@@ -375,26 +376,47 @@ export async function encryptFido2Credential(
   };
 }
 
+export interface EncryptCipherRequestOptions {
+  existingRaw?: RawCipher | null;
+  lastKnownRevisionDate?: string | null;
+  isUpdate?: boolean;
+}
+
 /**
  * Encrypt a VaultItem into Bitwarden's official CipherRequest DTO format.
+ * Preserves per-cipher key, fido2Credentials, passwordHistory, passwordRevisionDate,
+ * and includes `lastKnownRevisionDate` on updates.
  */
 export async function encryptCipherRequest(
   item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>,
   keyRing: KeyRing,
   existingRawKey?: string | null,
-  existingRawFido2?: RawCipher['login']
+  existingRawFido2?: RawCipher['login'],
+  options?: EncryptCipherRequestOptions
 ): Promise<Record<string, unknown>> {
-  const baseKey = item.organizationId
-    ? keyRing.orgKeys.get(item.organizationId) ?? keyRing.userKey
+  const existingRaw = options?.existingRaw ?? null;
+  const effectiveRawKey = existingRawKey ?? existingRaw?.key ?? null;
+  const effectiveRawLogin = existingRawFido2 ?? existingRaw?.login ?? null;
+  const effectiveOrgId = existingRaw ? (existingRaw.organizationId ?? item.organizationId ?? null) : (item.organizationId ?? null);
+
+  const baseKey = effectiveOrgId
+    ? keyRing.orgKeys.get(effectiveOrgId) ?? null
     : keyRing.userKey;
+  if (!baseKey) {
+    throw new Error(
+      effectiveOrgId
+        ? '未找到目标组织的加密密钥'
+        : '缺少 V1 用户主密钥，无法加密个人项目'
+    );
+  }
 
   let cipherKey = baseKey;
   let encryptedCipherKey: string | null = null;
 
-  if (existingRawKey) {
-    const rawKeyBytes = await decryptToBytes(existingRawKey, baseKey);
+  if (effectiveRawKey) {
+    const rawKeyBytes = await decryptToBytes(effectiveRawKey, baseKey);
     cipherKey = makeSymmetricKeyFromBytes(rawKeyBytes);
-    encryptedCipherKey = existingRawKey;
+    encryptedCipherKey = effectiveRawKey;
   } else if (item.hasCipherKey) {
     const freshKey = generateSymmetricKey();
     cipherKey = freshKey;
@@ -406,14 +428,77 @@ export async function encryptCipherRequest(
     return encryptString(val, cipherKey);
   };
 
+  // Preserve existing encrypted passwordHistory directly from verified existingRaw
+  // without relying on plaintext passwordHistory from the edit form (D02).
+  let passwordHistoryEntries: Array<{ password: string; lastUsedDate: string }> = [];
+  if (existingRaw) {
+    if (Array.isArray(existingRaw.passwordHistory)) {
+      for (const h of existingRaw.passwordHistory) {
+        if (typeof h?.password === 'string' && h.password && typeof h?.lastUsedDate === 'string' && h.lastUsedDate) {
+          passwordHistoryEntries.push({
+            password: h.password,
+            lastUsedDate: h.lastUsedDate,
+          });
+        }
+      }
+    }
+  } else if (Array.isArray(item.passwordHistory) && item.passwordHistory.length > 0) {
+    for (const h of item.passwordHistory.filter((entry) => Boolean(entry.password)).slice(0, 5)) {
+      passwordHistoryEntries.push({
+        password: await encryptString(h.password, cipherKey),
+        lastUsedDate: h.lastUsedDate?.trim() || new Date().toISOString(),
+      });
+    }
+  }
+
+  let passwordRevisionDate: string | null =
+    effectiveRawLogin?.passwordRevisionDate ?? item.login?.passwordRevisionDate ?? null;
+
+  if (item.type === CipherType.Login && item.login && existingRaw) {
+    const oldEncPwd = existingRaw.login?.password ?? null;
+    if (oldEncPwd) {
+      let oldPlain = '';
+      try {
+        oldPlain = await decryptToString(oldEncPwd, cipherKey);
+      } catch {
+        oldPlain = '';
+      }
+      if (oldPlain && oldPlain !== item.login.password) {
+        const nowIso = new Date().toISOString();
+        const archivedEnc = await encryptString(oldPlain, cipherKey);
+        // Deduplicate by plaintext password while preserving newest-first order and max 5 entries
+        const deduped: Array<{ password: string; lastUsedDate: string }> = [
+          { password: archivedEnc, lastUsedDate: nowIso },
+        ];
+        for (const entry of passwordHistoryEntries) {
+          if (deduped.length >= 5) break;
+          let entryPlain: string | null = null;
+          try {
+            entryPlain = await decryptToString(entry.password, cipherKey);
+          } catch {
+            entryPlain = null;
+          }
+          if (entryPlain !== null && entryPlain === oldPlain) {
+            continue;
+          }
+          deduped.push(entry);
+        }
+        passwordHistoryEntries = deduped.slice(0, 5);
+        passwordRevisionDate = nowIso;
+      }
+    } else if (item.login.password) {
+      passwordRevisionDate = new Date().toISOString();
+    }
+  }
+
   const payload: Record<string, unknown> = {
     type: item.type,
-    organizationId: item.organizationId ?? null,
+    organizationId: effectiveOrgId,
     folderId: item.folderId ?? null,
     name: await encryptString(item.name || '未命名项目', cipherKey),
     notes: await encOpt(item.notes),
     favorite: Boolean(item.favorite),
-    archivedDate: item.archivedDate ?? null,
+    archivedDate: item.archivedDate ?? existingRaw?.archivedDate ?? null,
     reprompt: item.reprompt ?? 0,
     key: encryptedCipherKey,
     fields: await Promise.all(
@@ -424,12 +509,21 @@ export async function encryptCipherRequest(
         linkedId: f.linkedId ?? null,
       }))
     ),
+    passwordHistory: passwordHistoryEntries.length > 0 ? passwordHistoryEntries : null,
   };
+
+  const effectiveLastKnownRevision =
+    options?.lastKnownRevisionDate ??
+    (options?.isUpdate ? (item.revisionDate ?? existingRaw?.revisionDate ?? null) : null);
+  if (effectiveLastKnownRevision) {
+    payload.lastKnownRevisionDate = effectiveLastKnownRevision;
+  }
 
   if (item.type === CipherType.Login && item.login) {
     payload.login = {
       username: await encOpt(item.login.username),
       password: await encOpt(item.login.password),
+      passwordRevisionDate,
       totp: await encOpt(item.login.totp),
       uris: await Promise.all(
         (item.login.uris || [])
@@ -439,8 +533,8 @@ export async function encryptCipherRequest(
             match: u.match ?? null,
           }))
       ),
-      ...(existingRawFido2?.fido2Credentials?.length
-        ? { fido2Credentials: existingRawFido2.fido2Credentials }
+      ...(effectiveRawLogin?.fido2Credentials?.length
+        ? { fido2Credentials: effectiveRawLogin.fido2Credentials }
         : item.login.fido2Credentials?.length
           ? {
               fido2Credentials: await Promise.all(

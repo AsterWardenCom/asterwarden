@@ -310,6 +310,9 @@ class BufReader {
             if (typeof k !== 'number' && typeof k !== 'string') {
               throw new Error('Unsupported CBOR map key type');
             }
+            if (map.has(k)) {
+              throw new Error(`Duplicate CBOR map key: ${String(k)}`);
+            }
             map.set(k, v);
           }
           this.pos++;
@@ -320,6 +323,9 @@ class BufReader {
             const v = this.readValue(depth + 1);
             if (typeof k !== 'number' && typeof k !== 'string') {
               throw new Error('Unsupported CBOR map key type');
+            }
+            if (map.has(k)) {
+              throw new Error(`Duplicate CBOR map key: ${String(k)}`);
             }
             map.set(k, v);
           }
@@ -367,6 +373,8 @@ export function cborDecode(bytes: Uint8Array): CborValue {
   return val;
 }
 
+const FORBIDDEN_CBOR_PLAIN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Convert decoded CBOR Maps with string keys into plain JS objects (preserving Uint8Array). */
 export function cborToPlain(val: CborValue): unknown {
   if (val instanceof CborTag) return cborToPlain(val.value);
@@ -375,7 +383,19 @@ export function cborToPlain(val: CborValue): unknown {
   if (val instanceof Map) {
     const obj: Record<string, unknown> = {};
     for (const [k, v] of val.entries()) {
-      obj[String(k)] = cborToPlain(v);
+      const key = String(k);
+      if (FORBIDDEN_CBOR_PLAIN_KEYS.has(key)) {
+        throw new Error(`Forbidden CBOR object key: ${key}`);
+      }
+      if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        throw new Error(`Duplicate CBOR object key after stringification: ${key}`);
+      }
+      Object.defineProperty(obj, key, {
+        value: cborToPlain(v),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     return obj;
   }

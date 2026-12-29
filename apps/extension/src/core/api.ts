@@ -26,6 +26,28 @@ const CLIENT_NAME = 'browser';
 const CLIENT_VERSION = '2026.10.2';
 const DEVICE_TYPE_CHROME = '2';
 
+export function normalizeServerKey(server: ServerConfig): string {
+  if (server.preset === 'us') return 'us';
+  if (server.preset === 'eu') return 'eu';
+  const raw = (server.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!raw) return 'custom:';
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(withScheme);
+    const origin = parsed.origin.toLowerCase();
+    const path = parsed.pathname.replace(/\/+$/, '');
+    if (!path && (origin === 'https://vault.bitwarden.com' || origin === 'https://bitwarden.com' || origin === 'https://api.bitwarden.com')) {
+      return 'us';
+    }
+    if (!path && (origin === 'https://vault.bitwarden.eu' || origin === 'https://bitwarden.eu' || origin === 'https://api.bitwarden.eu')) {
+      return 'eu';
+    }
+    return `${origin}${path}`;
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
 export function resolveEndpoints(server: ServerConfig): ResolvedEndpoints {
   if (server.preset === 'us') {
     return {
@@ -288,6 +310,61 @@ export async function refreshAccessToken(
   return (await res.json()) as TokenSuccessResponse;
 }
 
+export const MAX_BINARY_DOWNLOAD_BYTES = 128 * 1024 * 1024;
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+}
+
+function validateSameOriginUploadUrl(uploadUrl: string, apiBase: string): string {
+  const trimmed = uploadUrl.trim();
+  if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('\\\\')) {
+    throw new Error('安全拦截：非法的上传地址');
+  }
+  const apiParsed = new URL(apiBase);
+  if (trimmed.startsWith('/')) {
+    const resolved = new URL(`${apiBase.replace(/\/+$/, '')}${trimmed}`);
+    if (resolved.origin !== apiParsed.origin) {
+      throw new Error('安全拦截：拒绝向非同源上传地址发送认证凭据');
+    }
+    return resolved.toString();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('安全拦截：无效的上传地址');
+  }
+  if (parsed.origin !== apiParsed.origin) {
+    throw new Error('安全拦截：拒绝向非同源上传地址发送认证凭据');
+  }
+  return parsed.toString();
+}
+
+function validateBinaryTransferUrl(rawUrl: string, apiBase?: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('无效的二进制传输地址');
+  }
+  if (parsed.protocol === 'https:') {
+    return parsed.toString();
+  }
+  if (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname) && apiBase) {
+    const apiParsed = new URL(apiBase);
+    if (
+      apiParsed.protocol === 'http:' &&
+      isLoopbackHost(apiParsed.hostname) &&
+      parsed.origin === apiParsed.origin
+    ) {
+      return parsed.toString();
+    }
+  }
+  throw new Error('安全拦截：仅允许通过 HTTPS 或同源回环地址传输加密数据');
+}
+
 async function apiFetch<T>(
   server: ServerConfig,
   accessToken: string,
@@ -297,6 +374,7 @@ async function apiFetch<T>(
   const endpoints = resolveEndpoints(server);
   const res = await fetch(`${endpoints.api}${path}`, {
     ...init,
+    redirect: 'error',
     headers: defaultHeaders({
       Authorization: `Bearer ${accessToken}`,
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -312,7 +390,13 @@ async function apiFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const err = new Error(body.message || body.Message || `API 请求失败 (${res.status})`);
+    const msg =
+      body.message ||
+      body.Message ||
+      body.ErrorModel?.Message ||
+      body.errorModel?.message ||
+      `API 请求失败 (${res.status})`;
+    const err = new Error(msg);
     (err as Error & { status?: number }).status = res.status;
     throw err;
   }
@@ -321,6 +405,37 @@ async function apiFetch<T>(
   const rawText = await res.text();
   if (!rawText.trim()) return undefined as T;
   return JSON.parse(rawText) as T;
+}
+
+function makeUnconfirmedError(message: string): Error & { unconfirmed: true } {
+  return Object.assign(new Error(message), { unconfirmed: true as const });
+}
+
+export function validateFolderResponse(raw: unknown): RawFolder {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的文件夹响应无效');
+  }
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!id || !name) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的文件夹缺少必要字段');
+  }
+  return obj as unknown as RawFolder;
+}
+
+export function validateCipherResponse(raw: unknown): RawCipher {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的项目响应无效');
+  }
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const hasType = typeof obj.type === 'number' && Number.isInteger(obj.type);
+  const hasPayload = typeof obj.name === 'string' || typeof obj.data === 'string';
+  if (!id || !hasType || !hasPayload) {
+    throw makeUnconfirmedError('UNCONFIRMED_RESPONSE: 服务器返回的项目缺少必要字段');
+  }
+  return obj as unknown as RawCipher;
 }
 
 export async function syncVault(
@@ -339,6 +454,7 @@ export async function getAccountRevisionDate(
   const endpoints = resolveEndpoints(server);
   const res = await fetch(`${endpoints.api}/accounts/revision-date`, {
     method: 'GET',
+    redirect: 'error',
     headers: {
       ...defaultHeaders(),
       Authorization: `Bearer ${accessToken}`,
@@ -393,15 +509,27 @@ export async function v2RequestApi<T = Record<string, unknown>>(
   return JSON.parse(rawText) as T;
 }
 
+export async function getCipherApi(
+  server: ServerConfig,
+  accessToken: string,
+  id: string
+): Promise<RawCipher> {
+  const res = await apiFetch<unknown>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
+    method: 'GET',
+  });
+  return validateCipherResponse(res);
+}
+
 export async function createCipherApi(
   server: ServerConfig,
   accessToken: string,
   payload: Record<string, unknown>
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, '/ciphers', {
+  const res = await apiFetch<unknown>(server, accessToken, '/ciphers', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  return validateCipherResponse(res);
 }
 
 export async function updateCipherApi(
@@ -410,10 +538,11 @@ export async function updateCipherApi(
   id: string,
   payload: Record<string, unknown>
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
+  const res = await apiFetch<unknown>(server, accessToken, `/ciphers/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
   });
+  return validateCipherResponse(res);
 }
 
 export async function setArchiveApi(server: ServerConfig, token: string, id: string, archived: boolean) {
@@ -454,12 +583,60 @@ export async function getAttachmentDownloadInfoApi(
   );
 }
 
-export async function downloadBinaryUrlApi(url: string): Promise<Uint8Array> {
-  const res = await fetch(url);
+export async function downloadBinaryUrlApi(
+  url: string,
+  server?: ServerConfig,
+  maxBytes = MAX_BINARY_DOWNLOAD_BYTES
+): Promise<Uint8Array> {
+  const apiBase = server ? resolveEndpoints(server).api : undefined;
+  const safeUrl = validateBinaryTransferUrl(url, apiBase);
+  const res = await fetch(safeUrl, { redirect: 'error' });
   if (!res.ok) {
     throw new Error(`附件下载失败 (HTTP ${res.status})`);
   }
-  return new Uint8Array(await res.arrayBuffer());
+
+  const contentLengthRaw = res.headers?.get?.('content-length');
+  if (contentLengthRaw) {
+    const declared = Number(contentLengthRaw);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error('附件大小超过 128 MiB 安全限制');
+    }
+  }
+
+  if (res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error('附件大小超过 128 MiB 安全限制');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    throw new Error('附件大小超过 128 MiB 安全限制');
+  }
+  return buf;
 }
 
 export async function uploadAttachmentApi(
@@ -478,6 +655,7 @@ export async function uploadAttachmentApi(
   // Try official Bitwarden v2 attachment protocol first
   const initRes = await fetch(`${ep.api}/ciphers/${encodeURIComponent(cipherId)}/attachment/v2`, {
     method: 'POST',
+    redirect: 'error',
     headers: defaultHeaders({
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
@@ -496,20 +674,21 @@ export async function uploadAttachmentApi(
     const fileUploadType = Number(initVal.fileUploadType ?? 0);
     if (uploadUrl) {
       if (fileUploadType === 1) {
-        const putRes = await fetch(uploadUrl, {
+        const safePutUrl = validateBinaryTransferUrl(uploadUrl, ep.api);
+        const putRes = await fetch(safePutUrl, {
           method: 'PUT',
+          redirect: 'error',
           headers: { 'x-ms-blob-type': 'BlockBlob' },
           body: blob,
         });
         if (!putRes.ok) throw new Error(`附件上传失败 (HTTP ${putRes.status})`);
       } else {
-        const targetUrl = /^https?:\/\//i.test(uploadUrl)
-          ? uploadUrl
-          : `${ep.api}${uploadUrl}`;
+        const targetUrl = validateSameOriginUploadUrl(uploadUrl, ep.api);
         const form = new FormData();
         form.append('data', blob, encryptedFileName);
         const upRes = await fetch(targetUrl, {
           method: 'POST',
+          redirect: 'error',
           headers: { Authorization: `Bearer ${accessToken}` },
           body: form,
         });
@@ -522,6 +701,7 @@ export async function uploadAttachmentApi(
         `${ep.api}/ciphers/${encodeURIComponent(cipherId)}/attachment/${encodeURIComponent(attId)}`,
         {
           method: 'POST',
+          redirect: 'error',
           headers: { Authorization: `Bearer ${accessToken}` },
           body: form,
         }
@@ -574,6 +754,7 @@ export async function uploadAttachmentApi(
   form.append('data', blob, encryptedFileName);
   const v1Res = await fetch(`${ep.api}/ciphers/${encodeURIComponent(cipherId)}/attachment`, {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${accessToken}` },
     body: form,
   });
@@ -612,10 +793,11 @@ export async function createOrgCipherApi(
   cipher: Record<string, unknown>,
   collectionIds: string[]
 ): Promise<RawCipher> {
-  return apiFetch<RawCipher>(server, accessToken, '/ciphers/create', {
+  const res = await apiFetch<unknown>(server, accessToken, '/ciphers/create', {
     method: 'POST',
     body: JSON.stringify({ cipher, collectionIds }),
   });
+  return validateCipherResponse(res);
 }
 
 export async function shareCipherApi(
@@ -648,10 +830,11 @@ export async function createFolderApi(
   accessToken: string,
   encryptedName: string
 ): Promise<RawFolder> {
-  return apiFetch<RawFolder>(server, accessToken, '/folders', {
+  const res = await apiFetch<unknown>(server, accessToken, '/folders', {
     method: 'POST',
     body: JSON.stringify({ name: encryptedName }),
   });
+  return validateFolderResponse(res);
 }
 
 export async function renameFolderApi(
@@ -660,10 +843,11 @@ export async function renameFolderApi(
   id: string,
   encryptedName: string
 ): Promise<RawFolder> {
-  return apiFetch<RawFolder>(server, accessToken, `/folders/${encodeURIComponent(id)}`, {
+  const res = await apiFetch<unknown>(server, accessToken, `/folders/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify({ name: encryptedName }),
   });
+  return validateFolderResponse(res);
 }
 
 export async function deleteFolderApi(
@@ -722,8 +906,10 @@ export async function createFileSendApi(
     });
     if (fileUploadType === 1) {
       // Azure Blob direct PUT
-      const putRes = await fetch(uploadUrl, {
+      const safePutUrl = validateBinaryTransferUrl(uploadUrl, ep.api);
+      const putRes = await fetch(safePutUrl, {
         method: 'PUT',
+        redirect: 'error',
         headers: { 'x-ms-blob-type': 'BlockBlob' },
         body: blob,
       });
@@ -732,11 +918,12 @@ export async function createFileSendApi(
       }
     } else {
       // Direct multipart POST (Vaultwarden / self-hosted)
-      const targetUrl = /^https?:\/\//i.test(uploadUrl) ? uploadUrl : `${ep.api}${uploadUrl}`;
+      const targetUrl = validateSameOriginUploadUrl(uploadUrl, ep.api);
       const form = new FormData();
       form.append('data', blob, encryptedFileName);
       const upRes = await fetch(targetUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: { Authorization: `Bearer ${accessToken}` },
         body: form,
       });

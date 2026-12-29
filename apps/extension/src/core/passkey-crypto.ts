@@ -8,6 +8,7 @@
  * - Converts Web Crypto IEEE P1363 `(r || s)` signatures to ASN.1 DER required by WebAuthn
  */
 
+import { getBaseDomain, isIpLiteral, normalizeDnsHostname } from './psl';
 import { base64UrlToUint8Array, uint8ArrayToBase64Url } from './webauthn-helper';
 
 const textEncoder = new TextEncoder();
@@ -60,16 +61,32 @@ export function parseBitwardenCredentialId(encoded: string): Uint8Array {
 
 /**
  * Check if `rpId` is a valid Relying Party ID for the given page hostname
- * (prevents cross-domain phishing: rpId must equal hostname or be a registrable suffix).
+ * per W3C WebAuthn §5.1.3:
+ * - Rejects IPv4/IPv6/numeric literals (including shortened forms like `0.1` vs `127.0.0.1`)
+ * - Rejects any public suffix (`com`, `co.uk`, `github.io`, wildcard/exception PSL suffixes)
+ * - Requires `rpId` to equal `pageHost` or be a registrable domain suffix within the same eTLD+1
  */
 export function isValidRpIdForHost(rpId: string, pageHost: string): boolean {
-  const rp = rpId.trim().toLowerCase().replace(/\.$/, '');
-  const host = pageHost.trim().toLowerCase().replace(/\.$/, '');
+  const rawRp = rpId.trim().toLowerCase().replace(/\.$/, '');
+  const rawHost = pageHost.trim().toLowerCase().replace(/\.$/, '');
+  if (!rawRp || !rawHost) return false;
+  if (isIpLiteral(rawRp) || isIpLiteral(rawHost)) return false;
+
+  if (rawRp === 'localhost' || rawHost === 'localhost') {
+    return rawRp === 'localhost' && rawHost === 'localhost';
+  }
+
+  const rp = normalizeDnsHostname(rawRp);
+  const host = normalizeDnsHostname(rawHost);
   if (!rp || !host) return false;
-  if (rp === host) return true;
-  // Require at least one dot in rpId so TLD-only rpId like "com" is always rejected
-  if (!rp.includes('.')) return false;
-  return host.endsWith(`.${rp}`);
+
+  const rpBase = getBaseDomain(rp);
+  const hostBase = getBaseDomain(host);
+  if (!rpBase || !hostBase || rpBase !== hostBase) {
+    return false;
+  }
+
+  return rp === host || host.endsWith(`.${rp}`);
 }
 
 /**

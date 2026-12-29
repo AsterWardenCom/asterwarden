@@ -58,6 +58,7 @@ interface ItemDetailProps {
   hasPremium?: boolean;
   item: VaultItem;
   iconBaseUrl: string;
+  showFavicons?: boolean;
   isTrashed: boolean;
   folders: VaultFolder[];
   organizations: VaultOrganization[];
@@ -103,6 +104,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
   readOnly,
   hasPremium = true,
   iconBaseUrl,
+  showFavicons = false,
   isTrashed,
   folders,
   organizations,
@@ -267,7 +269,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
         {/* Header Bar */}
         <div className="aw-detail-head flex items-start justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
-            <ItemAvatar item={item} iconBaseUrl={iconBaseUrl} templates={templates} size="lg" />
+            <ItemAvatar item={item} iconBaseUrl={iconBaseUrl} showFavicons={showFavicons} templates={templates} size="lg" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 title={item.name} className="text-xl font-bold text-slate-900 dark:text-white break-all line-clamp-2">
@@ -387,8 +389,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                       title={
                         !canUploadAttachment
                           ? L(
-                              '非 Bitwarden Premium 用户无法使用此功能',
-                              'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                              '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                              'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments',
                             )
                           : undefined
                       }
@@ -430,8 +432,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
           onConfirm={() => {
             const mode = confirmDeleteMode;
             setConfirmDeleteMode(null);
-            if (mode === 'permanent') onPermanentDelete();
-            else onDelete();
+            if (mode === 'permanent') guarded(onPermanentDelete);
+            else guarded(onDelete);
           }}
         />
 
@@ -449,7 +451,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                     </div>
                   </div>
                   <button
-                    onClick={() => onCopy(item.login!.username, L('用户名', 'Username'))}
+                    onClick={() => guarded(() => onCopy(item.login!.username, L('用户名', 'Username')))}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer shrink-0"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -632,7 +634,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                         </button>
                       )}
                       <button
-                        onClick={() => onCopy(u.uri, L('网站地址', 'Website'))}
+                        onClick={() => guarded(() => onCopy(u.uri, L('网站地址', 'Website')))}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" />
@@ -733,7 +735,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                   </div>
                 </div>
                 <button
-                  onClick={() => onCopy(val, label)}
+                  onClick={() => guarded(() => onCopy(val, label))}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -1010,8 +1012,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                   title={
                     !canUploadAttachment
                       ? L(
-                          '非 Bitwarden Premium 用户无法使用此功能',
-                          'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                          '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                          'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments',
                         )
                       : undefined
                   }
@@ -1035,8 +1037,8 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   {L(
-                    '非 Bitwarden Premium 用户无法使用此功能',
-                    'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments',
+                    '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                    'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments',
                   )}
                 </span>
               </div>
@@ -1099,7 +1101,7 @@ export const ItemDetail: React.FC<ItemDetailProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-slate-400">{L('安全备注', 'Secure Notes')}</span>
               <button
-                onClick={() => onCopy(item.notes, L('安全备注', 'Secure Notes'))}
+                onClick={() => guarded(() => onCopy(item.notes, L('安全备注', 'Secure Notes')))}
                 className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-blue-500 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />

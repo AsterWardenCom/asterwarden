@@ -283,6 +283,15 @@ class AppI18n(val pref: String) {
 
         val lower = "$str $extracted".lowercase()
         return when {
+            "reprompt_required" in lower || "master password verification required" in lower ->
+                l("需要验证主密码才能访问此受保护项目", "Master password verification is required for this protected item.")
+            "wrong master password" in lower || "主密码错误" in lower ->
+                l("主密码错误，请重试", "Incorrect master password. Please try again.")
+            "pin_wiped" in lower ->
+                l(
+                    "连续 5 次 PIN 验证失败，本地 PIN 已自动清除，请使用主密码解锁",
+                    "Local PIN was wiped after 5 failed attempts. Please unlock with your master password.",
+                )
             "stale decision" in lower ->
                 l("该待确认操作状态已变化，已自动刷新最新状态", "This operation has already changed. Status refreshed.")
             "already exists in your local vault" in lower ->

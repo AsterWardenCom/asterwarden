@@ -286,6 +286,8 @@ export interface RawCipher {
   archivedDate?: string | null;
   edit?: boolean;
   viewPassword?: boolean;
+  organizationUseTotp?: boolean;
+  [extraKey: string]: unknown;
 }
 
 export interface V2AccountKeys {
@@ -457,6 +459,10 @@ export interface VaultItem {
   viewPassword: boolean;
   /** Preserves whether item used a per-cipher key */
   hasCipherKey?: boolean;
+  /** True when sensitive fields were stripped in background pending Master Password Reprompt */
+  repromptRedacted?: boolean;
+  /** True when a V2 item cannot be safely edited in the extension (e.g. legacy-keyed attachment item) */
+  v2WebEditRequired?: boolean;
 }
 
 export interface VaultFolder {
@@ -518,7 +524,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showFavicons: true,
   saveLoginPrompt: true,
   syncWithDesktop: true,
-  requireBiometricForDesktopSync: false,
+  requireBiometricForDesktopSync: true,
   blockedDomains: [],
 };
 
@@ -548,6 +554,37 @@ export interface DesktopAccountHint {
   isV2?: boolean;
 }
 
+export interface SaveItemOptions {
+  expectedRevisionDate?: string | null;
+  expectedAccountKey?: string | null;
+}
+
+export interface ItemDetailResult {
+  requiresReprompt: boolean;
+  item: VaultItem;
+}
+
+export interface UnconfirmedCreateRecord {
+  opId: string;
+  kind: 'create_folder' | 'create_item';
+  accountKey: string;
+  createdAt: number;
+  name: string;
+  status: 'pending' | 'unconfirmed';
+}
+
+export interface PopupSyncStatus {
+  stateVersion: number;
+  activeAccountKey: string;
+  status: 'logged_out' | 'locked' | 'unlocked';
+  isLocked: boolean;
+  isLoggedIn: boolean;
+  isV2: boolean;
+  accountCount: number;
+  unconfirmedCount: number;
+  desktopAccount: DesktopAccountHint | null;
+}
+
 export interface VaultStateSnapshot {
   status: 'logged_out' | 'locked' | 'unlocked';
   account: AccountInfo | null;
@@ -567,4 +604,7 @@ export interface VaultStateSnapshot {
   serverVersion?: string | null;
   partialDecryptCount?: number;
   decryptWarnings?: string[];
+  stateVersion?: number;
+  activeAccountKey?: string;
+  unconfirmedOps?: UnconfirmedCreateRecord[];
 }

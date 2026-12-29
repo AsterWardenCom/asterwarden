@@ -1,5 +1,5 @@
 import { webVaultAddress } from '@asterwarden/shared';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AsterSelect } from './AsterSelect';
 import {
   AlertCircle,
@@ -26,6 +26,12 @@ import {
   TwoFactorRequiredError,
 } from '../../core/types';
 import { requestCustomHostPermission } from '../../shared/chrome-client';
+import {
+  detectOsFromNavigator,
+  getDesktopBiometricLabel,
+  normalizeRuntimePlatformOs,
+  type ExtensionOs,
+} from '../../shared/platform';
 import { useExtI18n } from '../i18n';
 import { AsterLogo } from './BrandIcon';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -123,6 +129,18 @@ export function AuthView({
   const webVault = webVaultAddress(preset, customUrl);
   const [email, setEmail] = useState(prefillAccount?.email || '');
   const [masterPassword, setMasterPassword] = useState('');
+  const [detectedOs, setDetectedOs] = useState<ExtensionOs>(() => detectOsFromNavigator());
+
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo) {
+      chrome.runtime.getPlatformInfo((info) => {
+        if (info?.os) {
+          setDetectedOs(normalizeRuntimePlatformOs(info.os));
+        }
+      });
+    }
+  }, []);
+
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setRawError] = useState<string | null>(null);
@@ -164,8 +182,7 @@ export function AuthView({
           ? 'Bitwarden Cloud (EU)'
           : account.server.baseUrl || L('自托管服务器', 'Self-Hosted Server');
 
-    const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-    const bioLabel = isMac ? 'Touch ID' : 'Windows Hello';
+    const bioLabel = getDesktopBiometricLabel(detectedOs);
 
     return (
       <div className="flex flex-col h-full justify-between px-6 py-5 bg-gradient-to-br from-slate-50 via-blue-50/35 to-slate-100 dark:from-[#090d14] dark:via-[#0e1523] dark:to-[#090d14]">
@@ -278,26 +295,28 @@ export function AuthView({
               </button>
             </form>
 
-            {/* Desktop Biometric Unlock (supports both V1 and V2!) */}
-            <button
-              type="button"
-              disabled={loading}
-              onClick={async () => {
-                setLoading(true);
-                setError(null);
-                const res = onUnlockWithDesktop
-                  ? await onUnlockWithDesktop()
-                  : { ok: false, error: L('未绑定桌面端解锁回调', 'Desktop unlock callback missing') };
-                setLoading(false);
-                if (!res.ok) {
-                  setError(res.error || L('桌面端生物识别解锁失败', 'Biometric unlock failed'));
-                }
-              }}
-              className="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-400/40 text-blue-700 dark:text-blue-200 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
-            >
-              <Fingerprint className="w-4.5 h-4.5 text-blue-600 dark:text-blue-300" />
-              {t('unlockWithBiometric', { bio: bioLabel })}
-            </button>
+            {/* Desktop Biometric Unlock (Windows Hello / Touch ID only; hidden on Linux) */}
+            {bioLabel && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true);
+                  setError(null);
+                  const res = onUnlockWithDesktop
+                    ? await onUnlockWithDesktop()
+                    : { ok: false, error: L('未绑定桌面端解锁回调', 'Desktop unlock callback missing') };
+                  setLoading(false);
+                  if (!res.ok) {
+                    setError(res.error || L('桌面端生物识别解锁失败', 'Biometric unlock failed'));
+                  }
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-400/40 text-blue-700 dark:text-blue-200 font-semibold text-sm flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
+              >
+                <Fingerprint className="w-4.5 h-4.5 text-blue-600 dark:text-blue-300" />
+                {t('unlockWithBiometric', { bio: bioLabel })}
+              </button>
+            )}
           </div>
         </div>
 

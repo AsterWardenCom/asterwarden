@@ -122,13 +122,13 @@ pub fn copy(svc: &VaultService, params: &Value, quick: bool) -> Result<Value, St
     }
     .filter(|v| !v.is_empty())
     .ok_or("No value to copy")?;
-    let seconds = if quick {
-        30
-    } else {
-        params["clearSecs"].as_u64().unwrap_or(30).min(3600)
-    };
+    let seconds = resolve_copy_clear_secs(params);
     copy_secret_with_auto_clear(value, seconds)?;
     Ok(json!({"copied":true}))
+}
+
+fn resolve_copy_clear_secs(params: &Value) -> u64 {
+    params["clearSecs"].as_u64().unwrap_or(30).min(3600)
 }
 
 #[cfg(test)]
@@ -161,9 +161,13 @@ mod tests {
         use std::sync::Arc;
         use tokio::sync::{Mutex, Notify, mpsc};
 
+        let _guard = crate::TEST_DATA_DIR_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("aw-detail-{}", uuid::Uuid::new_v4()));
         asterwarden_core::store::set_data_dir_override(dir.clone());
-        assert_eq!(asterwarden_core::store::data_dir(), dir);
+        let active_dir = asterwarden_core::store::data_dir();
+        let _ = std::fs::create_dir_all(&active_dir);
         let mut vault = VaultService::load();
         vault.start_demo().unwrap();
         let row = vault.items.iter_mut().find(|i| i.login.is_some()).unwrap();
@@ -180,6 +184,8 @@ mod tests {
             ssh_agent_stop: Mutex::new(None),
             ssh_approvals: Default::default(),
             passkey_cancel: Mutex::new(None),
+            passkey_seq: Default::default(),
+            reprompt_auth: Default::default(),
         });
         for method in ["get_snapshot", "quick_snapshot"] {
             let data = dispatch_rpc(&engine, method, json!({})).await.unwrap();
@@ -210,6 +216,16 @@ mod tests {
             assert!(dispatch_rpc(&engine, method, params.clone()).await.is_err());
         }
         drop(engine);
-        std::fs::remove_dir_all(dir).unwrap();
+        if active_dir == dir {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn quick_copy_honors_clear_secs_param() {
+        assert_eq!(resolve_copy_clear_secs(&json!({})), 30);
+        assert_eq!(resolve_copy_clear_secs(&json!({ "clearSecs": 15 })), 15);
+        assert_eq!(resolve_copy_clear_secs(&json!({ "clearSecs": 0 })), 0);
+        assert_eq!(resolve_copy_clear_secs(&json!({ "clearSecs": 99999 })), 3600);
     }
 }

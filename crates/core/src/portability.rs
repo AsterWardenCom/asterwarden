@@ -161,6 +161,37 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
+/// Neutralize spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`)
+/// on non-secret display columns before CSV quoting.
+fn csv_escape_safe(s: &str) -> String {
+    let trimmed = s.trim_start_matches(' ');
+    if matches!(
+        trimmed.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    ) {
+        csv_escape(&format!("'{s}"))
+    } else {
+        csv_escape(s)
+    }
+}
+
+fn format_otpauth_uri(item_name: &str, raw_totp: &str) -> String {
+    let trimmed = raw_totp.trim();
+    if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        return trimmed.to_string();
+    }
+    let label = if item_name.trim().is_empty() {
+        "Account"
+    } else {
+        item_name.trim()
+    };
+    let encoded_label = url::form_urlencoded::byte_serialize(label.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    let encoded_secret: String = url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
+    format!("otpauth://totp/{encoded_label}?secret={encoded_secret}")
+}
+
 /// Export decrypted vault to standard Bitwarden CSV format.
 pub fn export_bitwarden_csv(items: &[VaultItem], folders: &[VaultFolder]) -> String {
     let folder_map: HashMap<&str, &str> = folders
@@ -205,15 +236,15 @@ pub fn export_bitwarden_csv(items: &[VaultItem], folders: &[VaultFolder]) -> Str
         };
 
         let cols = [
-            csv_escape(folder),
+            csv_escape_safe(folder),
             csv_escape(fav),
             csv_escape(ctype),
-            csv_escape(&item.name),
-            csv_escape(&item.notes),
-            csv_escape(&fields_str),
+            csv_escape_safe(&item.name),
+            csv_escape_safe(&item.notes),
+            csv_escape_safe(&fields_str),
             csv_escape(reprompt),
-            csv_escape(&uri),
-            csv_escape(user),
+            csv_escape_safe(&uri),
+            csv_escape_safe(user),
             csv_escape(pwd),
             csv_escape(totp),
         ];
@@ -230,10 +261,8 @@ pub fn export_1password_csv(items: &[VaultItem]) -> String {
         let (url, user, pwd, otp) = if let Some(l) = &item.login {
             let otp_auth = if l.totp.is_empty() {
                 String::new()
-            } else if l.totp.starts_with("otpauth://") {
-                l.totp.clone()
             } else {
-                format!("otpauth://totp/{}?secret={}", item.name, l.totp)
+                format_otpauth_uri(&item.name, &l.totp)
             };
             (
                 l.uris.first().cloned().unwrap_or_default(),
@@ -245,12 +274,12 @@ pub fn export_1password_csv(items: &[VaultItem]) -> String {
             (String::new(), "", "", String::new())
         };
         let cols = [
-            csv_escape(&item.name),
-            csv_escape(&url),
-            csv_escape(user),
+            csv_escape_safe(&item.name),
+            csv_escape_safe(&url),
+            csv_escape_safe(user),
             csv_escape(pwd),
-            csv_escape(&otp),
-            csv_escape(&item.notes),
+            csv_escape_safe(&otp),
+            csv_escape_safe(&item.notes),
         ];
         out.push_str(&cols.join(","));
         out.push('\n');
@@ -270,11 +299,11 @@ pub fn export_chrome_csv_with_stats(items: &[VaultItem]) -> (String, usize, usiz
             continue;
         };
         let cols = [
-            csv_escape(&item.name),
-            csv_escape(l.uris.first().map(String::as_str).unwrap_or("")),
-            csv_escape(&l.username),
+            csv_escape_safe(&item.name),
+            csv_escape_safe(l.uris.first().map(String::as_str).unwrap_or("")),
+            csv_escape_safe(&l.username),
             csv_escape(&l.password),
-            csv_escape(&item.notes),
+            csv_escape_safe(&item.notes),
         ];
         out.push_str(&cols.join(","));
         out.push('\n');
@@ -426,11 +455,7 @@ pub fn export_1password_1pux(
                 "designation": "password",
             }));
             if !l.totp.is_empty() {
-                let otp_uri = if l.totp.starts_with("otpauth://") {
-                    l.totp.clone()
-                } else {
-                    format!("otpauth://totp/{}?secret={}", item.name, l.totp)
-                };
+                let otp_uri = format_otpauth_uri(&item.name, &l.totp);
                 sections.push(json!({
                     "title": "",
                     "name": "Section_totp",
@@ -852,16 +877,17 @@ pub fn export_bitwarden_encrypted_json(
     folders: &[VaultFolder],
     export_password: &str,
 ) -> Result<String, String> {
-    use crate::crypto::{encrypt_string, make_master_key, stretch_master_key};
+    use crate::crypto::{derive_key_with_raw_salt, encrypt_string, stretch_master_key};
     use crate::types::KdfConfig;
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
     use rand::RngCore;
+    use zeroize::Zeroizing;
 
     if export_password.is_empty() {
         return Err("加密导出密码不能为空".into());
     }
-    let plain_json = export_bitwarden_json(items, folders);
+    let plain_json = Zeroizing::new(export_bitwarden_json(items, folders));
     let mut salt_bytes = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt_bytes);
     let salt = B64.encode(salt_bytes);
@@ -872,7 +898,7 @@ pub fn export_bitwarden_encrypted_json(
         kdf_memory: None,
         kdf_parallelism: None,
     };
-    let mk = make_master_key(export_password, &salt, &kdf).map_err(|e| e.to_string())?;
+    let mk = derive_key_with_raw_salt(export_password, &salt, &kdf).map_err(|e| e.to_string())?;
     let key = stretch_master_key(&mk);
 
     let validation = encrypt_string(&uuid::Uuid::new_v4().to_string(), &key)
@@ -896,8 +922,12 @@ pub fn parse_bitwarden_any_json_import_full(
     raw_json: &str,
     password: Option<&str>,
 ) -> Result<ParsedBitwardenImport, String> {
-    use crate::crypto::{decrypt_string, make_master_key, stretch_master_key};
+    use crate::crypto::{
+        decrypt_string_authenticated, derive_key_with_raw_salt, make_master_key,
+        stretch_master_key, validate_kdf_config, MasterKey,
+    };
     use crate::types::KdfConfig;
+    use zeroize::Zeroizing;
 
     let v: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|e| format!("JSON 格式无效: {e}"))?;
@@ -916,29 +946,73 @@ pub fn parse_bitwarden_any_json_import_full(
             .get("salt")
             .and_then(|s| s.as_str())
             .ok_or_else(|| "缺少 salt 字段".to_string())?;
-        let kdf = KdfConfig {
-            kdf: v.get("kdfType").and_then(|n| n.as_u64()).unwrap_or(0) as u8,
-            kdf_iterations: v
-                .get("kdfIterations")
-                .and_then(|n| n.as_u64())
-                .unwrap_or(600_000) as u32,
-            kdf_memory: v.get("kdfMemory").and_then(|n| n.as_u64()).map(|n| n as u32),
-            kdf_parallelism: v
-                .get("kdfParallelism")
-                .and_then(|n| n.as_u64())
-                .map(|n| n as u32),
+        let kdf_type = match v.get("kdfType") {
+            None | Some(serde_json::Value::Null) => 0u8,
+            Some(n) => n
+                .as_u64()
+                .and_then(|x| u8::try_from(x).ok())
+                .ok_or_else(|| "无效的 kdfType 参数".to_string())?,
         };
-        let mk = make_master_key(pwd, salt, &kdf).map_err(|e| e.to_string())?;
-        let key = stretch_master_key(&mk);
-        if let Some(val_enc) = v.get("encKeyValidation_DO_NOT_EDIT").and_then(|s| s.as_str()) {
-            decrypt_string(Some(val_enc), &key).map_err(|_| "导入密码错误，无法解密".to_string())?;
-        }
+        let kdf_iterations = match v.get("kdfIterations") {
+            None | Some(serde_json::Value::Null) => 600_000u32,
+            Some(n) => n
+                .as_u64()
+                .and_then(|x| u32::try_from(x).ok())
+                .ok_or_else(|| "无效的 kdfIterations 参数".to_string())?,
+        };
+        let kdf_memory = match v.get("kdfMemory") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(n) => Some(
+                n.as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .ok_or_else(|| "无效的 kdfMemory 参数".to_string())?,
+            ),
+        };
+        let kdf_parallelism = match v.get("kdfParallelism") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(n) => Some(
+                n.as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .ok_or_else(|| "无效的 kdfParallelism 参数".to_string())?,
+            ),
+        };
+        let kdf = KdfConfig {
+            kdf: kdf_type,
+            kdf_iterations,
+            kdf_memory,
+            kdf_parallelism,
+        };
+        validate_kdf_config(&kdf).map_err(|e| e.to_string())?;
+
+        let val_enc = v.get("encKeyValidation_DO_NOT_EDIT").and_then(|s| s.as_str());
         let data_enc = v
             .get("data")
             .and_then(|s| s.as_str())
             .ok_or_else(|| "缺少加密 data 字段".to_string())?;
-        let plain_json =
-            decrypt_string(Some(data_enc), &key).map_err(|_| "解密 data 失败".to_string())?;
+
+        let try_decrypt = |mk: &MasterKey| -> Result<Zeroizing<String>, String> {
+            let key = stretch_master_key(mk);
+            if let Some(ve) = val_enc {
+                decrypt_string_authenticated(Some(ve), &key)
+                    .map_err(|_| "导入密码错误，无法解密".to_string())?;
+            }
+            decrypt_string_authenticated(Some(data_enc), &key)
+                .map(Zeroizing::new)
+                .map_err(|_| "解密 data 失败".to_string())
+        };
+
+        let raw_mk = derive_key_with_raw_salt(pwd, salt, &kdf).map_err(|e| e.to_string())?;
+        let plain_json = match try_decrypt(&raw_mk) {
+            Ok(p) => p,
+            Err(err) => {
+                if salt.trim().to_lowercase() != salt {
+                    let legacy_mk = make_master_key(pwd, salt, &kdf).map_err(|e| e.to_string())?;
+                    try_decrypt(&legacy_mk)?
+                } else {
+                    return Err(err);
+                }
+            }
+        };
         return parse_bitwarden_json_import_full(&plain_json);
     }
     parse_bitwarden_json_import_full(raw_json)
@@ -1224,5 +1298,151 @@ mod tests {
         assert!(as_lossy.contains("export.data"));
         assert!(as_lossy.contains("alice@example.com"));
         assert!(as_lossy.contains("otpauth://totp/GitHub?secret=JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn encrypted_json_uses_raw_case_sensitive_salt_and_supports_legacy_fallback_and_kdf_bounds() {
+        use crate::crypto::{derive_key_with_raw_salt, encrypt_string, make_master_key, stretch_master_key};
+        use crate::types::KdfConfig;
+
+        let (items, folders) = sample_roundtrip_fixtures();
+        let plain_json = export_bitwarden_json(&items, &folders);
+        let mixed_salt = "AbCdEfGhIjKlMnOpQrStUv==";
+        let kdf = KdfConfig {
+            kdf: 0,
+            kdf_iterations: 5_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+
+        // 1. Official Bitwarden encrypted JSON (case-sensitive raw salt)
+        let official_mk = derive_key_with_raw_salt("ExportPass!1", mixed_salt, &kdf).unwrap();
+        let official_key = stretch_master_key(&official_mk);
+        let official_payload = serde_json::json!({
+            "encrypted": true,
+            "passwordProtected": true,
+            "salt": mixed_salt,
+            "kdfIterations": 5_000,
+            "kdfType": 0,
+            "encKeyValidation_DO_NOT_EDIT": encrypt_string("val", &official_key).unwrap(),
+            "data": encrypt_string(&plain_json, &official_key).unwrap(),
+        })
+        .to_string();
+        assert!(parse_bitwarden_any_json_import_full(&official_payload, Some("wrong")).is_err());
+        let parsed_official =
+            parse_bitwarden_any_json_import_full(&official_payload, Some("ExportPass!1")).unwrap();
+        assert_roundtrip_preserved(&parsed_official);
+
+        // 2. Legacy AsterWarden <=1.3.8 encrypted JSON (lowercased salt) still imports read-only
+        let legacy_mk = make_master_key("ExportPass!1", mixed_salt, &kdf).unwrap();
+        let legacy_key = stretch_master_key(&legacy_mk);
+        let legacy_payload = serde_json::json!({
+            "encrypted": true,
+            "passwordProtected": true,
+            "salt": mixed_salt,
+            "kdfIterations": 5_000,
+            "kdfType": 0,
+            "encKeyValidation_DO_NOT_EDIT": encrypt_string("val", &legacy_key).unwrap(),
+            "data": encrypt_string(&plain_json, &legacy_key).unwrap(),
+        })
+        .to_string();
+        assert!(parse_bitwarden_any_json_import_full(&legacy_payload, Some("wrong")).is_err());
+        let parsed_legacy =
+            parse_bitwarden_any_json_import_full(&legacy_payload, Some("ExportPass!1")).unwrap();
+        assert_roundtrip_preserved(&parsed_legacy);
+
+        // 3. Export strictly uses raw salt (not lowercased)
+        let exported = export_bitwarden_encrypted_json(&items, &folders, "ExportPass!1").unwrap();
+        let exported_val: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let exported_salt = exported_val["salt"].as_str().unwrap();
+        let exported_kdf = KdfConfig {
+            kdf: 0,
+            kdf_iterations: 600_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let check_mk = derive_key_with_raw_salt("ExportPass!1", exported_salt, &exported_kdf).unwrap();
+        let check_key = stretch_master_key(&check_mk);
+        assert!(crate::crypto::decrypt_string(
+            exported_val["encKeyValidation_DO_NOT_EDIT"].as_str(),
+            &check_key
+        )
+        .is_ok());
+
+        // 4. Malformed / overflowing KDF parameters in encrypted JSON are rejected immediately
+        let bad_kdf_type = serde_json::json!({
+            "encrypted": true,
+            "passwordProtected": true,
+            "salt": mixed_salt,
+            "kdfIterations": 600_000,
+            "kdfType": 2,
+            "data": "2.a|b|c"
+        })
+        .to_string();
+        assert!(parse_bitwarden_any_json_import_full(&bad_kdf_type, Some("ExportPass!1")).is_err());
+
+        let bad_argon_overflow = serde_json::json!({
+            "encrypted": true,
+            "passwordProtected": true,
+            "salt": mixed_salt,
+            "kdfType": 1,
+            "kdfIterations": 3,
+            "kdfMemory": 4_194_304u64,
+            "kdfParallelism": 4,
+            "data": "2.a|b|c"
+        })
+        .to_string();
+        assert!(
+            parse_bitwarden_any_json_import_full(&bad_argon_overflow, Some("ExportPass!1"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn csv_neutralizes_formula_injection_and_otpauth_percent_encodes_name() {
+        let item = VaultItem {
+            id: "csv-1".into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: "=HYPERLINK(\"http://evil.test\",\"My Bank\")".into(),
+            notes: "+1+cmd|' /C calc'!A0".into(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "@SUM(A1)".into(),
+                password: "=KeepExactPassword!".into(),
+                totp: "JBSWY3DPEHPK3PXP".into(),
+                uris: vec!["https://bank.example.com".into()],
+                uri_items: vec![],
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+
+        let bw_csv = export_bitwarden_csv(&[item.clone()], &[]);
+        assert!(bw_csv.contains("\"'=HYPERLINK"));
+        assert!(bw_csv.contains("'+1+cmd"));
+        assert!(bw_csv.contains("'@SUM(A1)"));
+        // Password must NOT be corrupted with a leading apostrophe
+        assert!(bw_csv.contains(",=KeepExactPassword!,"));
+
+        let op_csv = export_1password_csv(&[item]);
+        assert!(op_csv.contains("otpauth://totp/%3DHYPERLINK"));
+        assert!(!op_csv.contains("otpauth://totp/=HYPERLINK"));
     }
 }

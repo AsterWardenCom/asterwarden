@@ -313,6 +313,10 @@ export interface SshSignApprovalRequest {
   keyName: string;
   fingerprint: string;
   algorithm: string;
+  peer_pid?: number | null;
+  peerPid?: number | null;
+  peer_process?: string | null;
+  peerProcess?: string | null;
 }
 
 export interface IncomingAuthRequest {
@@ -352,9 +356,11 @@ export interface AppShellPrefs {
   globalHotkey: string;
   language?: LanguagePreference;
   resolvedLocale?: ResolvedLocale;
+  theme?: ThemePreference;
   autoCheckUpdates?: boolean;
   skippedUpdateVersion?: string;
   approvalSound?: ApprovalSoundPreset;
+  showFavicons?: boolean;
 }
 
 export interface CliInstallStatus {
@@ -417,6 +423,9 @@ declare global {
       ) => Promise<VaultSnapshot>;
       onEngineEvent: (listener: (payload: { event: string; data: unknown }) => void) => () => void;
       onSystemThemeChange: (listener: (isDark: boolean) => void) => () => void;
+      onThemePrefChange?: (
+        listener: (payload: { pref: ThemePreference; isDark: boolean }) => void,
+      ) => () => void;
       onLanguageChange: (
         listener: (payload: { pref: LanguagePreference; locale: ResolvedLocale }) => void,
       ) => () => void;
@@ -429,6 +438,12 @@ declare global {
         prefs: Partial<AppShellPrefs>,
       ) => Promise<{ ok: boolean; error?: string; resolvedLocale?: ResolvedLocale }>;
       relaunchApp: () => Promise<void>;
+      platform?: string;
+      windowMinimize?: () => Promise<void>;
+      windowToggleMaximize?: () => Promise<boolean>;
+      windowClose?: () => Promise<void>;
+      windowIsMaximized?: () => Promise<boolean>;
+      onWindowMaximizedChange?: (listener: (maximized: boolean) => void) => () => void;
       getCliStatus: () => Promise<CliInstallStatus>;
       installCli: () => Promise<{ ok: boolean; status: CliInstallStatus; error?: string }>;
       uninstallCli: () => Promise<{ ok: boolean; status: CliInstallStatus; error?: string }>;

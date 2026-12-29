@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -91,6 +92,25 @@ private sealed class ScreenRoute(val depth: Int, val routeKey: String) {
     ) : ScreenRoute(3, "item_editor")
 }
 
+private data class AuthorizedRepromptEntry(
+    val accountId: String?,
+    val revisionDate: String?,
+    val localVersion: Long?,
+    val item: VaultItem,
+)
+
+private sealed interface PendingTrashRepromptAction {
+    val item: VaultItem
+
+    data class Restore(override val item: VaultItem) : PendingTrashRepromptAction
+    data class PermanentDelete(override val item: VaultItem) : PendingTrashRepromptAction
+}
+
+internal fun isRepromptRequiredError(message: String?): Boolean {
+    val lower = message?.lowercase().orEmpty()
+    return "reprompt_required" in lower || "master password verification required" in lower
+}
+
 private const val MAX_IMPORT_FILE_BYTES = 50L * 1024L * 1024L // 50 MiB
 
 private suspend fun readBoundedTextFromUri(
@@ -149,7 +169,6 @@ class MainActivity : FragmentActivity() {
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         val uri: Uri = intent?.data ?: return
-        android.util.Log.d("AsterWarden", "DeepLink received: $uri")
         val scheme = uri.scheme?.lowercase() ?: return
         val host = uri.host?.lowercase() ?: return
         if ((scheme == "bitwarden" || scheme == "asterwarden") && host == "webauthn-callback") {
@@ -171,11 +190,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }
         NativeBridge.ensureInitialized(applicationContext)
+        TempCacheCleaner.sweepSensitiveTempFiles(cacheDir)
         handleDeepLinkIntent(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -197,6 +218,7 @@ class MainActivity : FragmentActivity() {
             var tab by remember { mutableStateOf("vault") }
             var selectedItem by remember { mutableStateOf<VaultItem?>(null) }
             var editingItem by remember { mutableStateOf<VaultItem?>(null) }
+            var authorizedRepromptItems by remember { mutableStateOf<Map<String, AuthorizedRepromptEntry>>(emptyMap()) }
             var isCreating by remember { mutableStateOf(false) }
             var createDefaultType by remember { mutableStateOf("Login") }
             var createDefaultTemplateId by remember { mutableStateOf<String?>(null) }
@@ -210,6 +232,13 @@ class MainActivity : FragmentActivity() {
             // Pending export choice for Android SAF CreateDocument launcher
             var pendingExportFormat by remember { mutableStateOf("encrypted_json") }
             var pendingExportPassword by remember { mutableStateOf("") }
+            var pendingExportMasterPassword by remember { mutableStateOf("") }
+
+            // Pending Trash restore/permanent-delete reprompt dialog state
+            var pendingTrashReprompt by remember { mutableStateOf<PendingTrashRepromptAction?>(null) }
+            var trashRepromptPwd by remember { mutableStateOf("") }
+            var trashRepromptError by remember { mutableStateOf<String?>(null) }
+            var trashRepromptBusy by remember { mutableStateOf(false) }
 
             // Pending password-protected encrypted JSON import dialog state
             var pendingEncryptedImportRaw by remember { mutableStateOf<String?>(null) }
@@ -223,6 +252,26 @@ class MainActivity : FragmentActivity() {
                 FaviconCache.resolveIconsBase(snapshot.account?.server)
             }
             val lifecycleOwner = LocalLifecycleOwner.current
+
+            fun clearSensitiveUiState() {
+                selectedItem = null
+                editingItem = null
+                authorizedRepromptItems = emptyMap()
+                isCreating = false
+                activeVaultBucket = null
+                settingsSubRoute = null
+                pendingExportPassword = ""
+                pendingExportMasterPassword = ""
+                pendingTrashReprompt = null
+                trashRepromptPwd = ""
+                trashRepromptError = null
+                trashRepromptBusy = false
+                pendingEncryptedImportRaw = null
+                importPasswordInput = ""
+                importPasswordError = null
+                FaviconCache.clear()
+                TempCacheCleaner.sweepSensitiveTempFiles(cacheDir)
+            }
 
             fun toast(msg: String) {
                 scope.launch {
@@ -251,21 +300,19 @@ class MainActivity : FragmentActivity() {
             }
 
             var prevStatus by remember { mutableStateOf("") }
-            LaunchedEffect(snapshot.status) {
+            LaunchedEffect(snapshot.status, snapshot.accountId) {
+                BiometricKeystoreManager.syncAccountState(
+                    this@MainActivity,
+                    snapshot.status,
+                    snapshot.accountId,
+                )
                 val wasUnlocked = prevStatus == "unlocked"
                 prevStatus = snapshot.status
                 if (snapshot.status != "unlocked") {
-                    selectedItem = null
-                    editingItem = null
-                    isCreating = false
-                    activeVaultBucket = null
-                    settingsSubRoute = null
-                    pendingExportPassword = ""
-                    pendingEncryptedImportRaw = null
-                    importPasswordInput = ""
-                    importPasswordError = null
+                    clearSensitiveUiState()
                     NativeBridge.stopRealtime()
                 } else if (!wasUnlocked) {
+                    authorizedRepromptItems = emptyMap()
                     // Vault just unlocked: start SignalR foreground push & immediately pull fresh updates if cache > 5s old
                     NativeBridge.startRealtime()
                     val nowSec = System.currentTimeMillis() / 1000L
@@ -273,6 +320,41 @@ class MainActivity : FragmentActivity() {
                     if (snapshot.account?.isDemo != true && nowSec - lastSyncSec >= 5L) {
                         doSync(true)
                     }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                val app = application as? AsterWardenApp ?: return@LaunchedEffect
+                app.lockEvents.collect { lockedSnap ->
+                    snapshot = lockedSnap
+                    clearSensitiveUiState()
+                    if (lockedSnap.status == "logged_out") {
+                        BiometricKeystoreManager.clearEnrollment(this@MainActivity)
+                    }
+                }
+            }
+
+            // Immediately clear or prune reprompt authorizations on account switch, lock, or revision change
+            LaunchedEffect(snapshot.status, snapshot.accountId, snapshot.items, snapshot.trashedItems) {
+                if (snapshot.status != "unlocked") {
+                    if (authorizedRepromptItems.isNotEmpty()) authorizedRepromptItems = emptyMap()
+                    return@LaunchedEffect
+                }
+                if (authorizedRepromptItems.isEmpty()) return@LaunchedEffect
+                val allById = HashMap<String, VaultItem>(snapshot.items.size + snapshot.trashedItems.size).apply {
+                    snapshot.items.forEach { put(it.id, it) }
+                    snapshot.trashedItems.forEach { put(it.id, it) }
+                }
+                val filtered = authorizedRepromptItems.filter { (id, entry) ->
+                    val current = allById[id]
+                    current != null &&
+                        current.reprompt &&
+                        entry.accountId == snapshot.accountId &&
+                        entry.revisionDate == current.revisionDate &&
+                        entry.localVersion == current.localVersion
+                }
+                if (filtered.size != authorizedRepromptItems.size) {
+                    authorizedRepromptItems = filtered
                 }
             }
 
@@ -328,6 +410,17 @@ class MainActivity : FragmentActivity() {
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_STOP -> {
+                            val app = application as? AsterWardenApp
+                            val externalFlowActive = app?.lifecycleTracker?.isTransientExternalFlowActive() == true
+                            if (prefsLoaded && prefs.autoLockMinutes == 0 && !externalFlowActive && snapshot.status == "unlocked") {
+                                snapshot = snapshot.copy(
+                                    status = "locked",
+                                    items = emptyList(),
+                                    trashedItems = emptyList(),
+                                    sends = emptyList(),
+                                )
+                                clearSensitiveUiState()
+                            }
                             scope.launch {
                                 NativeBridge.stopRealtime()
                             }
@@ -344,6 +437,7 @@ class MainActivity : FragmentActivity() {
                                         if (updated.status != "unlocked") {
                                             selectedItem = null
                                             editingItem = null
+                                            authorizedRepromptItems = emptyMap()
                                             isCreating = false
                                             activeVaultBucket = null
                                             settingsSubRoute = null
@@ -369,13 +463,20 @@ class MainActivity : FragmentActivity() {
             val exportVaultLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("*/*"),
             ) { uri ->
-                if (uri == null) return@rememberLauncherForActivityResult
+                (application as? AsterWardenApp)?.setTransientExternalFlowActive(false)
                 val fmt = pendingExportFormat
                 val pwd = pendingExportPassword
+                val masterPwd = pendingExportMasterPassword
                 pendingExportPassword = ""
+                pendingExportMasterPassword = ""
+                if (uri == null) return@rememberLauncherForActivityResult
+                if (masterPwd.isEmpty()) {
+                    toast(i18n.l("导出需要验证主密码", "Master password is required to export"))
+                    return@rememberLauncherForActivityResult
+                }
                 scope.launch {
                     try {
-                        val res = NativeBridge.exportVault(fmt, pwd)
+                        val res = NativeBridge.exportVault(fmt, pwd, masterPwd)
                         withContext(Dispatchers.IO) {
                             val bytes = if (res.isBase64) {
                                 android.util.Base64.decode(res.content, android.util.Base64.DEFAULT)
@@ -389,7 +490,12 @@ class MainActivity : FragmentActivity() {
                                 stream.flush()
                             }
                         }
-                        val msg = if (res.skippedCount > 0) {
+                        val msg = if (fmt == "cxf" && res.lossReport?.hasLosses() == true) {
+                            i18n.l(
+                                "已导出 {n} 项凭证（CXF 不含密码历史及部分 Bitwarden 元数据，完整备份请使用 Bitwarden 加密 JSON）",
+                                "Exported {n} items (CXF omits password history & some Bitwarden metadata; use Bitwarden Encrypted JSON for full backups)",
+                            ).replace("{n}", res.count.toString())
+                        } else if (res.skippedCount > 0) {
                             i18n.l(
                                 "已导出 {n} 项凭证（跳过 {s} 项非登录条目）",
                                 "Exported {n} items ({s} skipped)",
@@ -405,6 +511,9 @@ class MainActivity : FragmentActivity() {
                         throw e
                     } catch (e: Throwable) {
                         toast(i18n.localizeError(e.message))
+                    } finally {
+                        pendingExportPassword = ""
+                        pendingExportMasterPassword = ""
                     }
                 }
             }
@@ -412,6 +521,7 @@ class MainActivity : FragmentActivity() {
             val importVaultLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
+                (application as? AsterWardenApp)?.setTransientExternalFlowActive(false)
                 if (uri == null) return@rememberLauncherForActivityResult
                 scope.launch {
                     try {
@@ -457,6 +567,7 @@ class MainActivity : FragmentActivity() {
             val uploadAttachmentLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
+                (application as? AsterWardenApp)?.setTransientExternalFlowActive(false)
                 val cipherId = pendingUploadCipherId
                 pendingUploadCipherId = null
                 if (uri == null || cipherId.isNullOrBlank()) return@rememberLauncherForActivityResult
@@ -464,6 +575,13 @@ class MainActivity : FragmentActivity() {
                     val tempFile = java.io.File(cacheDir, "aw_att_up_${System.currentTimeMillis()}")
                     try {
                         val cannotReadMsg = i18n.l("无法读取所选文件", "Cannot read selected file")
+                        val tooLargeMsg = i18n.l("附件大小超过 100 MB 限制", "Attachment exceeds 100 MB size limit")
+                        val reportedSize = withContext(Dispatchers.IO) {
+                            TempCacheCleaner.queryContentSizeBytes(contentResolver, uri)
+                        }
+                        if (!TempCacheCleaner.isWithinSizeLimit(reportedSize, TempCacheCleaner.MAX_ATTACHMENT_OR_SEND_BYTES)) {
+                            throw java.io.IOException(tooLargeMsg)
+                        }
                         val displayName = withContext(Dispatchers.IO) {
                             var resolvedName = "attachment.bin"
                             contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -475,10 +593,15 @@ class MainActivity : FragmentActivity() {
                             contentResolver.openInputStream(uri)?.use { input ->
                                 tempFile.outputStream().use { output ->
                                     val buf = ByteArray(16 * 1024)
+                                    var total = 0L
                                     while (true) {
                                         ensureActive()
                                         val n = input.read(buf)
                                         if (n < 0) break
+                                        total += n
+                                        if (total > TempCacheCleaner.MAX_ATTACHMENT_OR_SEND_BYTES) {
+                                            throw java.io.IOException(tooLargeMsg)
+                                        }
                                         output.write(buf, 0, n)
                                     }
                                     output.flush()
@@ -504,6 +627,7 @@ class MainActivity : FragmentActivity() {
             val downloadAttachmentLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("*/*"),
             ) { uri ->
+                (application as? AsterWardenApp)?.setTransientExternalFlowActive(false)
                 val req = pendingDownloadAttachment
                 pendingDownloadAttachment = null
                 if (uri == null || req == null) return@rememberLauncherForActivityResult
@@ -690,9 +814,36 @@ class MainActivity : FragmentActivity() {
                                     val latest = snapshot.items.find { it.id == route.item.id }
                                         ?: snapshot.trashedItems.find { it.id == route.item.id }
                                         ?: route.item
+                                    val authorizedEntry = authorizedRepromptItems[latest.id]
+                                    val isRepromptAuthorized = !latest.reprompt || (
+                                        authorizedEntry != null &&
+                                            authorizedEntry.accountId == snapshot.accountId &&
+                                            authorizedEntry.revisionDate == latest.revisionDate &&
+                                            authorizedEntry.localVersion == latest.localVersion
+                                    )
+                                    val displayItem = if (latest.reprompt && isRepromptAuthorized) {
+                                        authorizedEntry!!.item
+                                    } else {
+                                        latest
+                                    }
                                     val isV2ReadOnly = snapshot.readOnly || (snapshot.encryptionVersion == 2 && !snapshot.v2Write)
                                     ItemDetailScreen(
-                                        item = latest,
+                                        item = displayItem,
+                                        requiresReprompt = latest.reprompt && !isRepromptAuthorized,
+                                        onAuthorizeReprompt = { masterPwd ->
+                                            runCatching {
+                                                val full = NativeBridge.authorizeItemReprompt(latest.id, masterPwd)
+                                                authorizedRepromptItems = authorizedRepromptItems + (
+                                                    latest.id to AuthorizedRepromptEntry(
+                                                        accountId = snapshot.accountId,
+                                                        revisionDate = latest.revisionDate,
+                                                        localVersion = latest.localVersion,
+                                                        item = full,
+                                                    )
+                                                )
+                                                full
+                                            }
+                                        },
                                         readOnly = isV2ReadOnly,
                                         hasPremium = snapshot.hasPremium,
                                         folders = snapshot.folders,
@@ -702,7 +853,11 @@ class MainActivity : FragmentActivity() {
                                         iconBaseUrl = iconBaseUrl,
                                         showFavicons = prefs.showFavicons,
                                         onBack = { selectedItem = null },
-                                        onEdit = { editingItem = latest },
+                                        onEdit = {
+                                            if (!latest.reprompt || isRepromptAuthorized) {
+                                                editingItem = displayItem
+                                            }
+                                        },
                                         onShareToOrg = { orgId, colIds ->
                                             scope.launch {
                                                 runCatching { NativeBridge.shareItemToOrg(latest.id, orgId, colIds) }
@@ -748,10 +903,12 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onUploadAttachment = {
                                             pendingUploadCipherId = latest.id
+                                            (application as? AsterWardenApp)?.setTransientExternalFlowActive(true)
                                             uploadAttachmentLauncher.launch(arrayOf("*/*"))
                                         },
                                         onDownloadAttachment = { att ->
                                             pendingDownloadAttachment = latest.id to att.id
+                                            (application as? AsterWardenApp)?.setTransientExternalFlowActive(true)
                                             downloadAttachmentLauncher.launch(att.fileName.ifBlank { "attachment.bin" })
                                         },
                                         onDeleteAttachment = { attId ->
@@ -767,7 +924,7 @@ class MainActivity : FragmentActivity() {
                                         onCopySecret = { label, value ->
                                             OtpClipboardNotifier.copySensitive(
                                                 applicationContext,
-                                                label,
+                                                OtpClipboardNotifier.GENERIC_CLIPBOARD_LABEL,
                                                 value,
                                                 prefs.clipboardClearSeconds,
                                             )
@@ -802,7 +959,17 @@ class MainActivity : FragmentActivity() {
                                                         snapshot = it
                                                         toast(i18n.l("已从回收站恢复", "Restored from Trash"))
                                                     }
-                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                                    .onFailure { err ->
+                                                        if (isRepromptRequiredError(err.message)) {
+                                                            val target = snapshot.trashedItems.find { it.id == id }
+                                                                ?: VaultItem(id = id, reprompt = true)
+                                                            trashRepromptPwd = ""
+                                                            trashRepromptError = null
+                                                            pendingTrashReprompt = PendingTrashRepromptAction.Restore(target)
+                                                        } else {
+                                                            toast(i18n.localizeError(err.message))
+                                                        }
+                                                    }
                                             }
                                         },
                                         onPermanentDeleteItem = { id ->
@@ -812,7 +979,17 @@ class MainActivity : FragmentActivity() {
                                                         snapshot = it
                                                         toast(i18n.l("已彻底删除", "Deleted permanently"))
                                                     }
-                                                    .onFailure { toast(i18n.localizeError(it.message)) }
+                                                    .onFailure { err ->
+                                                        if (isRepromptRequiredError(err.message)) {
+                                                            val target = snapshot.trashedItems.find { it.id == id }
+                                                                ?: VaultItem(id = id, reprompt = true)
+                                                            trashRepromptPwd = ""
+                                                            trashRepromptError = null
+                                                            pendingTrashReprompt = PendingTrashRepromptAction.PermanentDelete(target)
+                                                        } else {
+                                                            toast(i18n.localizeError(err.message))
+                                                        }
+                                                    }
                                             }
                                         },
                                     )
@@ -824,9 +1001,10 @@ class MainActivity : FragmentActivity() {
                                         syncing = syncing,
                                         onBack = { settingsSubRoute = null },
                                         onSync = { doSync() },
-                                        onExportFormat = { fmt, pwd ->
+                                        onExportFormat = { fmt, pwd, masterPwd ->
                                             pendingExportFormat = fmt
                                             pendingExportPassword = pwd
+                                            pendingExportMasterPassword = masterPwd
                                             val fileName = when (fmt) {
                                                 "encrypted_json" -> "asterwarden-export.encrypted.json"
                                                 "csv" -> "asterwarden-bitwarden.csv"
@@ -836,18 +1014,19 @@ class MainActivity : FragmentActivity() {
                                                 "cxf" -> "asterwarden-exchange.cxf.json"
                                                 else -> "asterwarden-export.json"
                                             }
+                                            (application as? AsterWardenApp)?.setTransientExternalFlowActive(true)
                                             exportVaultLauncher.launch(fileName)
                                         },
                                         onImportVault = {
+                                            (application as? AsterWardenApp)?.setTransientExternalFlowActive(true)
                                             importVaultLauncher.launch(arrayOf("application/json", "*/*"))
                                         },
                                         onLogout = {
                                             scope.launch {
                                                 BiometricKeystoreManager.clearEnrollment(this@MainActivity)
+                                                clearSensitiveUiState()
                                                 runCatching { NativeBridge.logout() }.onSuccess {
                                                     snapshot = it
-                                                    selectedItem = null
-                                                    settingsSubRoute = null
                                                 }
                                             }
                                         },
@@ -868,7 +1047,7 @@ class MainActivity : FragmentActivity() {
                                 ScreenRoute.SecuritySettings -> {
                                     SecuritySettingsScreen(
                                         activity = this@MainActivity,
-                                        isV2 = snapshot.encryptionVersion == 2,
+                                        accountId = snapshot.accountId.orEmpty(),
                                         pinEnabled = snapshot.pinEnabled,
                                         onSnapshotUpdate = { snapshot = it },
                                         prefs = prefs,
@@ -971,7 +1150,7 @@ class MainActivity : FragmentActivity() {
                                                             onCopySecret = { label, value ->
                                                                 OtpClipboardNotifier.copySensitive(
                                                                     applicationContext,
-                                                                    label,
+                                                                    OtpClipboardNotifier.GENERIC_CLIPBOARD_LABEL,
                                                                     value,
                                                                     prefs.clipboardClearSeconds,
                                                                 )
@@ -988,7 +1167,7 @@ class MainActivity : FragmentActivity() {
                                                             onCopySecret = { label, value ->
                                                                 OtpClipboardNotifier.copySensitive(
                                                                     applicationContext,
-                                                                    label,
+                                                                    OtpClipboardNotifier.GENERIC_CLIPBOARD_LABEL,
                                                                     value,
                                                                     prefs.clipboardClearSeconds,
                                                                 )
@@ -1015,10 +1194,9 @@ class MainActivity : FragmentActivity() {
                                                             onOpenDeviceRequests = { settingsSubRoute = SettingsSubRoute.DeviceRequests },
                                                             onLock = {
                                                                 scope.launch {
+                                                                    clearSensitiveUiState()
                                                                     runCatching { NativeBridge.lock() }.onSuccess {
                                                                         snapshot = it
-                                                                        selectedItem = null
-                                                                        settingsSubRoute = null
                                                                     }
                                                                 }
                                                             },
@@ -1108,10 +1286,9 @@ class MainActivity : FragmentActivity() {
                                                             },
                                                             onLock = {
                                                                 scope.launch {
+                                                                    clearSensitiveUiState()
                                                                     runCatching { NativeBridge.lock() }.onSuccess {
                                                                         snapshot = it
-                                                                        activeVaultBucket = null
-                                                                        settingsSubRoute = null
                                                                     }
                                                                 }
                                                             },
@@ -1253,6 +1430,130 @@ class MainActivity : FragmentActivity() {
                                             importPasswordError = null
                                         },
                                         enabled = !importingEncrypted,
+                                    ) {
+                                        Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
+                                    }
+                                },
+                            )
+                        }
+
+                        if (pendingTrashReprompt != null) {
+                            val action = pendingTrashReprompt!!
+                            val isRestore = action is PendingTrashRepromptAction.Restore
+                            AlertDialog(
+                                onDismissRequest = {
+                                    if (!trashRepromptBusy) {
+                                        pendingTrashReprompt = null
+                                        trashRepromptPwd = ""
+                                        trashRepromptError = null
+                                    }
+                                },
+                                title = {
+                                    Text(
+                                        i18n.l("需要验证主密码", "Master Password Required"),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            if (isRestore) {
+                                                i18n.l(
+                                                    "恢复受主密码保护的项目「${action.item.name}」前需要验证主密码。",
+                                                    "Verify your master password to restore protected item \"${action.item.name}\".",
+                                                )
+                                            } else {
+                                                i18n.l(
+                                                    "彻底删除受主密码保护的项目「${action.item.name}」前需要验证主密码。",
+                                                    "Verify your master password to permanently delete protected item \"${action.item.name}\".",
+                                                )
+                                            },
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        OutlinedTextField(
+                                            value = trashRepromptPwd,
+                                            onValueChange = {
+                                                trashRepromptPwd = it
+                                                trashRepromptError = null
+                                            },
+                                            label = { Text(i18n.l("主密码", "Master Password"), fontSize = 12.sp) },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            singleLine = true,
+                                            enabled = !trashRepromptBusy,
+                                            isError = trashRepromptError != null,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (trashRepromptError != null) {
+                                            Text(
+                                                trashRepromptError!!,
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            val pwd = trashRepromptPwd
+                                            if (pwd.isEmpty() || trashRepromptBusy) return@Button
+                                            trashRepromptBusy = true
+                                            trashRepromptError = null
+                                            scope.launch {
+                                                try {
+                                                    NativeBridge.authorizeItemReprompt(action.item.id, pwd)
+                                                    val updated = when (action) {
+                                                        is PendingTrashRepromptAction.Restore ->
+                                                            NativeBridge.restoreItem(action.item.id)
+                                                        is PendingTrashRepromptAction.PermanentDelete ->
+                                                            NativeBridge.permanentDeleteItem(action.item.id)
+                                                    }
+                                                    snapshot = updated
+                                                    pendingTrashReprompt = null
+                                                    trashRepromptError = null
+                                                    toast(
+                                                        if (isRestore) i18n.l("已从回收站恢复", "Restored from Trash")
+                                                        else i18n.l("已彻底删除", "Deleted permanently"),
+                                                    )
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (err: Throwable) {
+                                                    trashRepromptError = i18n.localizeError(err.message)
+                                                } finally {
+                                                    trashRepromptPwd = ""
+                                                    trashRepromptBusy = false
+                                                }
+                                            }
+                                        },
+                                        enabled = trashRepromptPwd.isNotEmpty() && !trashRepromptBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        if (trashRepromptBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        } else {
+                                            Text(
+                                                if (isRestore) i18n.l("验证并恢复", "Verify & Restore")
+                                                else i18n.l("验证并彻底删除", "Verify & Delete"),
+                                                fontSize = 12.5.sp,
+                                            )
+                                        }
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = {
+                                            pendingTrashReprompt = null
+                                            trashRepromptPwd = ""
+                                            trashRepromptError = null
+                                        },
+                                        enabled = !trashRepromptBusy,
                                     ) {
                                         Text(i18n.l("取消", "Cancel"), fontSize = 12.5.sp)
                                     }

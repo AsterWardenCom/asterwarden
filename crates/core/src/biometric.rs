@@ -25,16 +25,35 @@ mod imp {
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
+    };
     use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
     use windows::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
         DispatchMessageW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
         PeekMessageW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes,
-        SetWindowPos, ShowWindow, TranslateMessage, ASFW_ANY, HWND_TOPMOST, LWA_ALPHA, MSG,
-        PM_REMOVE, SWP_SHOWWINDOW, SW_SHOW, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_POPUP,
+        SetWindowPos, ShowWindow, TranslateMessage, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE,
+        SWP_SHOWWINDOW, SW_SHOW, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
     };
+
+    struct ComApartment(bool);
+
+    impl ComApartment {
+        fn init_sta() -> Self {
+            let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+            Self(ok)
+        }
+    }
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
 
     unsafe extern "system" fn helper_wnd_proc(
         hwnd: HWND,
@@ -116,7 +135,7 @@ mod imp {
                     && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
                 let _ = SetForegroundWindow(hwnd);
                 let _ = BringWindowToTop(hwnd);
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = AllowSetForegroundWindow(GetCurrentProcessId());
                 if attached {
                     let _ = AttachThreadInput(cur_tid, fg_tid, false);
                 }
@@ -201,7 +220,8 @@ mod imp {
             .name("aw-win-hello".into())
             .spawn(move || {
                 let outcome = (|| -> Result<(), String> {
-                    let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+                    // Drop order is strictly reverse of declaration: op -> helper -> _com (CoUninitialize).
+                    let _com = ComApartment::init_sta();
                     let hmsg = HSTRING::from(msg);
                     let helper = unsafe { HelperWindow::create_over_foreground() };
 
@@ -226,14 +246,19 @@ mod imp {
                         }
                     };
 
-                    // Pump Win32 messages on the owner STA thread while waiting for Windows Hello
+                    // Pump Win32 messages on the owner STA thread with a bounded timeout
                     let mut wm = MSG::default();
+                    let started = std::time::Instant::now();
                     loop {
                         while unsafe { PeekMessageW(&mut wm, None, 0, 0, PM_REMOVE).as_bool() } {
                             unsafe {
                                 let _ = TranslateMessage(&wm);
                                 DispatchMessageW(&wm);
                             }
+                        }
+                        if super::pump_timed_out(started, std::time::Instant::now()) {
+                            let _ = op.Cancel();
+                            return Err("Windows Hello 验证超时".into());
                         }
                         match op.Status() {
                             Ok(st) if st.0 == 0 => {
@@ -246,11 +271,6 @@ mod imp {
                     let result = op
                         .GetResults()
                         .map_err(|e| format!("Windows Hello 验证调用失败: {e}"))?;
-
-                    drop(helper);
-                    if com_init {
-                        unsafe { CoUninitialize() };
-                    }
 
                     match result {
                         UserConsentVerificationResult::Verified => Ok(()),
@@ -319,3 +339,59 @@ mod imp {
 }
 
 pub use imp::{check_availability, verify_user};
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const BIOMETRIC_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn pump_timed_out(started: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(started) >= BIOMETRIC_PROMPT_TIMEOUT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct DropOrderGuard {
+        name: &'static str,
+        log: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Drop for DropOrderGuard {
+        fn drop(&mut self) {
+            self.log.borrow_mut().push(self.name);
+        }
+    }
+
+    #[test]
+    fn raii_com_apartment_drops_last_even_on_early_error() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let res: Result<(), &'static str> = (|| {
+            let _com = DropOrderGuard {
+                name: "com",
+                log: Rc::clone(&log),
+            };
+            let _helper = DropOrderGuard {
+                name: "helper",
+                log: Rc::clone(&log),
+            };
+            let _op = DropOrderGuard {
+                name: "op",
+                log: Rc::clone(&log),
+            };
+            Err("simulated early failure")
+        })();
+        assert!(res.is_err());
+        assert_eq!(*log.borrow(), vec!["op", "helper", "com"]);
+    }
+
+    #[test]
+    fn pump_deadline_enforces_bounded_timeout() {
+        let t0 = std::time::Instant::now();
+        assert!(!pump_timed_out(t0, t0 + std::time::Duration::from_secs(119)));
+        assert!(pump_timed_out(t0, t0 + std::time::Duration::from_secs(120)));
+        assert!(pump_timed_out(t0, t0 + std::time::Duration::from_secs(240)));
+    }
+}

@@ -20,6 +20,7 @@ import {
 import { AsterLogo } from './BrandMark';
 import { AsterSelect } from './AsterSelect';
 import { ConfirmDialog } from './ConfirmDialog';
+import { WindowControls } from './WindowControls';
 import { useI18n } from '../i18n';
 import type {
   AuthChallenge,
@@ -118,6 +119,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setPin('');
     setOtp('');
     setError(null);
+    setPendingDevice2faReq(null);
+    setDeviceReq(null);
     if (isLocked) {
       setTimeout(() => {
         if (snapshot.pinEnabled && unlockMode === 'pin') {
@@ -127,7 +130,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
       }, 60);
     }
-  }, [isLocked, snapshot.account?.email, unlockMode, snapshot.pinEnabled]);
+  }, [isLocked, snapshot.accountId, snapshot.account?.email, unlockMode, snapshot.pinEnabled]);
 
   useEffect(() => {
     window.asterwarden
@@ -504,12 +507,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="h-full w-full flex flex-col bg-gradient-to-br from-slate-50 via-blue-50/40 to-slate-100 dark:from-[#090d14] dark:via-[#0e1523] dark:to-[#090d14] relative overflow-hidden">
-      {/* Minimal Drag Titlebar (ZERO buttons!) */}
-      <div className="h-9 w-full app-drag flex items-center px-4 gap-2 shrink-0 bg-[var(--aw-sidebar)] border-b border-[var(--aw-border)]/70">
+      {/* Minimal Drag Titlebar (custom controls on Linux) */}
+      <div
+        onDoubleClick={() => {
+          if (window.asterwarden?.platform === 'linux') {
+            void window.asterwarden.windowToggleMaximize?.();
+          }
+        }}
+        className="h-9 w-full app-drag flex items-center pl-4 pr-0 gap-2 shrink-0 bg-[var(--aw-sidebar)] border-b border-[var(--aw-border)]/70"
+      >
         <AsterLogo size={18} />
         <span className="text-xs font-semibold tracking-tight text-slate-600 dark:text-slate-400">
           Aster Warden
         </span>
+        <WindowControls />
       </div>
 
       {/* Subtle ambient glow */}
@@ -739,6 +750,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       setAuthTab('password');
                       setError(null);
                       setDeviceReq(null);
+                      setPendingDevice2faReq(null);
+                      setOtp('');
                     }}
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition cursor-pointer"
                   >
@@ -796,6 +809,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           onClick={() => {
                             void cancelPasskey();
                             setChallenge(null);
+                            setPendingDevice2faReq(null);
+                            setSelectedProvider(null);
+                            setOtp('');
+                            setError(null);
                           }}
                           className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
                         >
@@ -873,7 +890,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => setChallenge(null)}
+                          onClick={() => {
+                            setChallenge(null);
+                            setPendingDevice2faReq(null);
+                            setSelectedProvider(null);
+                            setOtp('');
+                            setError(null);
+                          }}
                           className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
                         >
                           {L('返回', 'Back')}

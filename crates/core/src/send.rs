@@ -19,7 +19,8 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use crate::crypto::{
-    decrypt_bytes, decrypt_string, encrypt_bytes, encrypt_string, CryptoError, SymmetricKey,
+    decrypt_bytes_authenticated, decrypt_string_authenticated, encrypt_bytes, encrypt_string,
+    CryptoError, SymmetricKey,
 };
 use crate::types::{RawSend, VaultSend};
 
@@ -52,6 +53,9 @@ pub fn hash_send_password(password: &str, seed: &[u8]) -> String {
 /// Bitwarden binary buffer format (used by File Sends & Cipher Attachments):
 /// `[type=2 (1B)] [iv (16B)] [mac (32B)] [ciphertext (...)]`
 pub fn encrypt_binary_buffer(plain: &[u8], key: &SymmetricKey) -> Result<Vec<u8>, CryptoError> {
+    if !key.has_mac {
+        return Err(CryptoError::InvalidFormat("二进制加密需要 64 字节含 MAC 密钥".into()));
+    }
     let mut iv = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut iv);
     let ct = Aes256CbcEnc::new(&key.enc_key.into(), &iv.into())
@@ -72,6 +76,9 @@ pub fn encrypt_binary_buffer(plain: &[u8], key: &SymmetricKey) -> Result<Vec<u8>
 }
 
 pub fn decrypt_binary_buffer(buf: &[u8], key: &SymmetricKey) -> Result<Vec<u8>, CryptoError> {
+    if !key.has_mac {
+        return Err(CryptoError::InvalidFormat("二进制解密需要 64 字节含 MAC 密钥".into()));
+    }
     if buf.len() < 1 + 16 + 32 + 16 {
         return Err(CryptoError::InvalidFormat("二进制密文长度无效".into()));
     }
@@ -107,13 +114,13 @@ pub fn decrypt_send_with_seed(
     let send_key = derive_send_key(seed)?;
     let seed_b64url = B64URL.encode(seed);
 
-    let name = decrypt_string(Some(&raw.name), &send_key)?;
-    let notes = decrypt_string(raw.notes.as_deref(), &send_key)?;
+    let name = decrypt_string_authenticated(Some(&raw.name), &send_key)?;
+    let notes = decrypt_string_authenticated(raw.notes.as_deref(), &send_key)?;
     let text = raw
         .text
         .as_ref()
         .and_then(|t| t.text.as_deref())
-        .map(|t| decrypt_string(Some(t), &send_key))
+        .map(|t| decrypt_string_authenticated(Some(t), &send_key))
         .transpose()?
         .unwrap_or_default();
 
@@ -121,7 +128,7 @@ pub fn decrypt_send_with_seed(
         .file
         .as_ref()
         .and_then(|f| f.file_name.as_deref())
-        .map(|fn_enc| decrypt_string(Some(fn_enc), &send_key))
+        .map(|fn_enc| decrypt_string_authenticated(Some(fn_enc), &send_key))
         .transpose()?;
     let file_size = raw.file.as_ref().and_then(|f| f.size_name.clone());
 
@@ -153,7 +160,7 @@ pub fn decrypt_send(
     user_key: &SymmetricKey,
     web_vault_base: &str,
 ) -> Result<VaultSend, CryptoError> {
-    let mut seed = decrypt_bytes(&raw.key, user_key)?;
+    let mut seed = decrypt_bytes_authenticated(&raw.key, user_key)?;
     let res = decrypt_send_with_seed(raw, &seed, web_vault_base);
     seed.zeroize();
     res
@@ -404,8 +411,59 @@ pub fn encrypt_update_send(
     params: &UpdateSendParams,
     user_key: &SymmetricKey,
 ) -> Result<serde_json::Value, CryptoError> {
-    let mut seed = decrypt_bytes(&existing.key, user_key)?;
+    let mut seed = decrypt_bytes_authenticated(&existing.key, user_key)?;
     let res = encrypt_update_send_with_seed(existing, params, &seed);
     seed.zeroize();
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_buffer_requires_has_mac() {
+        let key_no_mac = SymmetricKey::from_bytes(&[0x11u8; 32]).unwrap();
+        assert!(!key_no_mac.has_mac);
+        assert!(encrypt_binary_buffer(b"secret", &key_no_mac).is_err());
+
+        let key_with_mac = SymmetricKey::generate();
+        let enc = encrypt_binary_buffer(b"secret", &key_with_mac).unwrap();
+        assert!(decrypt_binary_buffer(&enc, &key_no_mac).is_err());
+        assert_eq!(decrypt_binary_buffer(&enc, &key_with_mac).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn decrypt_send_rejects_type0_ciphertext() {
+        use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let user_key = SymmetricKey::generate();
+        let iv = [3u8; 16];
+        let seed = [9u8; 16];
+        let ct = Aes256CbcEnc::new(&user_key.enc_key.into(), &iv.into())
+            .encrypt_padded_vec_mut::<Pkcs7>(&seed);
+        let type0_key = format!("0.{}|{}", B64.encode(iv), B64.encode(ct));
+
+        let send_key = derive_send_key(&seed).unwrap();
+        let raw = RawSend {
+            id: "s1".into(),
+            access_id: "a1".into(),
+            send_type: 0,
+            name: encrypt_string("name", &send_key).unwrap(),
+            notes: None,
+            key: type0_key,
+            text: Some(crate::types::RawSendText {
+                text: Some(encrypt_string("hello", &send_key).unwrap()),
+                hidden: false,
+            }),
+            file: None,
+            access_count: 0,
+            max_access_count: None,
+            deletion_date: "2027-01-01T00:00:00Z".into(),
+            expiration_date: None,
+            password: None,
+            disabled: false,
+            hide_email: false,
+        };
+        assert!(decrypt_send(&raw, &user_key, "https://vault.bitwarden.com").is_err());
+    }
 }

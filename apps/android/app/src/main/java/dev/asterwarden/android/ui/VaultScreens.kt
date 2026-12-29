@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -39,6 +40,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2232,7 +2237,14 @@ fun ItemDetailScreen(
     collections: List<VaultCollection> = emptyList(),
     onShareToOrg: ((String, List<String>) -> Unit)? = null,
     onUpdateCollections: ((List<String>) -> Unit)? = null,
+    requiresReprompt: Boolean = false,
+    onAuthorizeReprompt: (suspend (String) -> Result<VaultItem>)? = null,
 ) {
+    val scope = rememberCoroutineScope()
+    var repromptPassword by remember(item.id, requiresReprompt) { mutableStateOf("") }
+    var repromptPasswordVisible by remember(item.id, requiresReprompt) { mutableStateOf(false) }
+    var repromptVerifying by remember(item.id, requiresReprompt) { mutableStateOf(false) }
+    var repromptError by remember(item.id, requiresReprompt) { mutableStateOf<String?>(null) }
     var revealPwd by remember(item.id) { mutableStateOf(false) }
     var revealCardNum by remember(item.id) { mutableStateOf(false) }
     var revealCardCvv by remember(item.id) { mutableStateOf(false) }
@@ -2383,7 +2395,11 @@ fun ItemDetailScreen(
         )
     }
 
-    LaunchedEffect(item.id, item.login?.totp) {
+    LaunchedEffect(item.id, item.login?.totp, requiresReprompt) {
+        if (requiresReprompt) {
+            totp = null
+            return@LaunchedEffect
+        }
         val secret = item.login?.totp
         if (secret.isNullOrBlank()) {
             totp = null
@@ -2410,7 +2426,7 @@ fun ItemDetailScreen(
                     }
                 },
                 actions = {
-                    if (!readOnly) {
+                    if (!readOnly && !requiresReprompt) {
                     IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
                         Icon(
                             if (item.favorite) Icons.Default.Star else Icons.Default.StarBorder,
@@ -2486,6 +2502,138 @@ fun ItemDetailScreen(
             )
         },
     ) { pad ->
+        if (requiresReprompt) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CompactCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = AsterBlue.copy(alpha = 0.12f),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = AsterBlue,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            i18n.l("需要验证主密码", "Master Password Required"),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            i18n.l(
+                                "此项目已启用主密码二次确认，请输入主密码以查看、复制或编辑敏感内容。",
+                                "This item requires master password verification before viewing, copying, or editing sensitive details.",
+                            ),
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = repromptPassword,
+                            onValueChange = {
+                                repromptPassword = it
+                                repromptError = null
+                            },
+                            label = { Text(i18n.l("主密码", "Master Password"), fontSize = 12.sp) },
+                            visualTransformation = if (repromptPasswordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                IconButton(onClick = { repromptPasswordVisible = !repromptPasswordVisible }) {
+                                    Icon(
+                                        if (repromptPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            enabled = !repromptVerifying,
+                            isError = repromptError != null,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (repromptError != null) {
+                            Text(
+                                repromptError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onBack,
+                                enabled = !repromptVerifying,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Text(i18n.l("取消", "Cancel"), fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    val pwd = repromptPassword
+                                    if (pwd.isEmpty() || repromptVerifying || onAuthorizeReprompt == null) return@Button
+                                    repromptVerifying = true
+                                    repromptError = null
+                                    scope.launch {
+                                        val res = onAuthorizeReprompt(pwd)
+                                        res.onSuccess {
+                                            repromptPassword = ""
+                                            repromptError = null
+                                        }.onFailure { err ->
+                                            repromptError = i18n.localizeError(err.message)
+                                        }
+                                        repromptVerifying = false
+                                    }
+                                },
+                                enabled = repromptPassword.isNotEmpty() && !repromptVerifying && onAuthorizeReprompt != null,
+                                colors = ButtonDefaults.buttonColors(containerColor = AsterBlue, contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                if (repromptVerifying) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                } else {
+                                    Text(i18n.l("验证并查看", "Verify & View"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3064,7 +3212,7 @@ fun ItemDetailScreen(
                                 ) {
                                     Icon(Icons.Default.Lock, null, tint = AsterAmber, modifier = Modifier.size(14.dp))
                                     Text(
-                                        i18n.l("非 Bitwarden Premium 用户无法使用此功能", "Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments"),
+                                        i18n.l("非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能", "Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments"),
                                         fontSize = 11.5.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -4132,6 +4280,7 @@ fun ItemEditorScreen(
                             value = walletPassphrase,
                             onValueChange = { walletPassphrase = it },
                             placeholder = i18n.l("留空则不使用额外短语", "Leave empty if unused"),
+                            isSensitive = true,
                         )
                         Button(
                             enabled = !walletBusy,
@@ -4183,6 +4332,7 @@ fun ItemEditorScreen(
                             value = password,
                             onValueChange = { password = it },
                             mono = true,
+                            isSensitive = true,
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
@@ -4218,6 +4368,7 @@ fun ItemEditorScreen(
                             onValueChange = { totp = it },
                             placeholder = "JBSWY3DPEHPK3PXP / otpauth://...",
                             mono = true,
+                            isSensitive = true,
                         )
                     }
                 }
@@ -4315,6 +4466,7 @@ fun ItemEditorScreen(
                             value = cardNumber,
                             onValueChange = { cardNumber = it },
                             mono = true,
+                            isSensitive = true,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             EditorField(
@@ -4336,6 +4488,7 @@ fun ItemEditorScreen(
                                 value = cardCode,
                                 onValueChange = { cardCode = it },
                                 mono = true,
+                                isSensitive = true,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -4475,6 +4628,7 @@ fun ItemEditorScreen(
                                     value = idSsn,
                                     onValueChange = { idSsn = it },
                                     mono = true,
+                                    isSensitive = true,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     EditorField(
@@ -4482,6 +4636,7 @@ fun ItemEditorScreen(
                                         value = idPassport,
                                         onValueChange = { idPassport = it },
                                         mono = true,
+                                        isSensitive = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                     EditorField(
@@ -4489,6 +4644,7 @@ fun ItemEditorScreen(
                                         value = idLicense,
                                         onValueChange = { idLicense = it },
                                         mono = true,
+                                        isSensitive = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -4540,6 +4696,7 @@ fun ItemEditorScreen(
                             singleLine = false,
                             minLines = 4,
                             maxLines = 8,
+                            isSensitive = true,
                         )
                         EditorField(
                             label = i18n.l("SSH 公钥 (Public Key)", "Public Key"),
@@ -4660,6 +4817,11 @@ fun ItemEditorScreen(
                                     )
                                 }
                             } else {
+                                val isTplSensitive = tf.fieldType == 1 ||
+                                    tf.name.equals("Seed Phrase", true) ||
+                                    tf.name.equals("Private Key", true) ||
+                                    tf.name.equals("Mnemonic", true) ||
+                                    tf.name.equals("Recovery Codes", true)
                                 EditorField(
                                     label = if (tf.fieldType == 1) "$lbl · ${i18n.l("隐藏", "Hidden")}" else lbl,
                                     value = cur,
@@ -4672,6 +4834,7 @@ fun ItemEditorScreen(
                                     singleLine = !tf.multiline,
                                     minLines = if (tf.multiline) 3 else 1,
                                     maxLines = if (tf.multiline) 6 else 1,
+                                    isSensitive = isTplSensitive,
                                     trailingContent = when {
                                         canGen -> {
                                             {
@@ -4876,6 +5039,11 @@ fun ItemEditorScreen(
                                             field.name.equals("Variables (.env)", true) ||
                                             field.name.equals("Recovery Codes", true) ||
                                             field.value.contains("\n")
+                                        val isCustomSensitive = field.fieldType == 1 ||
+                                            field.name.equals("Seed Phrase", true) ||
+                                            field.name.equals("Recovery Codes", true) ||
+                                            field.name.equals("Mnemonic", true) ||
+                                            field.name.equals("Private Key", true)
                                         EditorField(
                                             label = if (field.fieldType == 1) i18n.l("隐藏值", "Hidden Value") else i18n.l("字段值", "Field Value"),
                                             value = field.value,
@@ -4886,6 +5054,7 @@ fun ItemEditorScreen(
                                             singleLine = !isMultiline,
                                             minLines = if (isMultiline) 3 else 1,
                                             maxLines = if (isMultiline) 6 else 1,
+                                            isSensitive = isCustomSensitive,
                                         )
                                     }
                                 }
@@ -4918,6 +5087,17 @@ fun ItemEditorScreen(
     }
 }
 
+internal fun editorKeyboardOptions(isSensitive: Boolean): KeyboardOptions =
+    if (isSensitive) {
+        KeyboardOptions(
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            capitalization = KeyboardCapitalization.None,
+        )
+    } else {
+        KeyboardOptions.Default
+    }
+
 @Composable
 private fun EditorField(
     label: String,
@@ -4930,6 +5110,7 @@ private fun EditorField(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
     focusRequester: FocusRequester? = null,
+    isSensitive: Boolean = false,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -4981,6 +5162,7 @@ private fun EditorField(
                         singleLine = singleLine,
                         minLines = minLines,
                         maxLines = maxLines,
+                        keyboardOptions = editorKeyboardOptions(isSensitive),
                         textStyle = TextStyle(
                             fontSize = if (mono) 12.5.sp else 13.5.sp,
                             fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,

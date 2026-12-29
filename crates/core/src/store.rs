@@ -10,11 +10,54 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+#[cfg(test)]
+pub(crate) static TEST_DATA_DIR_MUTEX: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
 static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn ensure_secure_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Refusing symlink data directory",
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Data directory path exists and is not a directory",
+                    ));
+                }
+                if (meta.permissions().mode() & 0o777) != 0o700 {
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)?;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
+}
 
 /// Override the encrypted SQLite & state directory (required on Android `filesDir` and iOS App Group containers).
 pub fn set_data_dir_override(dir: PathBuf) {
-    let _ = fs::create_dir_all(&dir);
+    let _ = ensure_secure_dir(&dir);
     let _ = DATA_DIR_OVERRIDE.set(dir);
 }
 
@@ -29,7 +72,7 @@ use crate::types::{
 pub const DEMO_EMAIL: &str = "demo@asterwarden.local";
 pub const DEMO_PASSWORD: &str = "aster-demo-password";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredTokens {
     pub access_token: String,
@@ -46,20 +89,36 @@ pub struct EncryptedDiskState {
     pub encrypted_sync: SyncResponse,
 }
 
+fn resolve_default_data_dir_with(
+    proj_dir: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+) -> std::io::Result<PathBuf> {
+    if let Some(dir) = proj_dir {
+        return Ok(dir);
+    }
+    if let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(home.join(".local").join("share").join("asterwarden"));
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "Unable to determine secure AsterWarden data directory (HOME is unset; refusing /tmp fallback)",
+    ))
+}
+
 pub fn data_dir() -> PathBuf {
     if let Some(custom) = DATA_DIR_OVERRIDE.get() {
-        let _ = fs::create_dir_all(custom);
+        let _ = ensure_secure_dir(custom);
         return custom.clone();
     }
-    if let Some(proj) = ProjectDirs::from("dev", "AsterWarden", "AsterWarden") {
-        let dir = proj.data_local_dir().to_path_buf();
-        let _ = fs::create_dir_all(&dir);
-        dir
-    } else {
-        let dir = std::env::temp_dir().join("asterwarden");
-        let _ = fs::create_dir_all(&dir);
-        dir
-    }
+    let proj_dir = ProjectDirs::from("dev", "AsterWarden", "AsterWarden")
+        .map(|p| p.data_local_dir().to_path_buf());
+    let home_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let dir = resolve_default_data_dir_with(proj_dir, home_dir)
+        .expect("Unable to determine secure AsterWarden data directory");
+    let _ = ensure_secure_dir(&dir);
+    dir
 }
 
 pub fn state_file_path() -> PathBuf {
@@ -70,14 +129,144 @@ pub fn state_file_path_string() -> String {
     state_file_path().display().to_string()
 }
 
-/// Protect a local secret string using OS-level user-bound encryption (Windows DPAPI).
-pub fn protect_local_secret(plaintext: &str) -> String {
+/// Protect a local secret string using OS-level user-bound encryption (Windows DPAPI, macOS Keychain,
+/// Linux Secret Service, or Android sandbox key). Fails closed without plaintext fallback.
+pub fn protect_local_secret(plaintext: &str) -> Result<String, String> {
     dpapi::protect(plaintext)
 }
 
-/// Unprotect a local secret string protected by `protect_local_secret`.
-pub fn unprotect_local_secret(value: &str) -> String {
+/// Unprotect a local secret string protected by `protect_local_secret`. Fails closed on missing prefix or error.
+pub fn unprotect_local_secret(value: &str) -> Result<String, String> {
     dpapi::unprotect(value)
+}
+
+/// Sanitize a remote/untrusted attachment filename into a single safe file name
+/// stripped of path separators, traversal segments, control chars, and Windows reserved device names.
+pub fn sanitize_attachment_filename(raw: &str) -> String {
+    let last_segment = raw
+        .split(['/', '\\'])
+        .rev()
+        .find(|seg| !seg.trim().is_empty())
+        .unwrap_or("");
+    let mut cleaned: String = last_segment
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if cleaned.is_empty()
+        || cleaned == "."
+        || cleaned == ".."
+        || cleaned.chars().all(|c| c == '.')
+    {
+        return "attachment.bin".to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or("");
+    let is_reserved = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        cleaned = format!("_{cleaned}");
+    }
+    if cleaned.chars().count() > 200 {
+        cleaned = cleaned.chars().take(200).collect();
+        cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
+        if cleaned.is_empty() {
+            return "attachment.bin".to_string();
+        }
+    }
+    cleaned
+}
+
+/// Write sensitive export or attachment bytes to a private file (`0o600` on Unix),
+/// refusing symlinks and avoiding world-readable intermediate creation.
+pub fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            ensure_secure_dir(parent)?;
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Refusing symlink target file",
+            ));
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Target path is a directory",
+            ));
+        }
+        _ => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    }
+}
+
+/// Resolve an attachment target path inside `base_dir`, enforcing single-component containment.
+pub fn resolve_safe_attachment_path(
+    base_dir: &std::path::Path,
+    raw_file_name: &str,
+) -> std::io::Result<PathBuf> {
+    let safe_name = sanitize_attachment_filename(raw_file_name);
+    let target = base_dir.join(&safe_name);
+    if target.parent() != Some(base_dir) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Invalid attachment target path",
+        ));
+    }
+    Ok(target)
 }
 
 #[cfg(target_os = "windows")]
@@ -86,6 +275,7 @@ mod dpapi {
     use base64::Engine;
     use std::ffi::c_void;
     use std::ptr;
+    use zeroize::Zeroize;
 
     #[repr(C)]
     struct DataBlob {
@@ -123,13 +313,14 @@ mod dpapi {
 
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
-    pub fn protect(plaintext: &str) -> String {
-        if plaintext.is_empty() || plaintext.starts_with("dpapi:") {
-            return plaintext.to_string();
-        }
+    pub fn protect(plaintext: &str) -> Result<String, String> {
         let mut bytes = plaintext.as_bytes().to_vec();
+        let cb_data = u32::try_from(bytes.len()).map_err(|_| {
+            bytes.zeroize();
+            "Secret exceeds DPAPI size limit".to_string()
+        })?;
         let in_blob = DataBlob {
-            cb_data: bytes.len() as u32,
+            cb_data,
             pb_data: bytes.as_mut_ptr(),
         };
         let mut out_blob = DataBlob {
@@ -147,6 +338,7 @@ mod dpapi {
                 &mut out_blob,
             )
         };
+        bytes.zeroize();
         if ok != 0 && !out_blob.pb_data.is_null() {
             let slice =
                 unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
@@ -154,21 +346,25 @@ mod dpapi {
             unsafe {
                 LocalFree(out_blob.pb_data as *mut c_void);
             }
-            encoded
+            Ok(encoded)
         } else {
-            plaintext.to_string()
+            Err("Windows DPAPI protection failed".to_string())
         }
     }
 
-    pub fn unprotect(value: &str) -> String {
+    pub fn unprotect(value: &str) -> Result<String, String> {
         let Some(b64) = value.strip_prefix("dpapi:") else {
-            return value.to_string();
+            return Err("Missing dpapi prefix".to_string());
         };
-        let Ok(mut raw) = B64.decode(b64) else {
-            return String::new();
-        };
+        let mut raw = B64
+            .decode(b64.trim())
+            .map_err(|_| "Invalid dpapi base64 payload".to_string())?;
+        let cb_data = u32::try_from(raw.len()).map_err(|_| {
+            raw.zeroize();
+            "DPAPI payload exceeds size limit".to_string()
+        })?;
         let in_blob = DataBlob {
-            cb_data: raw.len() as u32,
+            cb_data,
             pb_data: raw.as_mut_ptr(),
         };
         let mut out_blob = DataBlob {
@@ -186,27 +382,316 @@ mod dpapi {
                 &mut out_blob,
             )
         };
+        raw.zeroize();
         if ok != 0 && !out_blob.pb_data.is_null() {
             let slice =
                 unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
-            let out = String::from_utf8_lossy(slice).to_string();
+            let out = std::str::from_utf8(slice)
+                .map(str::to_string)
+                .map_err(|_| "Invalid UTF-8 in DPAPI payload".to_string());
             unsafe {
+                std::ptr::write_bytes(out_blob.pb_data, 0, out_blob.cb_data as usize);
                 LocalFree(out_blob.pb_data as *mut c_void);
             }
             out
         } else {
-            String::new()
+            Err("Windows DPAPI unprotection failed".to_string())
         }
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), any(test, feature = "test-keystore")))]
 mod dpapi {
-    pub fn protect(plaintext: &str) -> String {
-        plaintext.to_string()
+    use crate::crypto::{decrypt_bytes_authenticated, encrypt_bytes, SymmetricKey};
+    use std::sync::OnceLock;
+    use zeroize::Zeroize;
+
+    fn test_key() -> &'static SymmetricKey {
+        static KEY: OnceLock<SymmetricKey> = OnceLock::new();
+        KEY.get_or_init(SymmetricKey::generate)
     }
-    pub fn unprotect(value: &str) -> String {
-        value.to_string()
+
+    pub fn protect(plaintext: &str) -> Result<String, String> {
+        let ct = encrypt_bytes(plaintext.as_bytes(), test_key()).map_err(|e| e.to_string())?;
+        Ok(format!("testkey:{ct}"))
+    }
+
+    pub fn unprotect(value: &str) -> Result<String, String> {
+        let ct = value
+            .strip_prefix("testkey:")
+            .ok_or_else(|| "Missing testkey prefix".to_string())?;
+        let mut plain = decrypt_bytes_authenticated(ct, test_key()).map_err(|e| e.to_string())?;
+        let res = String::from_utf8(plain.clone())
+            .map_err(|_| "Invalid UTF-8 in testkey payload".to_string());
+        plain.zeroize();
+        res
+    }
+}
+
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-keystore"))))]
+mod dpapi {
+    use crate::crypto::{decrypt_bytes_authenticated, encrypt_bytes, SymmetricKey};
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use zeroize::{Zeroize, Zeroizing};
+
+    const KEYCHAIN_SERVICE: &str = "com.asterwarden.local-store";
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    fn account_id() -> String {
+        hex::encode(Sha256::digest(
+            super::data_dir().to_string_lossy().as_bytes(),
+        ))
+    }
+
+    fn get_or_create_key(create: bool) -> Result<SymmetricKey, String> {
+        let account = account_id();
+        match security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, &account) {
+            Ok(mut raw) => {
+                let mut text = String::from_utf8(raw.clone()).map_err(|_| {
+                    raw.zeroize();
+                    "Invalid UTF-8 in macOS Keychain key".to_string()
+                })?;
+                raw.zeroize();
+                let mut decoded = B64.decode(text.trim()).map_err(|_| {
+                    text.zeroize();
+                    "Invalid base64 in macOS Keychain key".to_string()
+                })?;
+                text.zeroize();
+                let key = SymmetricKey::from_bytes(&decoded).map_err(|e| e.to_string());
+                decoded.zeroize();
+                key
+            }
+            Err(e) if create && e.code() == ERR_SEC_ITEM_NOT_FOUND => {
+                let key = SymmetricKey::generate();
+                let mut raw = key.to_bytes();
+                let b64 = Zeroizing::new(B64.encode(&raw));
+                raw.zeroize();
+                security_framework::passwords::set_generic_password(
+                    KEYCHAIN_SERVICE,
+                    &account,
+                    b64.as_bytes(),
+                )
+                .map_err(|err| format!("Failed to store macOS Keychain key: {err}"))?;
+                Ok(key)
+            }
+            Err(e) => Err(format!("macOS Keychain unavailable: {e}")),
+        }
+    }
+
+    pub fn protect(plaintext: &str) -> Result<String, String> {
+        let key = get_or_create_key(true)?;
+        let ct = encrypt_bytes(plaintext.as_bytes(), &key).map_err(|e| e.to_string())?;
+        Ok(format!("keychain:{ct}"))
+    }
+
+    pub fn unprotect(value: &str) -> Result<String, String> {
+        let ct = value
+            .strip_prefix("keychain:")
+            .ok_or_else(|| "Missing keychain prefix".to_string())?;
+        let key = get_or_create_key(false)?;
+        let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
+        let res = String::from_utf8(plain.clone())
+            .map_err(|_| "Invalid UTF-8 in keychain payload".to_string());
+        plain.zeroize();
+        res
+    }
+}
+
+#[cfg(all(target_os = "linux", not(any(test, feature = "test-keystore"))))]
+mod dpapi {
+    use crate::crypto::{decrypt_bytes_authenticated, encrypt_bytes, SymmetricKey};
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use zeroize::{Zeroize, Zeroizing};
+
+    fn profile_id() -> String {
+        hex::encode(Sha256::digest(
+            super::data_dir().to_string_lossy().as_bytes(),
+        ))
+    }
+
+    fn lookup_key() -> Result<SymmetricKey, String> {
+        let profile = profile_id();
+        let mut out = Command::new("secret-tool")
+            .args(["lookup", "application", "asterwarden", "profile", &profile])
+            .output()
+            .map_err(|e| format!("Linux Secret Service (secret-tool) unavailable: {e}"))?;
+        if !out.status.success() {
+            out.stdout.zeroize();
+            return Err("Linux Secret Service key not found or keyring locked".to_string());
+        }
+        let mut text = String::from_utf8(out.stdout.clone()).map_err(|_| {
+            out.stdout.zeroize();
+            "Invalid UTF-8 in Linux keyring key".to_string()
+        })?;
+        out.stdout.zeroize();
+        let mut decoded = B64.decode(text.trim()).map_err(|_| {
+            text.zeroize();
+            "Invalid base64 in Linux keyring key".to_string()
+        })?;
+        text.zeroize();
+        let key = SymmetricKey::from_bytes(&decoded).map_err(|e| e.to_string());
+        decoded.zeroize();
+        key
+    }
+
+    fn get_or_create_key() -> Result<SymmetricKey, String> {
+        if let Ok(existing) = lookup_key() {
+            return Ok(existing);
+        }
+        let profile = profile_id();
+        let key = SymmetricKey::generate();
+        let mut raw = key.to_bytes();
+        let b64 = Zeroizing::new(B64.encode(&raw));
+        raw.zeroize();
+
+        let mut child = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label=AsterWarden Local Store Key",
+                "application",
+                "asterwarden",
+                "profile",
+                &profile,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Linux Secret Service (secret-tool) unavailable: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(b64.as_bytes())
+                .map_err(|e| format!("Failed to write key to secret-tool stdin: {e}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed waiting for secret-tool: {e}"))?;
+        if !output.status.success() {
+            return Err("Failed to store local key in Linux Secret Service".to_string());
+        }
+        Ok(key)
+    }
+
+    pub fn protect(plaintext: &str) -> Result<String, String> {
+        let key = get_or_create_key()?;
+        let ct = encrypt_bytes(plaintext.as_bytes(), &key).map_err(|e| e.to_string())?;
+        Ok(format!("keyring:{ct}"))
+    }
+
+    pub fn unprotect(value: &str) -> Result<String, String> {
+        let ct = value
+            .strip_prefix("keyring:")
+            .ok_or_else(|| "Missing keyring prefix".to_string())?;
+        let key = lookup_key()?;
+        let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
+        let res = String::from_utf8(plain.clone())
+            .map_err(|_| "Invalid UTF-8 in keyring payload".to_string());
+        plain.zeroize();
+        res
+    }
+}
+
+#[cfg(all(target_os = "android", not(any(test, feature = "test-keystore"))))]
+mod dpapi {
+    use crate::crypto::{decrypt_bytes_authenticated, encrypt_bytes, SymmetricKey};
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use zeroize::Zeroize;
+
+    fn read_existing_key(path: &std::path::Path) -> Result<SymmetricKey, String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("Local wrapping key missing: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err("Refusing symlink .local.key".to_string());
+        }
+        if (meta.permissions().mode() & 0o777) != 0o600 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Failed to enforce 0600 on .local.key: {e}"))?;
+        }
+        let mut bytes = fs::read(path).map_err(|e| format!("Failed to read .local.key: {e}"))?;
+        let key = SymmetricKey::from_bytes(&bytes).map_err(|e| e.to_string());
+        bytes.zeroize();
+        key
+    }
+
+    fn get_or_create_key(create: bool) -> Result<SymmetricKey, String> {
+        let dir = super::data_dir();
+        super::ensure_secure_dir(&dir).map_err(|e| format!("Insecure data_dir: {e}"))?;
+        let path = dir.join(".local.key");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => read_existing_key(&path),
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
+                let key = SymmetricKey::generate();
+                let mut raw = key.to_bytes();
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&path)
+                {
+                    Ok(mut f) => {
+                        let wres = f.write_all(&raw).and_then(|()| f.sync_all());
+                        raw.zeroize();
+                        wres.map_err(|err| format!("Failed to write .local.key: {err}"))?;
+                        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                        Ok(key)
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        raw.zeroize();
+                        read_existing_key(&path)
+                    }
+                    Err(err) => {
+                        raw.zeroize();
+                        Err(format!("Failed to create .local.key: {err}"))
+                    }
+                }
+            }
+            Err(e) => Err(format!("Local wrapping key unavailable: {e}")),
+        }
+    }
+
+    pub fn protect(plaintext: &str) -> Result<String, String> {
+        let key = get_or_create_key(true)?;
+        let ct = encrypt_bytes(plaintext.as_bytes(), &key).map_err(|e| e.to_string())?;
+        Ok(format!("localkey:{ct}"))
+    }
+
+    pub fn unprotect(value: &str) -> Result<String, String> {
+        let ct = value
+            .strip_prefix("localkey:")
+            .ok_or_else(|| "Missing localkey prefix".to_string())?;
+        let key = get_or_create_key(false)?;
+        let mut plain = decrypt_bytes_authenticated(ct, &key).map_err(|e| e.to_string())?;
+        let res = String::from_utf8(plain.clone())
+            .map_err(|_| "Invalid UTF-8 in localkey payload".to_string());
+        plain.zeroize();
+        res
+    }
+}
+
+#[cfg(all(
+    not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )),
+    not(any(test, feature = "test-keystore"))
+))]
+mod dpapi {
+    pub fn protect(_plaintext: &str) -> Result<String, String> {
+        Err("OS local secret storage is not supported on this platform".to_string())
+    }
+    pub fn unprotect(_value: &str) -> Result<String, String> {
+        Err("OS local secret storage is not supported on this platform".to_string())
     }
 }
 
@@ -214,8 +699,18 @@ pub fn load_disk_state() -> Option<EncryptedDiskState> {
     let raw = fs::read_to_string(state_file_path()).ok()?;
     let mut state: EncryptedDiskState = serde_json::from_str(&raw).ok()?;
     if let Some(tokens) = state.tokens.as_mut() {
-        tokens.access_token = dpapi::unprotect(&tokens.access_token);
-        tokens.refresh_token = tokens.refresh_token.as_deref().map(dpapi::unprotect);
+        match unprotect_local_secret(&tokens.access_token) {
+            Ok(at) if !at.is_empty() => {
+                tokens.access_token = at;
+                tokens.refresh_token = tokens
+                    .refresh_token
+                    .as_deref()
+                    .and_then(|rt| unprotect_local_secret(rt).ok());
+            }
+            _ => {
+                state.tokens = None;
+            }
+        }
     }
     Some(state)
 }
@@ -223,8 +718,12 @@ pub fn load_disk_state() -> Option<EncryptedDiskState> {
 pub fn save_disk_state(state: &EncryptedDiskState) -> std::io::Result<()> {
     let mut to_write = state.clone();
     if let Some(tokens) = to_write.tokens.as_mut() {
-        tokens.access_token = dpapi::protect(&tokens.access_token);
-        tokens.refresh_token = tokens.refresh_token.as_deref().map(dpapi::protect);
+        tokens.access_token = protect_local_secret(&tokens.access_token)
+            .map_err(std::io::Error::other)?;
+        tokens.refresh_token = match tokens.refresh_token.as_deref() {
+            Some(rt) => Some(protect_local_secret(rt).map_err(std::io::Error::other)?),
+            None => None,
+        };
     }
     let path = state_file_path();
     let json = serde_json::to_string_pretty(&to_write)
@@ -488,4 +987,105 @@ pub fn build_encrypted_demo_state() -> Result<(EncryptedDiskState, SymmetricKey)
     };
 
     Ok((state, user_key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_attachment_filename_blocks_traversal_reserved_names_and_control_chars() {
+        assert_eq!(
+            sanitize_attachment_filename("../../.ssh/authorized_keys"),
+            "authorized_keys"
+        );
+        assert_eq!(
+            sanitize_attachment_filename(r"C:\Users\victim\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\evil.bat"),
+            "evil.bat"
+        );
+        assert_eq!(sanitize_attachment_filename("/etc/passwd"), "passwd");
+        assert_eq!(sanitize_attachment_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_attachment_filename("nul"), "_nul");
+        assert_eq!(sanitize_attachment_filename("COM1.log"), "_COM1.log");
+        assert_eq!(sanitize_attachment_filename("lpt9.exe"), "_lpt9.exe");
+        assert_eq!(sanitize_attachment_filename(".."), "attachment.bin");
+        assert_eq!(sanitize_attachment_filename("."), "attachment.bin");
+        assert_eq!(sanitize_attachment_filename(""), "attachment.bin");
+        assert_eq!(sanitize_attachment_filename("   \r\n\0 "), "attachment.bin");
+        assert_eq!(
+            sanitize_attachment_filename("re\0port:2026*?.pdf"),
+            "report2026.pdf"
+        );
+        assert_eq!(sanitize_attachment_filename("C:evil.bat"), "Cevil.bat");
+        assert_eq!(
+            sanitize_attachment_filename("report 2026 (final).pdf"),
+            "report 2026 (final).pdf"
+        );
+
+        let base = std::env::temp_dir().join("aw-att-safe-test");
+        let resolved = resolve_safe_attachment_path(&base, "../../.ssh/authorized_keys").unwrap();
+        assert_eq!(resolved.parent(), Some(base.as_path()));
+        assert_eq!(
+            resolved.file_name().and_then(|s| s.to_str()),
+            Some("authorized_keys")
+        );
+    }
+
+    #[test]
+    fn protect_and_unprotect_local_secret_fail_closed() {
+        let protected = protect_local_secret("oauth-refresh-secret-123").unwrap();
+        assert_ne!(protected, "oauth-refresh-secret-123");
+        #[cfg(target_os = "windows")]
+        assert!(protected.starts_with("dpapi:"));
+        assert_eq!(
+            unprotect_local_secret(&protected).unwrap(),
+            "oauth-refresh-secret-123"
+        );
+
+        let empty_protected = protect_local_secret("").unwrap();
+        assert_ne!(empty_protected, "");
+        assert_eq!(unprotect_local_secret(&empty_protected).unwrap(), "");
+
+        // Must NEVER return plaintext on missing prefix or malformed payload
+        assert!(unprotect_local_secret("raw-plaintext-secret").is_err());
+        assert!(unprotect_local_secret("").is_err());
+        assert!(unprotect_local_secret("dpapi:not-valid-b64!").is_err());
+        assert!(unprotect_local_secret("dpapi:AQID").is_err());
+    }
+
+    #[test]
+    fn data_dir_has_no_tmp_fallback_and_enforces_secure_dir() {
+        let home = PathBuf::from("home_user_dir");
+        let resolved = resolve_default_data_dir_with(None, Some(home.clone())).unwrap();
+        assert_eq!(
+            resolved,
+            home.join(".local").join("share").join("asterwarden")
+        );
+        assert!(resolve_default_data_dir_with(None, None).is_err());
+
+        let probe_dir = std::env::temp_dir().join(format!("aw-dir-sec-{}", uuid::Uuid::new_v4()));
+        ensure_secure_dir(&probe_dir).unwrap();
+        assert!(probe_dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&probe_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&probe_dir);
+    }
+
+    #[test]
+    fn write_private_file_writes_data_and_handles_directories() {
+        let dir = std::env::temp_dir().join(format!("aw-priv-file-{}", uuid::Uuid::new_v4()));
+        let file = dir.join("export.json");
+        write_private_file(&file, b"secret-export").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"secret-export");
+        assert!(write_private_file(&dir, b"nope").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, Github, Globe, Menu, Shield, X } from 'lucide-react';
 import { useI18n, WEBSITE_LANGUAGES, type Locale } from '../i18n';
 
-const GITHUB_REPO_URL = 'https://github.com/AsterWardenCom/asterwarden';
+export const GITHUB_REPO_URL = 'https://github.com/AsterWardenCom/asterwarden';
+export const GITHUB_ISSUES_URL = 'https://github.com/AsterWardenCom/asterwarden/issues';
+export const GITHUB_PULLS_URL = 'https://github.com/AsterWardenCom/asterwarden/pulls';
+export const GITHUB_SECURITY_ADVISORIES_URL =
+  'https://github.com/AsterWardenCom/asterwarden/security/advisories/new';
 
 export type PageId =
   | 'home'
@@ -14,31 +18,21 @@ export type PageId =
   | 'support'
   | '404';
 
-export const ContactReveal: React.FC<{ labelZh: string; labelEn: string }> = ({
-  labelZh,
-  labelEn,
-}) => {
+export const GitHubSupportLink: React.FC<{
+  href?: string;
+  labelZh: string;
+  labelEn: string;
+}> = ({ href = GITHUB_REPO_URL, labelZh, labelEn }) => {
   const { L } = useI18n();
-  const [shown, setShown] = useState(false);
-  const addr = 'support' + '@' + 'asterwarden.com';
-  if (shown) {
-    return (
-      <a
-        href={`mailto:${addr}`}
-        className="font-mono text-sm text-cyan-400 underline decoration-dotted underline-offset-4 hover:text-cyan-300"
-      >
-        {addr}
-      </a>
-    );
-  }
   return (
-    <button
-      type="button"
-      onClick={() => setShown(true)}
-      className="cursor-pointer text-cyan-400 underline decoration-dotted underline-offset-4 hover:text-cyan-300"
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-cyan-400 underline decoration-dotted underline-offset-4 hover:text-cyan-300"
     >
       {L(labelZh, labelEn)}
-    </button>
+    </a>
   );
 };
 

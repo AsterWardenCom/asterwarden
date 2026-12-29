@@ -22,6 +22,8 @@ export interface CollectionTreeNode {
   organizationId: string;
   /** Real collection ID if a collection exists at this exact path; null for virtual intermediate nodes */
   collectionId: string | null;
+  /** All distinct collection IDs represented directly at this node */
+  memberCollectionIds: string[];
   /** Segment display label (e.g. "Backend" for "Engineering/Backend") */
   label: string;
   /** Normalized slash-joined path (e.g. "Engineering/Backend") */
@@ -48,18 +50,31 @@ export interface OrganizationTreeGroup {
   collections: CollectionTreeNode[];
 }
 
-export function splitCollectionPath(rawName: string): string[] {
+export const MAX_COLLECTION_PATH_DEPTH = 16;
+
+export function splitCollectionPath(
+  rawName: string,
+  maxDepth = MAX_COLLECTION_PATH_DEPTH,
+): string[] {
   const parts = rawName
     .split('/')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  return parts.length > 0 ? parts : [rawName.trim() || 'Collection'];
+  if (parts.length === 0) {
+    return [rawName.trim() || 'Collection'];
+  }
+  const safeMax = Math.max(1, Math.floor(maxDepth));
+  if (parts.length <= safeMax) {
+    return parts;
+  }
+  return [...parts.slice(0, safeMax - 1), parts.slice(safeMax - 1).join('/')];
 }
 
 interface MutableNode {
   key: string;
   organizationId: string;
   collectionId: string | null;
+  memberCollectionIds: string[];
   label: string;
   fullPath: string;
   depth: number;
@@ -128,13 +143,19 @@ export function buildOrganizationTree(
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
       .map(finalizeNode);
 
-    const directSet = node.collectionId ? colItemSets.get(node.collectionId) : undefined;
-    const mergedItemSet = new Set<string>(directSet ? Array.from(directSet) : []);
-    const descendantIds: string[] = node.collectionId ? [node.collectionId] : [];
+    const directSet = new Set<string>();
+    for (const cid of node.memberCollectionIds) {
+      const s = colItemSets.get(cid);
+      if (s) {
+        for (const id of s) directSet.add(id);
+      }
+    }
+    const mergedItemSet = new Set<string>(directSet);
+    const descendantSet = new Set<string>(node.memberCollectionIds);
 
     for (const child of childResults) {
       for (const id of child.itemSet) mergedItemSet.add(id);
-      for (const cid of child.finalized.descendantCollectionIds) descendantIds.push(cid);
+      for (const cid of child.finalized.descendantCollectionIds) descendantSet.add(cid);
     }
 
     return {
@@ -142,12 +163,13 @@ export function buildOrganizationTree(
         key: node.key,
         organizationId: node.organizationId,
         collectionId: node.collectionId,
+        memberCollectionIds: [...node.memberCollectionIds],
         label: node.label,
         fullPath: node.fullPath,
         depth: node.depth,
-        directCount: directSet ? directSet.size : 0,
+        directCount: directSet.size,
         totalCount: mergedItemSet.size,
-        descendantCollectionIds: descendantIds,
+        descendantCollectionIds: Array.from(descendantSet),
         children: childResults.map((c) => c.finalized),
       },
       itemSet: mergedItemSet,
@@ -159,20 +181,48 @@ export function buildOrganizationTree(
     const orgCols = colsByOrg.get(orgId) || [];
     const rootMap = new Map<string, MutableNode>();
 
-    for (const col of orgCols) {
+    for (let colIdx = 0; colIdx < orgCols.length; colIdx++) {
+      const col = orgCols[colIdx];
       const segments = splitCollectionPath(col.name);
       let levelMap = rootMap;
       let runningPath = '';
       for (let i = 0; i < segments.length; i++) {
         const seg = segments[i];
         runningPath = runningPath ? `${runningPath}/${seg}` : seg;
-        const segKey = seg.toLowerCase();
+        const baseSegKey = seg.toLowerCase();
+        const isLeaf = i === segments.length - 1;
+        let segKey = baseSegKey;
         let node = levelMap.get(segKey);
-        if (!node) {
+
+        // Preserve distinct collectionIds on case-colliding (or duplicate-name) leaf paths
+        if (
+          isLeaf &&
+          node &&
+          node.collectionId !== null &&
+          node.collectionId !== col.id
+        ) {
+          const disambiguator = col.id || String(colIdx);
+          segKey = `${baseSegKey}\0${disambiguator}`;
+          node = levelMap.get(segKey);
+          if (!node) {
+            node = {
+              key: `${orgId}:${runningPath}#${disambiguator}`,
+              organizationId: orgId,
+              collectionId: null,
+              memberCollectionIds: [],
+              label: seg,
+              fullPath: runningPath,
+              depth: i,
+              childrenMap: new Map(),
+            };
+            levelMap.set(segKey, node);
+          }
+        } else if (!node) {
           node = {
             key: `${orgId}:${runningPath}`,
             organizationId: orgId,
             collectionId: null,
+            memberCollectionIds: [],
             label: seg,
             fullPath: runningPath,
             depth: i,
@@ -180,8 +230,12 @@ export function buildOrganizationTree(
           };
           levelMap.set(segKey, node);
         }
-        if (i === segments.length - 1) {
+
+        if (isLeaf) {
           node.collectionId = col.id;
+          if (!node.memberCollectionIds.includes(col.id)) {
+            node.memberCollectionIds.push(col.id);
+          }
           node.label = seg;
         }
         levelMap = node.childrenMap;

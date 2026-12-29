@@ -1,12 +1,11 @@
 package dev.asterwarden.android.core
 
 import android.content.pm.SigningInfo
-import android.os.Build
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
+import java.net.URI
 import java.nio.ByteBuffer
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -17,6 +16,8 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.time.Instant
+import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -46,10 +47,10 @@ object PasskeyCrypto {
     )
 
     fun base64UrlNoPad(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
     fun decodeBase64Tolerant(input: String): ByteArray {
-        val trimmed = input.trim()
+        val trimmed = input.trim().filterNot { it.isWhitespace() }
         if (trimmed.isEmpty()) return ByteArray(0)
         val normalized = trimmed
             .replace('-', '+')
@@ -58,7 +59,7 @@ object PasskeyCrypto {
                 val rem = s.length % 4
                 if (rem == 0) s else s + "=".repeat(4 - rem)
             }
-        return Base64.decode(normalized, Base64.DEFAULT)
+        return Base64.getDecoder().decode(normalized)
     }
 
     fun decodeCredentialIdBytes(credentialId: String): ByteArray {
@@ -86,6 +87,19 @@ object PasskeyCrypto {
         rpObj?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 
+    fun extractUserVerification(requestJson: String, isCreate: Boolean): String = runCatching {
+        val obj = JSONObject(requestJson)
+        val raw = if (isCreate) {
+            obj.optJSONObject("authenticatorSelection")?.optString("userVerification", "")
+        } else {
+            obj.optString("userVerification", "")
+        }?.trim()?.lowercase(Locale.ROOT)
+        when (raw) {
+            "required", "preferred", "discouraged" -> raw
+            else -> "preferred"
+        }
+    }.getOrDefault("preferred")
+
     fun extractAllowCredentialIds(requestJson: String): Set<String> = runCatching {
         val obj = JSONObject(requestJson)
         val arr = obj.optJSONArray("allowCredentials") ?: return@runCatching emptySet()
@@ -99,16 +113,82 @@ object PasskeyCrypto {
         ids
     }.getOrDefault(emptySet())
 
+    fun extractExcludeCredentialIds(requestJson: String): Set<String> = runCatching {
+        val obj = JSONObject(requestJson)
+        val arr = obj.optJSONArray("excludeCredentials") ?: return@runCatching emptySet()
+        val ids = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            val type = entry.optString("type", "public-key").trim()
+            if (type.isNotEmpty() && type != "public-key") continue
+            val id = entry.optString("id", "").trim()
+            if (id.isNotEmpty()) {
+                ids.add(normalizedCredentialId(id))
+            }
+        }
+        ids
+    }.getOrDefault(emptySet())
+
+    fun hasExcludedCredentialMatch(
+        requestJson: String,
+        rpId: String,
+        items: List<VaultItem>,
+    ): Boolean {
+        val excludedIds = extractExcludeCredentialIds(requestJson)
+        if (excludedIds.isEmpty() || rpId.isBlank()) return false
+        return items.any { item ->
+            item.deletedDate.isNullOrBlank() &&
+                item.login?.fido2Credentials.orEmpty().any { cred ->
+                    cred.rpId.equals(rpId, ignoreCase = true) &&
+                        cred.credentialId.isNotBlank() &&
+                        normalizedCredentialId(cred.credentialId) in excludedIds
+                }
+        }
+    }
+
+    fun isValidRpIdForHost(rpId: String, host: String): Boolean {
+        val rp = PublicSuffixMatcher.normalizeHost(rpId)
+        val h = PublicSuffixMatcher.normalizeHost(host)
+        if (!PublicSuffixMatcher.isValidDnsHostname(rp) || !PublicSuffixMatcher.isValidDnsHostname(h)) {
+            return false
+        }
+        if (PublicSuffixMatcher.isIpLiteral(rp) || PublicSuffixMatcher.isIpLiteral(h)) {
+            return false
+        }
+        if (PublicSuffixMatcher.isPublicSuffix(rp) || PublicSuffixMatcher.isPublicSuffix(h)) {
+            return false
+        }
+        return h == rp || h.endsWith(".$rp")
+    }
+
+    fun extractHttpsOriginHost(origin: String?): String? {
+        val raw = origin?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (!uri.userInfo.isNullOrEmpty()) return null
+        if (!uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) return null
+        val path = uri.rawPath.orEmpty()
+        if (path.isNotEmpty() && path != "/") return null
+        val host = uri.host?.let(PublicSuffixMatcher::normalizeHost)?.takeIf { it.isNotEmpty() } ?: return null
+        if (!PublicSuffixMatcher.isValidDnsHostname(host) || PublicSuffixMatcher.isIpLiteral(host)) return null
+        return host
+    }
+
+    fun computeApkKeyHashOriginFromCertBytes(certBytes: ByteArray): String {
+        val digest = sha256(certBytes)
+        return "android:apk-key-hash:${base64UrlNoPad(digest)}"
+    }
+
     fun computeApkKeyHashOrigin(signingInfo: SigningInfo?): String? {
         if (signingInfo == null) return null
         val certs = if (signingInfo.hasMultipleSigners()) {
             signingInfo.apkContentsSigners
         } else {
-            signingInfo.signingCertificateHistory
+            val current = signingInfo.apkContentsSigners
+            if (!current.isNullOrEmpty()) current else signingInfo.signingCertificateHistory
         }
         val certBytes = certs?.firstOrNull()?.toByteArray() ?: return null
-        val digest = sha256(certBytes)
-        return "android:apk-key-hash:${base64UrlNoPad(digest)}"
+        return computeApkKeyHashOriginFromCertBytes(certBytes)
     }
 
     fun resolveCallingOrigin(
@@ -116,15 +196,35 @@ object PasskeyCrypto {
         signingInfo: SigningInfo?,
         requestJson: String,
         clientDataHash: ByteArray?,
-    ): String {
+        privilegedOrigin: String? = null,
+    ): String? {
+        val apkOrigin = computeApkKeyHashOrigin(signingInfo)
+        return resolveCallingOriginWithApkOrigin(
+            packageName = packageName,
+            apkKeyHashOrigin = apkOrigin,
+            requestJson = requestJson,
+            clientDataHash = clientDataHash,
+            privilegedOrigin = privilegedOrigin,
+        )
+    }
+
+    internal fun resolveCallingOriginWithApkOrigin(
+        packageName: String?,
+        apkKeyHashOrigin: String?,
+        requestJson: String,
+        clientDataHash: ByteArray?,
+        privilegedOrigin: String? = null,
+    ): String? {
+        val rpId = extractRequestRpId(requestJson)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!isValidRpIdForHost(rpId, rpId)) return null
         if (clientDataHash != null) {
-            val rpId = extractRequestRpId(requestJson)
-            if (!rpId.isNullOrBlank()) return "https://$rpId"
+            val verifiedOrigin = privilegedOrigin?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val originHost = extractHttpsOriginHost(verifiedOrigin) ?: return null
+            if (!isValidRpIdForHost(rpId, originHost)) return null
+            return verifiedOrigin
         }
-        computeApkKeyHashOrigin(signingInfo)?.let { return it }
-        val rpId = extractRequestRpId(requestJson)
-        if (!rpId.isNullOrBlank()) return "https://$rpId"
-        return if (!packageName.isNullOrBlank()) "androidapp://$packageName" else "https://localhost"
+        if (packageName.isNullOrBlank()) return null
+        return apkKeyHashOrigin?.takeIf { it.startsWith("android:apk-key-hash:") }
     }
 
     /**
@@ -135,19 +235,20 @@ object PasskeyCrypto {
         callingOriginOrPkg: String,
         clientDataHash: ByteArray?,
         callingPackageName: String? = null,
+        userVerified: Boolean = true,
     ): CreatedPasskeyResult {
         val req = JSONObject(requestJson)
         val rpObj = req.optJSONObject("rp") ?: JSONObject()
         val userObj = req.optJSONObject("user") ?: JSONObject()
 
         val rpId = rpObj.optString("id", "").trim()
-            .ifEmpty { extractHostOrFallback(callingOriginOrPkg) }
+            .ifEmpty { extractHttpsOriginHost(callingOriginOrPkg).orEmpty() }
         val rpName = rpObj.optString("name", "").trim().ifEmpty { rpId }
         val userIdRaw = userObj.optString("id", "").trim()
         val userName = userObj.optString("name", "").trim()
         val userDisplayName = userObj.optString("displayName", "").trim().ifEmpty { userName }
         val challenge = req.optString("challenge", "").trim()
-        require(rpId.isNotBlank()) { "Missing relying party ID (rp.id)" }
+        require(rpId.isNotBlank() && isValidRpIdForHost(rpId, rpId)) { "Invalid or missing relying party ID (rp.id)" }
         require(challenge.isNotBlank()) { "Missing WebAuthn challenge" }
 
         // Ensure ES256 (-7) is allowed when pubKeyCredParams is specified
@@ -181,7 +282,7 @@ object PasskeyCrypto {
         val credIdB64Url = base64UrlNoPad(rawIdBytes)
 
         val rpIdHash = sha256(rpId.toByteArray(Charsets.UTF_8))
-        val flags = (FLAG_UP or FLAG_UV or FLAG_BE or FLAG_BS or FLAG_AT).toByte()
+        val flags = (FLAG_UP or (if (userVerified) FLAG_UV else 0) or FLAG_BE or FLAG_BS or FLAG_AT).toByte()
         val authData = ByteArrayOutputStream().apply {
             write(rpIdHash)
             write(flags.toInt())
@@ -272,11 +373,13 @@ object PasskeyCrypto {
         callingOriginOrPkg: String,
         clientDataHash: ByteArray?,
         callingPackageName: String? = null,
+        userVerified: Boolean = true,
     ): String {
         val req = JSONObject(requestJson)
-        val rpId = req.optString("rpId", "").trim().ifEmpty { credential.rpId }
+        val rpId = req.optString("rpId", "").trim()
         val challenge = req.optString("challenge", "").trim()
-        require(rpId.isNotBlank()) { "Missing relying party ID (rpId)" }
+        require(rpId.isNotBlank() && isValidRpIdForHost(rpId, rpId)) { "Invalid or missing relying party ID (rpId)" }
+        require(credential.rpId.equals(rpId, ignoreCase = true)) { "Credential RP ID mismatch" }
         require(challenge.isNotBlank()) { "Missing WebAuthn challenge" }
         require(credential.keyValue.isNotBlank()) { "Passkey private key is missing" }
 
@@ -285,7 +388,7 @@ object PasskeyCrypto {
         val privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(pkcs8Bytes))
 
         val rpIdHash = sha256(rpId.toByteArray(Charsets.UTF_8))
-        val flags = (FLAG_UP or FLAG_UV or FLAG_BE or FLAG_BS).toByte()
+        val flags = (FLAG_UP or (if (userVerified) FLAG_UV else 0) or FLAG_BE or FLAG_BS).toByte()
         val counterInt = credential.counter.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val authData = ByteArrayOutputStream().apply {
             write(rpIdHash)
@@ -379,15 +482,6 @@ object PasskeyCrypto {
                 out
             }
         }
-    }
-
-    private fun extractHostOrFallback(originOrPkg: String): String {
-        val cleaned = originOrPkg.trim()
-        if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) {
-            val noScheme = cleaned.substringAfter("://")
-            return noScheme.substringBefore('/').substringBefore(':')
-        }
-        return cleaned.removePrefix("androidapp://")
     }
 
     // --- Minimal Deterministic CBOR Encoder (CTAP2 Canonical Order) ---

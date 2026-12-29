@@ -37,6 +37,41 @@ fn decode_b64_any(input: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("无效的 Base64 凭据编码: {e}"))
 }
 
+pub fn validate_browser_url(raw_url: &str) -> Result<url::Url, String> {
+    if raw_url.is_empty()
+        || raw_url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
+    {
+        return Err("浏览器 URL 包含非法控制字符、空白或引号".into());
+    }
+    let parsed = url::Url::parse(raw_url).map_err(|e| format!("无效浏览器 URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("浏览器 URL 不允许包含用户信息".into());
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "浏览器 URL 缺少主机名".to_string())?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || matches!(host, "127.0.0.1" | "[::1]" | "::1");
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback => {}
+        other => {
+            return Err(format!("不允许使用 `{other}` 协议打开外部浏览器"));
+        }
+    }
+    let canonical = parsed.as_str();
+    if canonical
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
+    {
+        return Err("规范化后的浏览器 URL 包含非法字符".into());
+    }
+    Ok(parsed)
+}
+
 pub fn parse_bitwarden_webauthn_challenge(
     provider_data: &Value,
     web_vault_origin: &str,
@@ -59,20 +94,28 @@ pub fn parse_bitwarden_webauthn_challenge(
     let challenge_bytes = decode_b64_any(raw_challenge)?;
     let challenge_b64url = URL_SAFE_NO_PAD.encode(&challenge_bytes);
 
-    let parsed_url = url::Url::parse(web_vault_origin)
-        .map_err(|e| format!("无效服务器地址: {e}"))?;
+    let parsed_url = validate_browser_url(web_vault_origin)?;
     let default_rp_id = parsed_url
         .host_str()
         .ok_or_else(|| "无法从服务器地址解析域名".to_string())?
         .to_string();
     let origin = parsed_url.origin().ascii_serialization();
 
-    let rp_id = payload
-        .get("rpId")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
-        .unwrap_or(default_rp_id);
+    let rp_id = match payload.get("rpId").and_then(|v| v.as_str()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("服务器返回的 WebAuthn rpId 不能为空".into());
+            }
+            trimmed.to_string()
+        }
+        None => default_rp_id.clone(),
+    };
+    if !asterwarden_core::psl::is_valid_rp_id_for_host(&rp_id, &default_rp_id) {
+        return Err(format!(
+            "无效或跨站点的 WebAuthn rpId `{rp_id}`（源域名 `{default_rp_id}`）"
+        ));
+    }
 
     let mut allow_credential_ids = Vec::new();
     if let Some(arr) = payload.get("allowCredentials").and_then(|v| v.as_array()) {
@@ -103,12 +146,14 @@ pub fn parse_bitwarden_webauthn_challenge(
 }
 
 fn open_system_browser(url: &str) -> Result<(), String> {
+    let validated = validate_browser_url(url)?;
+    let safe_url = validated.as_str();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
+            .args(["url.dll,FileProtocolHandler", safe_url])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
@@ -117,7 +162,7 @@ fn open_system_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(url)
+            .arg(safe_url)
             .spawn()
             .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
         Ok(())
@@ -125,7 +170,7 @@ fn open_system_browser(url: &str) -> Result<(), String> {
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(url)
+            .arg(safe_url)
             .spawn()
             .map_err(|e| format!("无法打开系统浏览器: {e}"))?;
         Ok(())
@@ -201,7 +246,7 @@ pub async fn perform_browser_webauthn_2fa(
         }
         let remain = deadline - now;
 
-        let accepted = tokio::select! {
+        let mut stream = tokio::select! {
             _ = &mut cancel_rx => {
                 return Err("已取消本次 Passkey 验证".into());
             }
@@ -214,51 +259,27 @@ pub async fn perform_browser_webauthn_2fa(
             }
         };
 
-        let mut stream = accepted;
-        let mut buf = Vec::with_capacity(4096);
-        let mut tmp = [0u8; 4096];
-        let mut header_end = None;
-        let mut content_length = 0usize;
-
-        while buf.len() < 128 * 1024 {
-            let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await else {
-                break;
-            };
-            if n == 0 {
-                break;
+        let read_limit = remain.min(Duration::from_secs(10));
+        let (method, path, origin_hdr, body_bytes) = tokio::select! {
+            _ = &mut cancel_rx => {
+                return Err("已取消本次 Passkey 验证".into());
             }
-            buf.extend_from_slice(&tmp[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
-                    let head_str = String::from_utf8_lossy(&buf[..pos]);
-                    for line in head_str.lines() {
-                        if let Some((k, v)) = line.split_once(':') {
-                            if k.trim().eq_ignore_ascii_case("content-length") {
-                                content_length = v.trim().parse().unwrap_or(0);
-                            }
-                        }
-                    }
+            res = tokio::time::timeout(read_limit, read_http_callback_request(&mut stream)) => {
+                match res {
+                    Ok(Some(req)) => req,
+                    _ => continue,
                 }
             }
-            if let Some(hend) = header_end {
-                if buf.len() >= hend + content_length {
-                    break;
-                }
-            }
-        }
-
-        let Some(hend) = header_end else {
-            continue;
         };
-        let head = String::from_utf8_lossy(&buf[..hend]);
-        let first_line = head.lines().next().unwrap_or("");
-        let mut parts = first_line.split_whitespace();
-        let method = parts.next().unwrap_or("");
-        let path = parts.next().unwrap_or("");
 
         // Handle CORS / Private Network Access preflight cleanly
         if method == "OPTIONS" {
+            if origin_hdr.as_deref().is_some_and(|o| o != expected_origin) {
+                let forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(forbidden.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                continue;
+            }
             let preflight = format!(
                 "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {expected_origin}\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
@@ -271,37 +292,168 @@ pub async fn perform_browser_webauthn_2fa(
             "Access-Control-Allow-Origin: {expected_origin}\r\nAccess-Control-Allow-Private-Network: true"
         );
 
-        if method == "POST" && path.starts_with("/complete") && path.contains(&nonce) {
-            let body_bytes = &buf[hend..buf.len().min(hend + content_length)];
-            let body = String::from_utf8_lossy(body_bytes).trim().to_string();
-            let ok_resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cors_headers}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
-            );
-            let _ = stream.write_all(ok_resp.as_bytes()).await;
-            let _ = stream.shutdown().await;
-            if !body.is_empty() {
-                return Ok(body);
+        match validate_callback_request(
+            &method,
+            &path,
+            origin_hdr.as_deref(),
+            &expected_origin,
+            &nonce,
+        ) {
+            CallbackRoute::Complete => {
+                let body = String::from_utf8_lossy(&body_bytes).trim().to_string();
+                let ok_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cors_headers}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
+                );
+                let _ = stream.write_all(ok_resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                if !body.is_empty() {
+                    return Ok(body);
+                }
             }
-        } else if method == "POST" && path.starts_with("/cancel") && path.contains(&nonce) {
-            let body_bytes = &buf[hend..buf.len().min(hend + content_length)];
-            let reason = serde_json::from_slice::<Value>(body_bytes)
-                .ok()
-                .and_then(|v| v.get("reason").and_then(|r| r.as_str()).map(str::to_string))
-                .unwrap_or_else(|| "用户已取消本次 Passkey 验证".into());
-            let ok_resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cors_headers}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
-            );
-            let _ = stream.write_all(ok_resp.as_bytes()).await;
-            let _ = stream.shutdown().await;
-            return Err(reason);
-        } else {
-            let not_found = format!(
-                "HTTP/1.1 404 Not Found\r\n{cors_headers}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = stream.write_all(not_found.as_bytes()).await;
-            let _ = stream.shutdown().await;
+            CallbackRoute::Cancel => {
+                let reason = serde_json::from_slice::<Value>(&body_bytes)
+                    .ok()
+                    .and_then(|v| v.get("reason").and_then(|r| r.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| "用户已取消本次 Passkey 验证".into());
+                let ok_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cors_headers}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}"
+                );
+                let _ = stream.write_all(ok_resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                return Err(reason);
+            }
+            CallbackRoute::Forbidden => {
+                let forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(forbidden.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            CallbackRoute::NotFound => {
+                let not_found = format!(
+                    "HTTP/1.1 404 Not Found\r\n{cors_headers}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(not_found.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CallbackRoute {
+    Complete,
+    Cancel,
+    Forbidden,
+    NotFound,
+}
+
+fn extract_nonce_query_param(target: &str) -> Option<&str> {
+    let (_, query) = target.split_once('?')?;
+    let mut found: Option<&str> = None;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "nonce" {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(v);
+            }
+        }
+    }
+    found
+}
+
+fn validate_callback_request(
+    method: &str,
+    target: &str,
+    origin_hdr: Option<&str>,
+    expected_origin: &str,
+    expected_nonce: &str,
+) -> CallbackRoute {
+    if method != "POST" {
+        return CallbackRoute::NotFound;
+    }
+    let route = target.split('?').next().unwrap_or("");
+    let is_complete = route == "/complete";
+    let is_cancel = route == "/cancel";
+    if !is_complete && !is_cancel {
+        return CallbackRoute::NotFound;
+    }
+    if origin_hdr != Some(expected_origin) {
+        return CallbackRoute::Forbidden;
+    }
+    let Some(provided_nonce) = extract_nonce_query_param(target) else {
+        return CallbackRoute::Forbidden;
+    };
+    if !asterwarden_ipc::constant_time_eq(provided_nonce.as_bytes(), expected_nonce.as_bytes()) {
+        return CallbackRoute::Forbidden;
+    }
+    if is_complete {
+        CallbackRoute::Complete
+    } else {
+        CallbackRoute::Cancel
+    }
+}
+
+async fn read_http_callback_request(
+    stream: &mut tokio::net::TcpStream,
+) -> Option<(String, String, Option<String>, Vec<u8>)> {
+    const MAX_HTTP_BYTES: usize = 128 * 1024;
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+
+    while buf.len() < MAX_HTTP_BYTES {
+        let n = stream.read(&mut tmp).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        let take_n = n.min(MAX_HTTP_BYTES - buf.len());
+        buf.extend_from_slice(&tmp[..take_n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let head_str = String::from_utf8_lossy(&buf[..pos]);
+                for line in head_str.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse::<usize>().ok()?.min(MAX_HTTP_BYTES);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(hend) = header_end {
+            if buf.len() >= hend.saturating_add(content_length) {
+                break;
+            }
+        }
+    }
+
+    let hend = header_end?;
+    let head = String::from_utf8_lossy(&buf[..hend]);
+    let mut lines = head.lines();
+    let first_line = lines.next()?;
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+
+    let mut origin_hdr: Option<String> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("origin") {
+                if origin_hdr.is_some() {
+                    // Reject ambiguous duplicate Origin headers
+                    return None;
+                }
+                origin_hdr = Some(v.trim().to_string());
+            }
+        }
+    }
+
+    let body_end = buf.len().min(hend.saturating_add(content_length));
+    let body_bytes = buf[hend..body_end].to_vec();
+    Some((method, path, origin_hdr, body_bytes))
 }
 
 /// Perform native OS Passkey / Security Key assertion (Windows Hello / USB FIDO2) with cancellation.
@@ -336,9 +488,15 @@ async fn perform_platform_assertion(
         data4: [u8; 8],
     }
 
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryW(lpLibFileName: *const u16) -> HModule;
+        fn LoadLibraryExW(
+            lpLibFileName: *const u16,
+            hFile: *mut c_void,
+            dwFlags: u32,
+        ) -> HModule;
         fn GetProcAddress(hModule: HModule, lpProcName: *const u8) -> FarProc;
         fn FreeLibrary(hLibModule: HModule) -> i32;
     }
@@ -440,7 +598,13 @@ async fn perform_platform_assertion(
         if let Ok(guid) = guid_rx.await {
             if cancel_rx.await.is_ok() {
                 let dll_name = to_wide("webauthn.dll");
-                let hmod = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+                let hmod = unsafe {
+                    LoadLibraryExW(
+                        dll_name.as_ptr(),
+                        ptr::null_mut(),
+                        LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    )
+                };
                 if !hmod.is_null() {
                     let cancel_ptr = unsafe {
                         GetProcAddress(hmod, b"WebAuthNCancelCurrentOperation\0".as_ptr())
@@ -460,7 +624,13 @@ async fn perform_platform_assertion(
 
     let blocking = tokio::task::spawn_blocking(move || {
         let dll_name = to_wide("webauthn.dll");
-        let hmod = unsafe { LoadLibraryW(dll_name.as_ptr()) };
+        let hmod = unsafe {
+            LoadLibraryExW(
+                dll_name.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if hmod.is_null() {
             return Err("当前 Windows 系统未安装 webauthn.dll，请升级 Windows 10/11".into());
         }
@@ -659,4 +829,132 @@ async fn perform_platform_assertion(
     _cancel_rx: oneshot::Receiver<()>,
 ) -> Result<String, String> {
     Err("当前平台请使用上方「浏览器 Passkey 通道」完成验证".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_browser_url_enforces_https_and_loopback_only() {
+        assert!(validate_browser_url("https://vault.example.com/webauthn-connector.html#aw_desktop=abc").is_ok());
+        assert!(validate_browser_url("http://127.0.0.1:8080/connector").is_ok());
+        assert!(validate_browser_url("http://localhost:8080/connector").is_ok());
+        assert!(validate_browser_url("http://[::1]:8080/connector").is_ok());
+
+        for bad in [
+            "",
+            "file:///C:/Windows/win.ini",
+            "smb://attacker.example/share",
+            "search-ms:query=passwords",
+            "javascript:alert(1)",
+            "http://evil.com/phish",
+            "https://user:pass@vault.example.com/",
+            "https://user@vault.example.com/",
+            "https://vault.example.com/a\"b",
+            "https://vault.example.com/a\nb",
+            "https://vault.example.com/a b",
+        ] {
+            assert!(
+                validate_browser_url(bad).is_err(),
+                "expected URL `{bad}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_webauthn_challenge_validates_rp_id_against_origin() {
+        let valid = parse_bitwarden_webauthn_challenge(
+            &serde_json::json!({
+                "challenge": "AQIDBA",
+                "rpId": "example.com"
+            }),
+            "https://vault.example.com",
+        )
+        .expect("parent domain rpId should be accepted");
+        assert_eq!(valid.rp_id, "example.com");
+
+        for bad_rp in ["co.uk", "github.io", "evil.com", "127.0.0.1", ""] {
+            let err = parse_bitwarden_webauthn_challenge(
+                &serde_json::json!({
+                    "challenge": "AQIDBA",
+                    "rpId": bad_rp
+                }),
+                "https://vault.example.com",
+            );
+            assert!(err.is_err(), "expected rpId `{bad_rp}` to be rejected");
+        }
+
+        // Also reject non-HTTPS non-loopback origin
+        assert!(parse_bitwarden_webauthn_challenge(
+            &serde_json::json!({ "challenge": "AQIDBA" }),
+            "http://vault.example.com",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn callback_request_enforces_exact_origin_and_strict_nonce_param() {
+        let expected_origin = "https://vault.example.com";
+        let expected_nonce = "abc123def456";
+
+        assert_eq!(
+            validate_callback_request(
+                "POST",
+                "/complete?nonce=abc123def456",
+                Some(expected_origin),
+                expected_origin,
+                expected_nonce,
+            ),
+            CallbackRoute::Complete
+        );
+        assert_eq!(
+            validate_callback_request(
+                "POST",
+                "/cancel?foo=bar&nonce=abc123def456",
+                Some(expected_origin),
+                expected_origin,
+                expected_nonce,
+            ),
+            CallbackRoute::Cancel
+        );
+
+        // Substring / prefix tricks and duplicate nonce rejected
+        for bad_target in [
+            "/complete?other=abc123def456",
+            "/complete?nonce=abc123def456_extra",
+            "/complete?nonce=abc123def456&nonce=abc123def456",
+            "/complete/extra?nonce=abc123def456",
+            "/complete",
+        ] {
+            let route = validate_callback_request(
+                "POST",
+                bad_target,
+                Some(expected_origin),
+                expected_origin,
+                expected_nonce,
+            );
+            assert_ne!(route, CallbackRoute::Complete, "must reject {bad_target}");
+        }
+
+        // Missing or mismatched Origin rejected
+        for bad_origin in [
+            None,
+            Some("http://vault.example.com"),
+            Some("https://vault.example.com.evil.com"),
+            Some("https://evil.com"),
+        ] {
+            assert_eq!(
+                validate_callback_request(
+                    "POST",
+                    "/complete?nonce=abc123def456",
+                    bad_origin,
+                    expected_origin,
+                    expected_nonce,
+                ),
+                CallbackRoute::Forbidden,
+                "must reject origin {bad_origin:?}"
+            );
+        }
+    }
 }

@@ -3,6 +3,8 @@
  * Uses crypto.getRandomValues with rejection sampling (zero modulo bias).
  */
 
+import effWordlistRaw from './eff-wordlist.txt?raw';
+
 export type GeneratorMode = 'password' | 'passphrase' | 'pin';
 export type UsernameMode = 'plus' | 'catchall' | 'word' | 'simplelogin' | 'anonaddy' | 'duckduckgo' | 'fastmail';
 
@@ -36,7 +38,7 @@ export const DEFAULT_GENERATOR_OPTIONS: PasswordOptions = {
   minNumbers: 1,
   minSymbols: 1,
   avoidAmbiguous: false,
-  wordCount: 4,
+  wordCount: 5,
   separator: '-',
   capitalize: false,
   includeNumber: false,
@@ -57,31 +59,16 @@ const DIGITS = '0123456789';
 const SYMBOLS = '!@#$%^&*';
 const AMBIGUOUS = /[Il1O0]/g;
 
-// Curated EFF-inspired memorable wordlist (high clarity, zero confusing spellings)
-const WORDLIST = [
-  'acorn', 'alpine', 'amber', 'anchor', 'apricot', 'arcade', 'arctic', 'arrow', 'aspen', 'aster',
-  'atlas', 'aurora', 'autumn', 'bamboo', 'banjo', 'banyan', 'basalt', 'beacon', 'birch', 'bison',
-  'blossom', 'boulder', 'breeze', 'bridge', 'brook', 'cactus', 'canyon', 'caramel', 'cascade', 'cedar',
-  'celeste', 'chalice', 'cinder', 'citrus', 'clover', 'cobalt', 'comet', 'compass', 'condor', 'copper',
-  'coral', 'cosmos', 'crater', 'crimson', 'crystal', 'cypress', 'dagger', 'dahlia', 'delta', 'dolphin',
-  'dragon', 'drizzle', 'dune', 'eclipse', 'elder', 'ember', 'emerald', 'equinox', 'falcon', 'fennel',
-  'ferret', 'fjord', 'flint', 'forest', 'fossil', 'fountain', 'garnet', 'gazelle', 'geyser', 'ginger',
-  'glacier', 'granite', 'griffin', 'harbor', 'harvest', 'hazel', 'helium', 'heron', 'horizon', 'indigo',
-  'island', 'ivory', 'jaguar', 'jasper', 'juniper', 'kestrel', 'kindle', 'kingdom', 'lagoon', 'lantern',
-  'laurel', 'lemon', 'leopard', 'lilac', 'linden', 'lotus', 'lunar', 'lynx', 'magnet', 'mango',
-  'maple', 'marble', 'meadow', 'mercury', 'meteor', 'mirage', 'monarch', 'monsoon', 'mosaic', 'mulberry',
-  'nebula', 'nectar', 'nickel', 'nimbus', 'nomad', 'nutmeg', 'oasis', 'obsidian', 'ocean', 'olive',
-  'onyx', 'opal', 'oracle', 'orchard', 'orchid', 'oriole', 'osprey', 'otter', 'palace', 'panther',
-  'papaya', 'paradox', 'pebble', 'pelican', 'pepper', 'peridot', 'phoenix', 'pilgrim', 'pine', 'planet',
-  'plaza', 'plum', 'polar', 'poplar', 'prairie', 'prism', 'pulse', 'puma', 'quartz', 'quiver',
-  'radiant', 'raindrop', 'raven', 'redwood', 'reef', 'rhythm', 'ribbon', 'ridge', 'river', 'robin',
-  'rocket', 'ruby', 'saffron', 'sailing', 'salmon', 'sapphire', 'saturn', 'scarlet', 'sequoia', 'shadow',
-  'sherbet', 'sierra', 'silver', 'skyline', 'slate', 'solstice', 'sonnet', 'sparrow', 'spectra', 'spruce',
-  'starlight', 'stellar', 'summit', 'sunrise', 'sunset', 'sycamore', 'tangerine', 'tempest', 'thistle', 'thunder',
-  'timber', 'topaz', 'tornado', 'trident', 'tundra', 'tulip', 'turbine', 'twilight', 'umbrella', 'unicorn',
-  'valley', 'velvet', 'venture', 'verbena', 'vertex', 'vesper', 'violet', 'voyager', 'walnut', 'whisper',
-  'willow', 'winter', 'wisteria', 'wizard', 'yarrow', 'zenith', 'zephyr', 'zircon',
-];
+// Official EFF Long Wordlist (7,776 diceware words, ~12.925 bits/word)
+export const EFF_WORDLIST: readonly string[] = Object.freeze(
+  effWordlistRaw
+    .split(/\r?\n/)
+    .map((w) => w.trim())
+    .filter(Boolean),
+);
+if (EFF_WORDLIST.length !== 7776) {
+  throw new Error(`Expected 7776 EFF words, got ${EFF_WORDLIST.length}`);
+}
 
 function secureRandomInt(max: number): number {
   if (max <= 1) return 0;
@@ -114,10 +101,14 @@ export function generateSecret(options: PasswordOptions): string {
   }
 
   if (options.mode === 'passphrase') {
-    const count = Math.max(3, Math.min(20, options.wordCount || 4));
+    const rawCount =
+      typeof options.wordCount === 'number' && Number.isFinite(options.wordCount)
+        ? Math.floor(options.wordCount)
+        : DEFAULT_GENERATOR_OPTIONS.wordCount;
+    const count = Math.max(4, Math.min(20, rawCount));
     const words: string[] = [];
     for (let i = 0; i < count; i++) {
-      let w = WORDLIST[secureRandomInt(WORDLIST.length)];
+      let w = EFF_WORDLIST[secureRandomInt(EFF_WORDLIST.length)];
       if (options.capitalize) {
         w = w.charAt(0).toUpperCase() + w.slice(1);
       }
@@ -199,9 +190,9 @@ export function generateLocalUsername(opts: {
     if (!domain.includes('.')) {
       return { ok: false, error: '请输入有效的域名（例如 example.com）' };
     }
-    return { ok: true, value: `${WORDLIST[secureRandomInt(WORDLIST.length)]}.${randomAlnum(4)}@${domain}` };
+    return { ok: true, value: `${EFF_WORDLIST[secureRandomInt(EFF_WORDLIST.length)]}.${randomAlnum(4)}@${domain}` };
   }
-  let word = WORDLIST[secureRandomInt(WORDLIST.length)];
+  let word = EFF_WORDLIST[secureRandomInt(EFF_WORDLIST.length)];
   if (opts.capitalize) word = word.charAt(0).toUpperCase() + word.slice(1);
   if (opts.includeNumber) word += String(secureRandomInt(9000) + 1000);
   return { ok: true, value: word };
@@ -219,9 +210,71 @@ const COMMON_WEAK_PATTERNS = [
   /^(\w)\1{3,}$/,
 ];
 
-export function evaluatePasswordStrength(password: string): StrengthInfo {
+function strengthFromBits(bits: number): StrengthInfo {
+  if (bits < 36) {
+    return { score: 0, entropyBits: bits, label: '极弱', crackTime: '数秒内', color: '#EF4444' };
+  }
+  if (bits < 52) {
+    return { score: 1, entropyBits: bits, label: '较弱', crackTime: '数小时', color: '#F97316' };
+  }
+  if (bits < 70) {
+    return { score: 2, entropyBits: bits, label: '中等', crackTime: '数月', color: '#EAB308' };
+  }
+  if (bits < 95) {
+    return { score: 3, entropyBits: bits, label: '强', crackTime: '数百年', color: '#10B981' };
+  }
+  return { score: 4, entropyBits: bits, label: '极强', crackTime: '数百万年+', color: '#0A66FF' };
+}
+
+const HYPHENATED_EFF_WORDS = new Set(EFF_WORDLIST.filter((w) => w.includes('-')));
+
+function countPassphraseWords(password: string): number {
+  const chunks = password.trim().split(/[\s_.,/|]+/).filter(Boolean);
+  if (chunks.length === 0) return 0;
+  let count = 0;
+  for (const chunk of chunks) {
+    const normalizedChunk = chunk.toLowerCase().replace(/\d+$/, '');
+    if (HYPHENATED_EFF_WORDS.has(normalizedChunk)) {
+      count += 1;
+      continue;
+    }
+    const subTokens = chunk.split('-').filter(Boolean);
+    for (let i = 0; i < subTokens.length; i++) {
+      if (i + 1 < subTokens.length) {
+        const pair = `${subTokens[i]}-${subTokens[i + 1]}`.toLowerCase().replace(/\d+$/, '');
+        if (HYPHENATED_EFF_WORDS.has(pair)) {
+          count += 1;
+          i += 1;
+          continue;
+        }
+      }
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function evaluatePasswordStrength(
+  password: string,
+  context?: { mode?: GeneratorMode; wordCount?: number; includeNumber?: boolean },
+): StrengthInfo {
   if (!password) {
     return { score: 0, entropyBits: 0, label: '空密码', crackTime: '瞬间', color: '#EF4444' };
+  }
+
+  if (context?.mode === 'passphrase') {
+    const wordCount =
+      typeof context.wordCount === 'number' && Number.isFinite(context.wordCount)
+        ? Math.max(0, Math.floor(context.wordCount))
+        : countPassphraseWords(password);
+    const bits =
+      wordCount > 0
+        ? Math.round(
+            wordCount * Math.log2(EFF_WORDLIST.length) +
+              (context.includeNumber ? Math.log2(10) : 0),
+          )
+        : 0;
+    return strengthFromBits(bits);
   }
 
   let poolSize = 0;
@@ -243,19 +296,5 @@ export function evaluatePasswordStrength(password: string): StrengthInfo {
     entropy = Math.min(entropy, 26);
   }
 
-  const bits = Math.round(entropy);
-
-  if (bits < 36) {
-    return { score: 0, entropyBits: bits, label: '极弱', crackTime: '数秒内', color: '#EF4444' };
-  }
-  if (bits < 52) {
-    return { score: 1, entropyBits: bits, label: '较弱', crackTime: '数小时', color: '#F97316' };
-  }
-  if (bits < 70) {
-    return { score: 2, entropyBits: bits, label: '中等', crackTime: '数月', color: '#EAB308' };
-  }
-  if (bits < 95) {
-    return { score: 3, entropyBits: bits, label: '强', crackTime: '数百年', color: '#10B981' };
-  }
-  return { score: 4, entropyBits: bits, label: '极强', crackTime: '数百万年+', color: '#0A66FF' };
+  return strengthFromBits(Math.round(entropy));
 }

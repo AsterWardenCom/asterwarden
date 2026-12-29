@@ -5,6 +5,7 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
+use zeroize::Zeroizing;
 
 const BASE32_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const STEAM_CHARS: &[u8] = b"23456789BCDFGHJKMNPQRTVWXY";
@@ -47,7 +48,7 @@ pub fn generate_totp_at(raw_secret_or_uri: &str, epoch_secs: u64) -> Option<Totp
         return None;
     }
 
-    let mut secret_str = trimmed.to_string();
+    let mut secret_str = Zeroizing::new(trimmed.to_string());
     let mut digits: u32 = 6;
     let mut period: u64 = 30;
     let mut alg = "SHA1".to_string();
@@ -56,13 +57,13 @@ pub fn generate_totp_at(raw_secret_or_uri: &str, epoch_secs: u64) -> Option<Totp
     if trimmed.to_ascii_lowercase().starts_with("steam://") {
         is_steam = true;
         digits = 5;
-        secret_str = trimmed[8..].to_string();
+        secret_str = Zeroizing::new(trimmed[8..].to_string());
     } else if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
         let url = Url::parse(trimmed).ok()?;
         let mut found_secret = None;
         for (k, v) in url.query_pairs() {
             match k.as_ref() {
-                "secret" => found_secret = Some(v.into_owned()),
+                "secret" => found_secret = Some(Zeroizing::new(v.into_owned())),
                 "digits" => {
                     if let Ok(d) = v.parse::<u32>() {
                         if (5..=8).contains(&d) {
@@ -88,7 +89,7 @@ pub fn generate_totp_at(raw_secret_or_uri: &str, epoch_secs: u64) -> Option<Totp
         secret_str = found_secret?;
     }
 
-    let secret = decode_base32(&secret_str);
+    let secret = Zeroizing::new(decode_base32(&secret_str));
     if secret.is_empty() {
         return None;
     }

@@ -23,7 +23,7 @@ const MAJOR_2FA_DOMAINS = [
 ];
 
 export function analyzeVaultSecurity(items: VaultItem[]): WatchtowerReport {
-  const logins = items.filter((i) => i.type === CipherType.Login && i.login);
+  const logins = items.filter((i) => i.type === CipherType.Login && i.login && !i.repromptRedacted);
   const weakItems: WatchtowerReport['weakItems'] = [];
   const passwordMap = new Map<string, VaultItem[]>();
   const unsecuredHttpItems: VaultItem[] = [];

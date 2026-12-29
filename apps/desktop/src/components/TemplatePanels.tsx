@@ -54,6 +54,7 @@ import {
 } from '@asterwarden/shared';
 import { useI18n } from '../i18n';
 import type { CipherType, DecryptedField, VaultItem } from '../types';
+import { sanitizeHexColor } from './BrandMark';
 
 export const TemplateIcon: React.FC<{
   icon: TemplateIconId;
@@ -90,29 +91,28 @@ export const TemplateIcon: React.FC<{
 
 export const WifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payload, ssid }) => {
   const { L } = useI18n();
-  const [svg, setSvg] = useState<string>('');
+  const [dataUrl, setDataUrl] = useState<string>('');
   const [open, setOpen] = useState(true);
 
   useEffect(() => {
     let active = true;
-    QRCode.toString(payload, {
-      type: 'svg',
+    QRCode.toDataURL(payload, {
       margin: 1,
       width: 156,
       color: { dark: '#0f172a', light: '#ffffff' },
     })
       .then((res) => {
-        if (active) setSvg(res);
+        if (active) setDataUrl(res);
       })
       .catch(() => {
-        if (active) setSvg('');
+        if (active) setDataUrl('');
       });
     return () => {
       active = false;
     };
   }, [payload]);
 
-  if (!svg) return null;
+  if (!dataUrl) return null;
 
   return (
     <div className="rounded-2xl border border-[var(--aw-border)] bg-[var(--aw-card)] p-4">
@@ -130,9 +130,10 @@ export const WifiQrCard: React.FC<{ payload: string; ssid: string }> = ({ payloa
       </div>
       {open && (
         <div className="flex items-center gap-4 pt-1">
-          <div
-            className="w-[144px] h-[144px] rounded-xl bg-white p-2 border border-slate-200 shrink-0 [&>svg]:w-full [&>svg]:h-full"
-            dangerouslySetInnerHTML={{ __html: svg }}
+          <img
+            src={dataUrl}
+            alt=""
+            className="w-[144px] h-[144px] rounded-xl bg-white p-2 border border-slate-200 shrink-0 object-contain"
           />
           <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1">
             <div className="font-semibold text-slate-800 dark:text-slate-100">{ssid}</div>
@@ -683,7 +684,7 @@ export const CustomTemplateManagerModal: React.FC<{
     setEditingItemId(tpl.customItemId);
     setName(tpl.nameZh);
     setIcon(tpl.icon);
-    setColor(tpl.accent);
+    setColor(sanitizeHexColor(tpl.accent));
     setFields(
       tpl.fields.length > 0
         ? tpl.fields.map((f) => ({
@@ -779,7 +780,7 @@ export const CustomTemplateManagerModal: React.FC<{
                   >
                     <span
                       className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
-                      style={{ backgroundColor: tpl.accent }}
+                      style={{ backgroundColor: sanitizeHexColor(tpl.accent) }}
                     >
                       <TemplateIcon icon={tpl.icon} className="w-3.5 h-3.5" />
                     </span>

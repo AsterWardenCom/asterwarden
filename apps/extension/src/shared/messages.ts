@@ -101,7 +101,11 @@ export interface CreateFileSendPayload {
 
 export type RuntimeRequest =
   | { type: 'GET_STATE' }
+  | { type: 'GET_POPUP_SYNC_STATUS' }
   | { type: 'POLL_DESKTOP_SYNC' }
+  | { type: 'GET_ITEM_DETAIL'; payload: { itemId: string } }
+  | { type: 'AUTHORIZE_ITEM_REPROMPT'; payload: { itemId: string; masterPassword: string } }
+  | { type: 'DISMISS_UNCONFIRMED_OP'; payload: { opId: string } }
   | {
       type: 'LOGIN';
       payload: {
@@ -156,10 +160,18 @@ export type RuntimeRequest =
   | { type: 'AUTOFILL_CARD_OR_IDENTITY'; payload: { itemId: string } }
   | { type: 'LOCK' }
   | { type: 'LOGOUT' }
-  | { type: 'SWITCH_ACCOUNT'; payload: { accountId: string } }
+  | { type: 'SWITCH_ACCOUNT'; payload: { accountId: string; server?: ServerConfig } }
   | { type: 'SYNC' }
   | { type: 'CHECK_REVISION_SYNC' }
-  | { type: 'SAVE_ITEM'; payload: { id?: string; item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'> } }
+  | {
+      type: 'SAVE_ITEM';
+      payload: {
+        id?: string;
+        item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>;
+        expectedRevisionDate?: string | null;
+        expectedAccountKey?: string | null;
+      };
+    }
   | { type: 'SET_ARCHIVED'; payload: { id: string; archived: boolean } }
   | { type: 'DELETE_ITEM'; payload: { id: string } }
   | { type: 'RESTORE_ITEM'; payload: { id: string } }
@@ -190,6 +202,7 @@ export type RuntimeRequest =
   | { type: 'CONTENT_GET_MATCHES' }
   | { type: 'CONTENT_REQUEST_FILL'; payload: { itemId: string } }
   | { type: 'CONTENT_OPEN_POPUP' }
+  | { type: 'CONTENT_COPY_SECRET' }
   | {
       type: 'CONTENT_PASSKEY_QUERY';
       payload: {
@@ -246,6 +259,14 @@ export interface ContentMatchesResult {
   inlineAutofill: boolean;
   saveLoginPrompt: boolean;
   matches: InlineMatchSummary[];
+}
+
+export interface SaveCapturedLoginResult {
+  saved: true;
+}
+
+export interface WebAuthn2faSubmitResult {
+  unlocked: true;
 }
 
 export type StateResponse = VaultStateSnapshot;

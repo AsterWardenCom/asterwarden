@@ -13,14 +13,17 @@ import {
   getAllTemplates,
   resolveLocale,
 } from '@asterwarden/shared';
+import { normalizeServerKey } from '../core/api';
 import {
   CipherType,
   DEFAULT_SETTINGS,
+  PopupSyncStatus,
   VaultItem,
   VaultStateSnapshot,
 } from '../core/types';
 import { analyzeVaultSecurity } from '../core/watchtower';
 import { getActiveTabInfo, vaultClient } from '../shared/chrome-client';
+import { detectOsFromNavigator, getDesktopBiometricLabel } from '../shared/platform';
 import { ExtensionI18nProvider } from './i18n';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { AuthView } from './components/AuthView';
@@ -47,6 +50,7 @@ export function App() {
   const [showWatchtower, setShowWatchtower] = useState(false);
   const [showDeviceRequests, setShowDeviceRequests] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [unlockedDetailItem, setUnlockedDetailItem] = useState<VaultItem | null>(null);
   const [editing, setEditing] = useState<{
     item?: VaultItem;
     type?: CipherType;
@@ -69,11 +73,39 @@ export function App() {
   const clipboardTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const stateEpochRef = useRef(0);
+  const lastSyncSigRef = useRef<string>('');
+
+  const syncSigFromState = useCallback((snap: VaultStateSnapshot): string => {
+    const d = snap.desktopAccount;
+    const dKey = d ? `${normalizeServerKey(d.server)}::${d.email.trim().toLowerCase()}::${d.status}` : '';
+    return [
+      snap.stateVersion ?? 0,
+      snap.activeAccountKey ?? '',
+      snap.status,
+      snap.accounts?.length ?? 0,
+      snap.unconfirmedOps?.length ?? 0,
+      dKey,
+    ].join('|');
+  }, []);
+
+  const syncSigFromStatus = useCallback((st: PopupSyncStatus): string => {
+    const d = st.desktopAccount;
+    const dKey = d ? `${normalizeServerKey(d.server)}::${d.email.trim().toLowerCase()}::${d.status}` : '';
+    return [
+      st.stateVersion,
+      st.activeAccountKey,
+      st.status,
+      st.accountCount,
+      st.unconfirmedCount,
+      dKey,
+    ].join('|');
+  }, []);
 
   const commitState = useCallback((next: VaultStateSnapshot) => {
     stateEpochRef.current += 1;
+    lastSyncSigRef.current = syncSigFromState(next);
     setState(next);
-  }, []);
+  }, [syncSigFromState]);
 
   const languagePref = state?.settings.language ?? DEFAULT_SETTINGS.language ?? 'auto';
   const locale = useMemo(() => resolveLocale(languagePref), [languagePref]);
@@ -106,6 +138,7 @@ export function App() {
       const reqEpoch = ++stateEpochRef.current;
       vaultClient.getState().then((res) => {
         if (!res.ok || reqEpoch !== stateEpochRef.current) return;
+        lastSyncSigRef.current = syncSigFromState(res.data);
         setState(res.data);
         if (
           checkStaleSync &&
@@ -114,7 +147,10 @@ export function App() {
         ) {
           vaultClient.checkRevisionSync().then((syncRes) => {
             if (reqEpoch !== stateEpochRef.current) return;
-            if (syncRes.ok && syncRes.data.changed) setState(syncRes.data.state);
+            if (syncRes.ok && syncRes.data.changed) {
+              lastSyncSigRef.current = syncSigFromState(syncRes.data.state);
+              setState(syncRes.data.state);
+            }
           }).catch(() => {});
         }
       });
@@ -124,7 +160,7 @@ export function App() {
     getActiveTabInfo().then((info) => setActiveUrl(info.url));
 
     if (vaultClient.isExtension) {
-      const onRuntimeMsg = (msg: { type?: string; state?: VaultStateSnapshot; reason?: string }) => {
+      const onRuntimeMsg = (msg: { type?: string; state?: VaultStateSnapshot; reason?: string; stateVersion?: number }) => {
         if (msg?.type === 'VAULT_STATE_UPDATED' && msg.state) {
           commitState(msg.state);
           if (msg.state.status === 'unlocked') {
@@ -133,6 +169,8 @@ export function App() {
           if (msg.reason === 'webauthn') {
             showToast(L('Passkey 验证成功，密码库已解锁', 'Passkey verified, vault unlocked'));
           }
+        } else if (msg?.type === 'VAULT_STATE_VERSION_CHANGED') {
+          refreshState(false);
         } else if (msg?.type === 'CLEAR_CLIPBOARD_NOW') {
           navigator.clipboard.writeText('').catch(() => {});
         }
@@ -154,9 +192,10 @@ export function App() {
         chrome.storage?.onChanged?.removeListener(onStorageChange);
       };
     }
-  }, [showToast, L, commitState]);
+  }, [showToast, L, commitState, syncSigFromState]);
 
-  // Live Desktop <-> Extension sync while popup remains open (non-activity-extending so auto-lock still works)
+  // D09: Lightweight O(1) Desktop <-> Extension sync poll while popup remains open.
+  // Only fetches full GET_STATE when stateVersion, account, lock status, or desktop status changes.
   useEffect(() => {
     if (!vaultClient.isExtension || addingAccount !== null) return;
     let cancelled = false;
@@ -166,28 +205,15 @@ export function App() {
       inFlight = true;
       const startEpoch = stateEpochRef.current;
       vaultClient
-        .pollDesktopSync()
-        .then((res) => {
+        .getPopupSyncStatus()
+        .then(async (res) => {
           if (cancelled || !res.ok || startEpoch !== stateEpochRef.current) return;
-          const next = res.data;
-          setState((prev) => {
-            if (!prev) return next;
-            const prevDesktop = prev.desktopAccount;
-            const nextDesktop = next.desktopAccount;
-            const unchanged =
-              prev.status === next.status &&
-              prev.account?.userId === next.account?.userId &&
-              prev.account?.email === next.account?.email &&
-              prev.account?.server.preset === next.account?.server.preset &&
-              prev.account?.server.baseUrl === next.account?.server.baseUrl &&
-              (prev.accounts?.length ?? 0) === (next.accounts?.length ?? 0) &&
-              prev.items.length === next.items.length &&
-              prevDesktop?.email === nextDesktop?.email &&
-              prevDesktop?.status === nextDesktop?.status &&
-              prevDesktop?.server.preset === nextDesktop?.server.preset &&
-              prevDesktop?.server.baseUrl === nextDesktop?.server.baseUrl;
-            return unchanged ? prev : next;
-          });
+          const nextSig = syncSigFromStatus(res.data);
+          if (nextSig === lastSyncSigRef.current) return;
+          const fullRes = await vaultClient.getState();
+          if (cancelled || !fullRes.ok || startEpoch !== stateEpochRef.current) return;
+          lastSyncSigRef.current = syncSigFromState(fullRes.data);
+          setState(fullRes.data);
         })
         .catch(() => {})
         .finally(() => {
@@ -199,7 +225,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [addingAccount]);
+  }, [addingAccount, syncSigFromStatus, syncSigFromState]);
 
   // Apply Light / Dark / System theme to document root
   const theme = state?.settings.theme ?? DEFAULT_SETTINGS.theme;
@@ -217,7 +243,7 @@ export function App() {
 
   useEffect(() => {
     if (state?.status !== 'unlocked') {
-      setEditing(null); setSelectedItemId(null); setDiscard(null);
+      setEditing(null); setSelectedItemId(null); setUnlockedDetailItem(null); setDiscard(null);
     }
   }, [state?.status]);
 
@@ -285,6 +311,42 @@ export function App() {
     [state?.items, state?.trashedItems, selectedItemId]
   );
 
+  // D04: Fetch authorized full detail on demand for reprompt-protected items; clear on item/revision change
+  useEffect(() => {
+    if (!selectedItem || state?.status !== 'unlocked') {
+      setUnlockedDetailItem(null);
+      return;
+    }
+    if ((selectedItem.reprompt ?? 0) <= 0) {
+      setUnlockedDetailItem(null);
+      return;
+    }
+    let cancelled = false;
+    vaultClient.getItemDetail(selectedItem.id).then((res) => {
+      if (cancelled || !res.ok) return;
+      if (!res.data.requiresReprompt) {
+        setUnlockedDetailItem(res.data.item);
+      } else {
+        setUnlockedDetailItem(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedItem?.id, selectedItem?.revisionDate, selectedItem?.reprompt, state?.status]);
+
+  const effectiveSelectedItem = useMemo(() => {
+    if (!selectedItem) return null;
+    if (
+      unlockedDetailItem &&
+      unlockedDetailItem.id === selectedItem.id &&
+      (unlockedDetailItem.revisionDate ?? null) === (selectedItem.revisionDate ?? null)
+    ) {
+      return unlockedDetailItem;
+    }
+    return selectedItem;
+  }, [selectedItem, unlockedDetailItem]);
+
   const watchtowerSummary = useMemo(() => {
     if (activeTab !== 'settings' || state?.status !== 'unlocked') return { score: 100, issues: 0 };
     const r = analyzeVaultSecurity(state.items);
@@ -333,6 +395,10 @@ export function App() {
   };
 
   const handleAutofill = async (item: VaultItem) => {
+    if ((item.reprompt ?? 0) > 0 && item.repromptRedacted) {
+      setSelectedItemId(item.id);
+      return;
+    }
     const res = await vaultClient.autofillActiveTab(item.id);
     if (res.ok) {
       if (res.data.totp) {
@@ -414,7 +480,12 @@ export function App() {
         const res = await vaultClient.unlockWithDesktop();
         if (res.ok) {
           commitState(res.data);
-          showToast(L('已通过桌面端 Windows Hello 解锁', 'Unlocked via desktop Windows Hello'));
+          const bioLabel = getDesktopBiometricLabel(detectOsFromNavigator());
+          showToast(
+            bioLabel
+              ? L(`已通过桌面端 ${bioLabel} 解锁`, `Unlocked via desktop ${bioLabel}`)
+              : L('已通过桌面端解锁', 'Unlocked via desktop'),
+          );
           return { ok: true };
         }
         return { ok: false, error: res.error };
@@ -479,6 +550,7 @@ export function App() {
           {editing ? (
             <ItemEditorView
               initialItem={editing.item}
+              activeAccountKey={state.activeAccountKey}
               initialType={editing.type}
               initialTemplateId={editing.templateId}
               defaultOrganizationId={editing.organizationId}
@@ -489,22 +561,40 @@ export function App() {
               organizations={state.organizations || []}
               collections={state.collections || []}
               guard={editorGuard}
-                usernameOptions={frequentUsernames(state.items)}
+              usernameOptions={frequentUsernames(state.items)}
               onCancel={() => leaveEditor(() => setEditing(null))}
-              onSave={async (itemData, id) => {
-                const res = await vaultClient.saveItem(itemData, id);
+              onSave={async (itemData, id, saveOpts) => {
+                const res = await vaultClient.saveItem(itemData, id, saveOpts);
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
+                  setUnlockedDetailItem(null);
                   setEditing(null);
                   showToast(id ? L('已更新项目','Item updated') : L('已保存到密码库','Saved to vault'));
+                  return { ok: true };
                 } else {
                   showToast(res.error, 'err');
+                  return { ok: false, error: res.error };
                 }
               }}
             />
-          ) : selectedItem ? (
+          ) : effectiveSelectedItem ? (
             <ItemDetailView
-              item={selectedItem}
+              item={effectiveSelectedItem}
+              isV2={Boolean(state.isV2)}
+              repromptLocked={Boolean(
+                (effectiveSelectedItem.reprompt ?? 0) > 0 && effectiveSelectedItem.repromptRedacted
+              )}
+              onAuthorizeReprompt={async (masterPassword) => {
+                const res = await vaultClient.authorizeItemReprompt(
+                  effectiveSelectedItem.id,
+                  masterPassword
+                );
+                if (res.ok) {
+                  setUnlockedDetailItem(res.data);
+                  return { ok: true };
+                }
+                return { ok: false, error: res.error };
+              }}
               templates={allTemplates}
               folders={state.folders}
               organizations={state.organizations || []}
@@ -512,35 +602,44 @@ export function App() {
               iconBaseUrl={state.iconBaseUrl}
               showFavicons={state.settings.showFavicons}
               reusedCount={selectedReusedCount}
-              onBack={() => setSelectedItemId(null)}
-              onEdit={() => setEditing({ item: selectedItem })}
+              onBack={() => {
+                setSelectedItemId(null);
+                setUnlockedDetailItem(null);
+              }}
+              onEdit={() => setEditing({ item: effectiveSelectedItem })}
               onUpdateFields={async (fields) => {
-                const { id, edit: _e, viewPassword: _vp, ...rest } = selectedItem;
-                const res = await vaultClient.saveItem({ ...rest, fields }, id);
-                if (res.ok) setState(res.data);
+                const { id, edit: _e, viewPassword: _vp, ...rest } = effectiveSelectedItem;
+                const res = await vaultClient.saveItem({ ...rest, fields }, id, {
+                  expectedRevisionDate: effectiveSelectedItem.revisionDate ?? null,
+                  expectedAccountKey: state.activeAccountKey ?? null,
+                });
+                if (res.ok) commitState(res.data);
+                else showToast(res.error, 'err');
               }}
               onArchive={async () => {
-                const res = await vaultClient.setArchived(selectedItem.id, !selectedItem.archivedDate);
-                if (res.ok) { setState(res.data); setSelectedItemId(null); }
+                const res = await vaultClient.setArchived(effectiveSelectedItem.id, !effectiveSelectedItem.archivedDate);
+                if (res.ok) { commitState(res.data); setSelectedItemId(null); setUnlockedDetailItem(null); }
                 else showToast(res.error, 'err');
               }}
               onDelete={async () => {
-                const res = await vaultClient.deleteItem(selectedItem.id);
+                const res = await vaultClient.deleteItem(effectiveSelectedItem.id);
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
                   setSelectedItemId(null);
+                  setUnlockedDetailItem(null);
                   showToast(L('项目已移至回收站', 'Moved item to Trash'));
                 } else {
                   showToast(res.error, 'err');
                 }
               }}
               onRestore={
-                selectedItem.deletedDate
+                effectiveSelectedItem.deletedDate
                   ? async () => {
-                      const res = await vaultClient.restoreItem(selectedItem.id);
+                      const res = await vaultClient.restoreItem(effectiveSelectedItem.id);
                       if (res.ok) {
-                        setState(res.data);
+                        commitState(res.data);
                         setSelectedItemId(null);
+                        setUnlockedDetailItem(null);
                         showToast(L('项目已从回收站恢复', 'Restored item from Trash'));
                       } else {
                         showToast(res.error, 'err');
@@ -549,25 +648,25 @@ export function App() {
                   : undefined
               }
               onToggleFavorite={async () => {
-                const res = await vaultClient.toggleFavorite(selectedItem.id);
-                if (res.ok) setState(res.data);
+                const res = await vaultClient.toggleFavorite(effectiveSelectedItem.id);
+                if (res.ok) commitState(res.data);
                 else showToast(res.error, 'err');
               }}
-              onAutofill={() => handleAutofill(selectedItem)}
+              onAutofill={() => handleAutofill(effectiveSelectedItem)}
               onCopy={handleCopy}
               onShareToOrg={async (orgId, colIds) => {
-                const res = await vaultClient.shareItemToOrg(selectedItem.id, orgId, colIds);
+                const res = await vaultClient.shareItemToOrg(effectiveSelectedItem.id, orgId, colIds);
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
                   showToast(L('已共享到组织', 'Shared to organization'));
                 } else {
                   showToast(res.error, 'err');
                 }
               }}
               onUpdateCollections={async (colIds) => {
-                const res = await vaultClient.updateItemCollections(selectedItem.id, colIds);
+                const res = await vaultClient.updateItemCollections(effectiveSelectedItem.id, colIds);
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
                   showToast(L('已更新组织集合', 'Updated collections'));
                 } else {
                   showToast(res.error, 'err');
@@ -584,16 +683,16 @@ export function App() {
                 for (let i = 0; i < buf.length; i += 0x8000) {
                   bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
                 }
-                const res = await vaultClient.uploadAttachment(selectedItem.id, file.name, btoa(bin));
+                const res = await vaultClient.uploadAttachment(effectiveSelectedItem.id, file.name, btoa(bin));
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
                   showToast(`${L('已加密上传附件', 'Encrypted attachment uploaded')}: ${file.name}`);
                 } else {
                   showToast(res.error, 'err');
                 }
               }}
               onDownloadAttachment={async (att) => {
-                const res = await vaultClient.downloadAttachment(selectedItem.id, att.id);
+                const res = await vaultClient.downloadAttachment(effectiveSelectedItem.id, att.id);
                 if (!res.ok) {
                   showToast(res.error, 'err');
                   return;
@@ -613,9 +712,9 @@ export function App() {
                 showToast(`${L('已解密下载', 'Decrypted & downloaded')}: ${a.download}`);
               }}
               onDeleteAttachment={async (attachmentId) => {
-                const res = await vaultClient.deleteAttachment(selectedItem.id, attachmentId);
+                const res = await vaultClient.deleteAttachment(effectiveSelectedItem.id, attachmentId);
                 if (res.ok) {
-                  setState(res.data);
+                  commitState(res.data);
                   showToast(L('附件已删除', 'Attachment deleted'));
                 } else {
                   showToast(res.error, 'err');

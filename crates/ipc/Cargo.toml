@@ -18,3 +18,7 @@ subtle.workspace = true
 rand.workspace = true
 base64.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+asterwarden-core = { path = "../core", default-features = false, features = ["test-keystore"] }

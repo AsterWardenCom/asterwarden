@@ -17,6 +17,41 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal object NativeBridgePayloads {
+    fun unlockWithKeyParams(userKeyB64: String, accountId: String): JsonObject {
+        val cleanAccountId = accountId.trim()
+        require(cleanAccountId.isNotEmpty()) { "Missing accountId for biometric unlock" }
+        require(userKeyB64.isNotBlank()) { "Missing userKeyB64 for biometric unlock" }
+        return buildJsonObject {
+            put("userKeyB64", userKeyB64)
+            put("accountId", cleanAccountId)
+        }
+    }
+
+    fun exportCxfParams(masterPassword: String): JsonObject {
+        require(masterPassword.isNotEmpty()) { "Master password is required for export" }
+        return buildJsonObject {
+            put("masterPassword", masterPassword)
+        }
+    }
+
+    fun exportVaultParams(format: String, password: String = "", masterPassword: String): JsonObject {
+        require(masterPassword.isNotEmpty()) { "Master password is required for export" }
+        return buildJsonObject {
+            put("format", format)
+            put("password", password)
+            put("masterPassword", masterPassword)
+        }
+    }
+
+    fun exportUserKeyForBiometricParams(masterPassword: String): JsonObject {
+        require(masterPassword.isNotEmpty()) { "Master password is required to enable biometric unlock" }
+        return buildJsonObject {
+            put("masterPassword", masterPassword)
+        }
+    }
+}
+
 object NativeBridge {
     private val initialized = AtomicBoolean(false)
 
@@ -111,6 +146,21 @@ object NativeBridge {
 
     suspend fun getSnapshot(): VaultSnapshot =
         invoke("get_snapshot") { json.decodeFromJsonElement(it) }
+
+    suspend fun authorizeItemReprompt(itemId: String, masterPassword: String): VaultItem =
+        invoke(
+            "authorize_item_reprompt",
+            buildJsonObject {
+                put("itemId", itemId)
+                put("masterPassword", masterPassword)
+            },
+        ) { json.decodeFromJsonElement(it.jsonObject["item"]!!) }
+
+    suspend fun getAuthorizedItem(itemId: String): VaultItem =
+        invoke(
+            "get_authorized_item",
+            buildJsonObject { put("itemId", itemId) },
+        ) { json.decodeFromJsonElement(it.jsonObject["item"]!!) }
 
     suspend fun login(
         server: ServerConfig,
@@ -233,13 +283,16 @@ object NativeBridge {
             json.decodeFromJsonElement(it)
         }
 
-    suspend fun unlockWithKey(userKeyB64: String): VaultSnapshot =
-        invoke("unlock_with_key", buildJsonObject { put("userKeyB64", userKeyB64) }) {
+    suspend fun unlockWithKey(userKeyB64: String, accountId: String): VaultSnapshot =
+        invoke("unlock_with_key", NativeBridgePayloads.unlockWithKeyParams(userKeyB64, accountId)) {
             json.decodeFromJsonElement(it)
         }
 
-    suspend fun exportUserKeyForBiometric(): String =
-        invoke("export_user_key_for_biometric") {
+    suspend fun exportUserKeyForBiometric(masterPassword: String): String =
+        invoke(
+            "export_user_key_for_biometric",
+            NativeBridgePayloads.exportUserKeyForBiometricParams(masterPassword),
+        ) {
             it.jsonObject["userKeyB64"]!!.jsonPrimitive.content
         }
 
@@ -617,8 +670,8 @@ object NativeBridge {
         },
     ) { json.decodeFromJsonElement(it) }
 
-    suspend fun exportCxf(): Pair<String, Int> =
-        invoke("export_cxf") {
+    suspend fun exportCxf(masterPassword: String): Pair<String, Int> =
+        invoke("export_cxf", NativeBridgePayloads.exportCxfParams(masterPassword)) {
             val o = it.jsonObject
             (o["content"]?.jsonPrimitive?.content ?: "{}") to
                 (o["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)
@@ -637,26 +690,37 @@ object NativeBridge {
         val isBase64: Boolean,
         val exportedCount: Int? = null,
         val skippedCount: Int = 0,
+        val lossReport: CxfExportLossReport? = null,
+        val warnings: List<String> = emptyList(),
     )
 
-    suspend fun exportVault(format: String, password: String = ""): ExportVaultResult =
+    suspend fun exportVault(
+        format: String,
+        password: String = "",
+        masterPassword: String,
+    ): ExportVaultResult =
         invoke(
             "export_vault",
-            buildJsonObject {
-                put("format", format)
-                put("password", password)
-            },
+            NativeBridgePayloads.exportVaultParams(format, password, masterPassword),
         ) {
             val o = it.jsonObject
             val exported = o["exportedCount"]?.jsonPrimitive?.content?.toIntOrNull()
             val skipped = o["skippedCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
             val count = exported ?: (o["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0)
+            val lossReport = o["lossReport"]?.let { elem ->
+                runCatching { json.decodeFromJsonElement<CxfExportLossReport>(elem) }.getOrNull()
+            }
+            val warnings = o["warnings"]?.let { elem ->
+                runCatching { json.decodeFromJsonElement<List<String>>(elem) }.getOrNull()
+            }.orEmpty()
             ExportVaultResult(
                 content = o["content"]?.jsonPrimitive?.content ?: "",
                 count = count,
                 isBase64 = o["isBase64"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: false,
                 exportedCount = exported,
                 skippedCount = skipped,
+                lossReport = lossReport,
+                warnings = warnings,
             )
         }
 

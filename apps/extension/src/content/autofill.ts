@@ -8,7 +8,7 @@
  * - Dispatches native value setters + input/change events for React/Vue/Angular compatibility
  */
 
-import { DEFAULT_GENERATOR_OPTIONS, generateSecret } from '../core/generator';
+import { DEFAULT_GENERATOR_OPTIONS, generateSecret, type PasswordOptions } from '../core/generator';
 import { CreatedPasskeyAttestation, SignedPasskeyAssertion } from '../core/passkey-crypto';
 import {
   ContentMatchesResult,
@@ -21,10 +21,24 @@ import {
   RuntimeRequest,
   RuntimeResponse,
 } from '../shared/messages';
+import { isElementVisible } from './visibility';
+import { detectOsFromNavigator, getDesktopBiometricLabel } from '../shared/platform';
+
+const INLINE_PASSWORD_OPTIONS: PasswordOptions = {
+  ...DEFAULT_GENERATOR_OPTIONS,
+  mode: 'password',
+  length: 20,
+  uppercase: true,
+  lowercase: true,
+  numbers: true,
+  symbols: true,
+};
+
+let asterWardenContentInitialized = false;
 
 (function initAsterWardenContent() {
-  if ((window as unknown as { __asterWardenInit?: boolean }).__asterWardenInit) return;
-  (window as unknown as { __asterWardenInit?: boolean }).__asterWardenInit = true;
+  if (asterWardenContentInitialized) return;
+  asterWardenContentInitialized = true;
 
   let activeInput: HTMLInputElement | null = null;
   let triggerHost: HTMLDivElement | null = null;
@@ -33,20 +47,41 @@ import {
   let lastFilledPassword = '';
   let cachedState: ContentMatchesResult | null = null;
 
-  // Relay top-level HTTPS Desktop Passkey Bridge messages on `/webauthn-connector` to Background Service Worker
-  if (window.location.pathname.includes('webauthn-connector')) {
+  // Relay top-level HTTPS Desktop Passkey Bridge messages on exact `/webauthn-connector.html` to Background Service Worker
+  if (window.location.pathname === '/webauthn-connector.html') {
     window.addEventListener('message', (ev) => {
       if (ev.source !== window || ev.origin !== window.location.origin) return;
       const msg = ev.data;
-      if (!msg || msg.type !== 'AW_DESKTOP_RELAY_REQ') return;
+      if (!msg || typeof msg !== 'object' || msg.type !== 'AW_DESKTOP_RELAY_REQ') return;
+      const port = msg.port;
+      const nonce = msg.nonce;
+      if (
+        typeof port !== 'number' ||
+        !Number.isInteger(port) ||
+        port < 1024 ||
+        port > 65535 ||
+        typeof nonce !== 'string' ||
+        !/^[a-f0-9]{32,128}$/i.test(nonce)
+      ) {
+        window.postMessage(
+          {
+            type: 'AW_DESKTOP_RELAY_RES',
+            reqId: msg.reqId,
+            ok: false,
+            error: '无效的本地回调参数',
+          },
+          window.location.origin
+        );
+        return;
+      }
       sendMsg({
         type: 'DESKTOP_WEBAUTHN_RELAY',
         payload: {
-          port: msg.port,
-          nonce: msg.nonce,
+          port,
+          nonce,
           action: msg.action === 'cancel' ? 'cancel' : 'complete',
-          assertionJson: msg.assertionJson,
-          reason: msg.reason,
+          assertionJson: typeof msg.assertionJson === 'string' ? msg.assertionJson : undefined,
+          reason: typeof msg.reason === 'string' ? msg.reason : undefined,
         },
       }).then((res) => {
         window.postMessage(
@@ -79,10 +114,12 @@ import {
   }
 
   function isVisible(el: HTMLElement): boolean {
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 22 || rect.height < 18) return false;
-    const style = window.getComputedStyle(el);
-    return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
+    const excludedHosts = new Set<HTMLElement>();
+    if (triggerHost) excludedHosts.add(triggerHost);
+    if (popoverHost) excludedHosts.add(popoverHost);
+    if (bannerHost) excludedHosts.add(bannerHost);
+    if (passkeyModalHost) excludedHosts.add(passkeyModalHost);
+    return isElementVisible(el, { excludedHosts });
   }
 
   function isPasswordInput(el: HTMLInputElement): boolean {
@@ -275,6 +312,7 @@ import {
 
     if (payload.totp) {
       navigator.clipboard?.writeText(payload.totp).catch(() => {});
+      void sendMsg({ type: 'CONTENT_COPY_SECRET' });
       showInlineToast(`已填充「${payload.name}」，2FA 验证码已复制`);
     } else {
       showInlineToast(`已通过 Aster Warden 填充「${payload.name}」`);
@@ -534,9 +572,10 @@ import {
       genBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const pwd = generateSecret(DEFAULT_GENERATOR_OPTIONS);
+        const pwd = generateSecret(INLINE_PASSWORD_OPTIONS);
         setNativeValue(input, pwd);
         navigator.clipboard?.writeText(pwd).catch(() => {});
+        void sendMsg({ type: 'CONTENT_COPY_SECRET' });
         showInlineToast('已生成并填入强密码（已同步复制到剪贴板）');
         closePopover();
       });
@@ -1019,6 +1058,7 @@ import {
 
     const card = document.createElement('div');
     card.className = 'card';
+    const bioLabel = getDesktopBiometricLabel(detectOsFromNavigator());
     card.innerHTML = `
       <div class="head">
         <div class="brand">
@@ -1041,34 +1081,36 @@ import {
         <div class="desc">插件当前已锁定，解锁后将自动显示此网站可用的通行密钥授权。</div>
         <div id="aw-pk-err" class="err"></div>
         <button id="aw-pk-open" class="primary-btn" type="button">打开 Aster Warden 解锁</button>
-        <button id="aw-pk-bio" class="bio-btn" type="button">使用 Windows Hello / 桌面端解锁</button>
+        ${bioLabel ? `<button id="aw-pk-bio" class="bio-btn" type="button">使用 ${escapeHtml(bioLabel)} / 桌面端解锁</button>` : ''}
         <button id="aw-pk-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
       </div>
     `;
 
     const errEl = card.querySelector('#aw-pk-err') as HTMLDivElement;
     const openBtn = card.querySelector('#aw-pk-open') as HTMLButtonElement;
-    const bioBtn = card.querySelector('#aw-pk-bio') as HTMLButtonElement;
+    const bioBtn = card.querySelector('#aw-pk-bio') as HTMLButtonElement | null;
 
     openBtn.addEventListener('click', () => {
       void sendMsg({ type: 'CONTENT_OPEN_POPUP' });
     });
 
-    bioBtn.addEventListener('click', async () => {
-      bioBtn.disabled = true;
-      bioBtn.textContent = '正在等待 Windows Hello 验证...';
-      errEl.style.display = 'none';
-      const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
-      if (res.ok && res.data?.unlocked) {
-        await checkIfUnlocked();
-      } else {
-        bioBtn.disabled = false;
-        bioBtn.textContent = '使用 Windows Hello / 桌面端解锁';
-        errEl.style.display = 'block';
-        errEl.textContent =
-          (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
-      }
-    });
+    if (bioBtn && bioLabel) {
+      bioBtn.addEventListener('click', async () => {
+        bioBtn.disabled = true;
+        bioBtn.textContent = `正在等待 ${bioLabel} 验证...`;
+        errEl.style.display = 'none';
+        const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
+        if (res.ok && res.data?.unlocked) {
+          await checkIfUnlocked();
+        } else {
+          bioBtn.disabled = false;
+          bioBtn.textContent = `使用 ${bioLabel} / 桌面端解锁`;
+          errEl.style.display = 'block';
+          errEl.textContent =
+            (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
+        }
+      });
+    }
 
     card.querySelector('#aw-pk-close')?.addEventListener('click', () => {
       closeAndResolve({ action: 'cancel' });
@@ -1511,6 +1553,7 @@ import {
 
     const card = document.createElement('div');
     card.className = 'card';
+    const bioLabel = getDesktopBiometricLabel(detectOsFromNavigator());
     card.innerHTML = `
       <div class="head">
         <div class="brand">
@@ -1533,34 +1576,36 @@ import {
         <div class="desc">插件当前已锁定，解锁后即可将此网站的通行密钥保存到 Aster Warden。</div>
         <div id="aw-pkcu-err" class="err"></div>
         <button id="aw-pkcu-open" class="primary-btn" type="button">打开 Aster Warden 解锁</button>
-        <button id="aw-pkcu-bio" class="bio-btn" type="button">使用 Windows Hello / 桌面端解锁</button>
+        ${bioLabel ? `<button id="aw-pkcu-bio" class="bio-btn" type="button">使用 ${escapeHtml(bioLabel)} / 桌面端解锁</button>` : ''}
         <button id="aw-pkcu-fallback" class="fallback-btn" type="button">改用浏览器 / 系统通行密钥</button>
       </div>
     `;
 
     const errEl = card.querySelector('#aw-pkcu-err') as HTMLDivElement;
     const openBtn = card.querySelector('#aw-pkcu-open') as HTMLButtonElement;
-    const bioBtn = card.querySelector('#aw-pkcu-bio') as HTMLButtonElement;
+    const bioBtn = card.querySelector('#aw-pkcu-bio') as HTMLButtonElement | null;
 
     openBtn.addEventListener('click', () => {
       void sendMsg({ type: 'CONTENT_OPEN_POPUP' });
     });
 
-    bioBtn.addEventListener('click', async () => {
-      bioBtn.disabled = true;
-      bioBtn.textContent = '正在等待 Windows Hello 验证...';
-      errEl.style.display = 'none';
-      const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
-      if (res.ok && res.data?.unlocked) {
-        await checkIfUnlocked();
-      } else {
-        bioBtn.disabled = false;
-        bioBtn.textContent = '使用 Windows Hello / 桌面端解锁';
-        errEl.style.display = 'block';
-        errEl.textContent =
-          (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
-      }
-    });
+    if (bioBtn && bioLabel) {
+      bioBtn.addEventListener('click', async () => {
+        bioBtn.disabled = true;
+        bioBtn.textContent = `正在等待 ${bioLabel} 验证...`;
+        errEl.style.display = 'none';
+        const res = await sendMsg<{ unlocked: boolean }>({ type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' });
+        if (res.ok && res.data?.unlocked) {
+          await checkIfUnlocked();
+        } else {
+          bioBtn.disabled = false;
+          bioBtn.textContent = `使用 ${bioLabel} / 桌面端解锁`;
+          errEl.style.display = 'block';
+          errEl.textContent =
+            (!res.ok && res.error) || '生物识别解锁失败，请点击上方按钮打开插件解锁';
+        }
+      });
+    }
 
     card.querySelector('#aw-pkcu-close')?.addEventListener('click', () => {
       closeAndResolve({ action: 'cancel' });
@@ -1580,17 +1625,21 @@ import {
   }
 
   // Bridge MAIN-world `passkey-main.js` Passkey requests -> Background Service Worker
-  window.addEventListener('message', async (ev) => {
-    if (ev.source !== window || ev.origin !== window.location.origin) return;
+  // Uses a single-use private `MessageChannel` port transferred at `document_start` so page
+  // scripts cannot spoof responses or eavesdrop on Passkey requests/assertions.
+  let passkeyBridgePort: MessagePort | null = null;
+
+  const handlePasskeyPortMessage = async (ev: MessageEvent) => {
     const msg = ev.data;
-    if (!msg || !msg.requestId) return;
+    if (!msg || !msg.requestId || !passkeyBridgePort) return;
 
     if (msg.type === 'AW_PASSKEY_CREATE_REQUEST') {
       const reply = (payload: Record<string, unknown>) => {
-        window.postMessage(
-          { type: 'AW_PASSKEY_CREATE_RESPONSE', requestId: msg.requestId, ...payload },
-          window.location.origin
-        );
+        passkeyBridgePort?.postMessage({
+          type: 'AW_PASSKEY_CREATE_RESPONSE',
+          requestId: msg.requestId,
+          ...payload,
+        });
       };
 
       const rpId = String(msg.rpId || window.location.hostname);
@@ -1657,10 +1706,11 @@ import {
     if (msg.type !== 'AW_PASSKEY_GET_REQUEST') return;
 
     const reply = (payload: Record<string, unknown>) => {
-      window.postMessage(
-        { type: 'AW_PASSKEY_GET_RESPONSE', requestId: msg.requestId, ...payload },
-        window.location.origin
-      );
+      passkeyBridgePort?.postMessage({
+        type: 'AW_PASSKEY_GET_RESPONSE',
+        requestId: msg.requestId,
+        ...payload,
+      });
     };
 
     const rpId = String(msg.rpId || window.location.hostname);
@@ -1711,7 +1761,30 @@ import {
         reply(res);
       },
     });
-  });
+  };
+
+  const onPasskeyPortInit = (ev: MessageEvent) => {
+    if (ev.source !== window || ev.origin !== window.location.origin) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.type !== 'AW_PASSKEY_PORT_INIT') return;
+    const port = ev.ports?.[0];
+    if (!port) return;
+    ev.stopImmediatePropagation?.();
+    window.removeEventListener?.('message', onPasskeyPortInit, true);
+    if (passkeyBridgePort) return;
+    passkeyBridgePort = port;
+    if (typeof port.addEventListener === 'function' && typeof port.start === 'function') {
+      port.addEventListener('message', (portEv) => {
+        void handlePasskeyPortMessage(portEv);
+      });
+      port.start();
+    } else {
+      port.onmessage = (portEv) => {
+        void handlePasskeyPortMessage(portEv);
+      };
+    }
+  };
+  window.addEventListener('message', onPasskeyPortInit, true);
 
   // Listen for direct Autofill commands from Popup, Context Menu, or Keyboard Shortcut
   function fillMatchingInputs(pairs: Array<[RegExp, string]>): number {

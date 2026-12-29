@@ -29,6 +29,56 @@ export type TemplateIconId =
   | 'id-card'
   | 'sparkles';
 
+export const TEMPLATE_ICON_IDS: readonly TemplateIconId[] = [
+  'wallet',
+  'database',
+  'key',
+  'server',
+  'file-code',
+  'file-key',
+  'shield-check',
+  'wifi',
+  'badge-check',
+  'landmark',
+  'id-card',
+  'sparkles',
+] as const;
+
+const TEMPLATE_ICON_ID_SET = new Set<string>(TEMPLATE_ICON_IDS);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function sanitizeAccentColor(raw?: string | null, fallback = '#6366f1'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
+export function sanitizeTemplateIcon(
+  raw?: string | null,
+  fallback: TemplateIconId = 'sparkles',
+): TemplateIconId {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (TEMPLATE_ICON_ID_SET.has(trimmed)) {
+      return trimmed as TemplateIconId;
+    }
+  }
+  return fallback;
+}
+
+export function isSafeTemplateUrl(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
+  if (/[\x00-\x1f\x7f]/.test(raw)) return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export interface TemplateFieldLike {
   name: string;
   value: string;
@@ -397,10 +447,14 @@ export function formatSshConfigSnippet(itemName: string, identityFilePath?: stri
   const isGitLab = lower.includes('gitlab');
   const hostName = isGitHub ? 'github.com' : isGitLab ? 'gitlab.com' : 'example.com';
   const user = isGitHub || isGitLab ? 'git' : 'root';
-  const idPath = identityFilePath?.trim()
-    ? identityFilePath.trim().includes(' ')
-      ? `"${identityFilePath.trim()}"`
-      : identityFilePath.trim()
+  // Strip CR/LF/NUL/control characters and double quotes to prevent SSH config directive injection
+  const sanitizedIdentityPath = (identityFilePath ?? '')
+    .replace(/[\x00-\x1f\x7f"]/g, '')
+    .trim();
+  const idPath = sanitizedIdentityPath
+    ? /\s/.test(sanitizedIdentityPath)
+      ? `"${sanitizedIdentityPath}"`
+      : sanitizedIdentityPath
     : `~/.ssh/${slug}.pub`;
   return [
     `Host ${slug}`,
@@ -441,8 +495,8 @@ export function extractCustomTemplates(items: TemplateItemLike[]): VaultTemplate
         customRevision: item.revisionDate,
         nameZh: parsed.name,
         nameEn: parsed.name,
-        icon: (parsed.icon as TemplateIconId) || 'sparkles',
-        accent: parsed.color || '#6366f1',
+        icon: sanitizeTemplateIcon(parsed.icon, 'sparkles'),
+        accent: sanitizeAccentColor(parsed.color, '#6366f1'),
         fields: (parsed.fields || [])
           .filter((f) => f.name && f.name.trim())
           .map((f) => ({
@@ -760,8 +814,8 @@ export function serializeCustomTemplateItem(def: CustomTemplateDefinition): {
   const payload: CustomTemplateDefinition = {
     id: cleanId,
     name: def.name.trim(),
-    icon: def.icon || 'sparkles',
-    color: def.color || '#6366f1',
+    icon: sanitizeTemplateIcon(def.icon, 'sparkles'),
+    color: sanitizeAccentColor(def.color, '#6366f1'),
     fields: def.fields
       .filter((f) => f.name.trim().length > 0)
       .map((f) => ({
@@ -786,6 +840,27 @@ export function serializeCustomTemplateItem(def: CustomTemplateDefinition): {
   };
 }
 
+function isSafeNetworkHost(host: string): boolean {
+  if (!host || host.length > 253 || host.startsWith('-')) return false;
+  if (/[\s\x00-\x1f\x7f/?#@\\;'`"$&|><(){}]/.test(host)) return false;
+  return /^(?:[A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:]*:[0-9A-Fa-f:]*\])$/.test(host);
+}
+
+function isSafeSshUser(user: string): boolean {
+  if (!user || user.length > 128 || user.startsWith('-')) return false;
+  return /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(user);
+}
+
+function isSafePort(port: string): boolean {
+  if (!/^\d{1,5}$/.test(port)) return false;
+  const num = Number(port);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
+function quotePosixSingle(value: string): string {
+  return `'${value.replace(/\0/g, '').replace(/'/g, `'\\''`)}'`;
+}
+
 /** Format `postgres://user:pass@host:5432/db` URI for Database templates */
 export function formatDatabaseUri(fields?: TemplateFieldLike[]): string | null {
   const host = getTemplateFieldValue(fields, 'Host', 'Hostname', 'Server');
@@ -803,9 +878,12 @@ export function formatDatabaseUri(fields?: TemplateFieldLike[]): string | null {
     scheme = 'mongodb';
     defaultPort = '27017';
   } else if (engine.includes('sqlite')) {
+    if (/[\r\n\0?#]/.test(host)) return null;
     return `sqlite:///${host}`;
   }
+  if (!isSafeNetworkHost(host)) return null;
   const port = getTemplateFieldValue(fields, 'Port') || defaultPort;
+  if (!isSafePort(port)) return null;
   const user = getTemplateFieldValue(fields, 'Username', 'User');
   const pass = getTemplateFieldValue(fields, 'Password');
   const db = getTemplateFieldValue(fields, 'Database', 'DB');
@@ -819,7 +897,7 @@ export function formatDatabaseUri(fields?: TemplateFieldLike[]): string | null {
         : pass
           ? `:${encodeURIComponent(pass)}@`
           : '';
-  let uri = `${scheme}://${auth}${host}:${port}${db ? `/${db}` : ''}`;
+  let uri = `${scheme}://${auth}${host}:${port}${db ? `/${encodeURIComponent(db)}` : ''}`;
   if (ssl && ssl.toLowerCase() !== 'disable' && ssl.toLowerCase() !== 'none') {
     uri += `?sslmode=${encodeURIComponent(ssl)}`;
   }
@@ -829,9 +907,11 @@ export function formatDatabaseUri(fields?: TemplateFieldLike[]): string | null {
 /** Format `ssh -p port user@host` for Server templates */
 export function formatServerSshCommand(fields?: TemplateFieldLike[]): string | null {
   const host = getTemplateFieldValue(fields, 'Hostname / IP', 'Host', 'IP', 'Hostname');
-  if (!host) return null;
+  if (!host || !isSafeNetworkHost(host)) return null;
   const user = getTemplateFieldValue(fields, 'Username', 'User') || 'root';
+  if (!isSafeSshUser(user)) return null;
   const port = getTemplateFieldValue(fields, 'SSH Port', 'Port') || '22';
+  if (!isSafePort(port)) return null;
   return port === '22' ? `ssh ${user}@${host}` : `ssh -p ${port} ${user}@${host}`;
 }
 
@@ -843,13 +923,16 @@ export function formatApiSnippets(fields?: TemplateFieldLike[]): {
   const secret = getTemplateFieldValue(fields, 'Secret Key', 'Token', 'API Key');
   if (!secret) return { envExport: null, bearerHeader: null };
   const rawName = getTemplateFieldValue(fields, 'Env Var Name', 'Provider') || 'API_KEY';
-  const envKey = rawName
+  let envKey = rawName
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'API_KEY';
+  if (/^[0-9]/.test(envKey)) {
+    envKey = `KEY_${envKey}`;
+  }
   return {
-    envExport: `export ${envKey}="${secret}"`,
-    bearerHeader: `Authorization: Bearer ${secret}`,
+    envExport: `export ${envKey}=${quotePosixSingle(secret)}`,
+    bearerHeader: `Authorization: Bearer ${secret.replace(/[\r\n\0]+/g, '')}`,
   };
 }
 

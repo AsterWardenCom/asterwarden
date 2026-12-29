@@ -21,9 +21,11 @@ import {
   fetchServerVersion,
   getAccountRevisionDate,
   getAttachmentDownloadInfoApi,
+  getCipherApi,
   listPendingAuthRequestsApi,
   listSendsApi,
   loginWithPassword,
+  normalizeServerKey,
   prelogin,
   refreshAccessToken,
   renameFolderApi,
@@ -100,15 +102,20 @@ import {
   CipherType,
   DEFAULT_SETTINGS,
   IncomingAuthRequest,
+  ItemDetailResult,
   NewDeviceVerificationError,
+  PopupSyncStatus,
+  RawAttachment,
   RawCipher,
   RawSend,
+  SaveItemOptions,
   SendType,
   ServerConfig,
   StoredAccountSummary,
   SyncResponse,
   TwoFactorProviderType,
   TwoFactorRequiredError,
+  UnconfirmedCreateRecord,
   UriMatchType,
   UserSettings,
   V2Cipher,
@@ -137,12 +144,115 @@ const KEYS = {
   PROTECTED_KEY: 'aw_protected_key',
   ENCRYPTED_SYNC: 'aw_encrypted_sync',
   ACCOUNT_PROFILES: 'aw_account_profiles',
+  UNCONFIRMED_OPS: 'aw_unconfirmed_ops',
   SETTINGS: 'aw_settings',
   DEVICE_ID: 'aw_device_id',
   TWO_FACTOR_TOKENS: 'aw_two_factor_tokens',
   SESSION_USER_KEY: 'aw_session_user_key_b64',
   SESSION_V2_KEY: 'aw_session_v2_key_b64',
 } as const;
+
+const REPROMPT_AUTH_TTL_MS = 5 * 60_000;
+
+interface RepromptAuthorization {
+  accountKey: string;
+  itemId: string;
+  revisionDate: string | null;
+  authorizedAt: number;
+}
+
+function constantTimeBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+function attachmentsPreserved(
+  before: RawAttachment[] | null | undefined,
+  after: RawAttachment[] | null | undefined
+): boolean {
+  if (!before || before.length === 0) return true;
+  if (!after || after.length !== before.length) return false;
+  return before.every((b, idx) => {
+    const a = after[idx];
+    return (
+      a.id === b.id &&
+      (a.fileName ?? null) === (b.fileName ?? null) &&
+      String(a.size ?? '') === String(b.size ?? '') &&
+      (a.sizeName ?? null) === (b.sizeName ?? null) &&
+      (a.key ?? null) === (b.key ?? null)
+    );
+  });
+}
+
+export function sanitizeItemForUi(item: VaultItem): VaultItem {
+  if (!item.login?.fido2Credentials?.length) {
+    return item;
+  }
+  return {
+    ...item,
+    login: {
+      ...item.login,
+      hasPasskey: item.login.hasPasskey ?? item.login.fido2Credentials.length > 0,
+      fido2Credentials: item.login.fido2Credentials.map((cred) => ({
+        ...cred,
+        keyValue: '',
+      })),
+    },
+  };
+}
+
+export function redactRepromptItem(item: VaultItem): VaultItem {
+  if ((item.reprompt ?? 0) <= 0) return item;
+  return {
+    ...item,
+    notes: '',
+    passwordHistory: [],
+    repromptRedacted: true,
+    login: item.login
+      ? {
+          ...item.login,
+          password: '',
+          totp: '',
+          fido2Credentials: [],
+        }
+      : undefined,
+    card: item.card
+      ? {
+          ...item.card,
+          number: '',
+          code: '',
+        }
+      : undefined,
+    identity: item.identity
+      ? {
+          ...item.identity,
+          email: '',
+          phone: '',
+          address1: '',
+          address2: '',
+          address3: '',
+          city: '',
+          state: '',
+          postalCode: '',
+          country: '',
+          ssn: '',
+          passportNumber: '',
+          licenseNumber: '',
+        }
+      : undefined,
+    sshKey: item.sshKey
+      ? {
+          ...item.sshKey,
+          privateKey: '',
+        }
+      : undefined,
+    fields: (item.fields || []).map((f) =>
+      f.name.startsWith('aw:') ? { ...f } : { ...f, value: '' }
+    ),
+  };
+}
 
 interface StoredProfileRecord {
   id: string;
@@ -225,6 +335,16 @@ export class VaultEngine {
   private matchSummaryCache = new Map<string, MatchSummaryResult>();
   private matchSummaryInflight = new Map<string, Promise<MatchSummaryResult>>();
   private matchSummaryCacheGeneration = 0;
+  private stateVersion = 1;
+  private accountGeneration = 0;
+  private cachedAccountCount: number | null = null;
+  private cachedUnconfirmedOps: UnconfirmedCreateRecord[] | null = null;
+  private activePendingOpIds = new Set<string>();
+  private repromptAuthorizations = new Map<string, RepromptAuthorization>();
+
+  getStateVersion(): number {
+    return this.stateVersion;
+  }
 
   private invalidateMatchSummaryCache(): void {
     this.matchSummaryCache.clear();
@@ -233,8 +353,249 @@ export class VaultEngine {
   }
 
   private notifyVaultStateChanged(): void {
+    this.stateVersion += 1;
     this.invalidateMatchSummaryCache();
     this.storage.onLockStateChange?.();
+  }
+
+  private clearRepromptAuthorizations(): void {
+    this.repromptAuthorizations.clear();
+  }
+
+  private repromptAuthKey(accountKey: string, itemId: string): string {
+    return `${accountKey}::${itemId}`;
+  }
+
+  private isItemRepromptAuthorized(
+    accountKey: string,
+    itemId: string,
+    revisionDate: string | null
+  ): boolean {
+    const key = this.repromptAuthKey(accountKey, itemId);
+    const entry = this.repromptAuthorizations.get(key);
+    if (!entry) return false;
+    if (
+      entry.accountKey !== accountKey ||
+      entry.itemId !== itemId ||
+      entry.revisionDate !== revisionDate ||
+      Date.now() - entry.authorizedAt > REPROMPT_AUTH_TTL_MS
+    ) {
+      this.repromptAuthorizations.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private requireItemRepromptAuthorized(
+    accountKey: string,
+    itemId: string,
+    revisionDate: string | null,
+    errorMessage = 'REPROMPT_REQUIRED: 访问受保护项目前需要先验证主密码'
+  ): void {
+    if (!this.isItemRepromptAuthorized(accountKey, itemId, revisionDate)) {
+      throw new Error(errorMessage);
+    }
+  }
+
+  private pruneStaleRepromptAuthorizations(accountKey: string): void {
+    const byId = new Map<string, string | null>();
+    for (const i of this.items) byId.set(i.id, i.revisionDate ?? null);
+    for (const i of this.trashedItems) byId.set(i.id, i.revisionDate ?? null);
+    for (const [k, entry] of this.repromptAuthorizations.entries()) {
+      if (entry.accountKey !== accountKey) {
+        this.repromptAuthorizations.delete(k);
+        continue;
+      }
+      if (!byId.has(entry.itemId) || byId.get(entry.itemId) !== entry.revisionDate) {
+        this.repromptAuthorizations.delete(k);
+      }
+    }
+  }
+
+  private async loadUnconfirmedOps(): Promise<UnconfirmedCreateRecord[]> {
+    if (this.cachedUnconfirmedOps !== null) {
+      return this.cachedUnconfirmedOps;
+    }
+    const raw = (await this.storage.localGet<UnconfirmedCreateRecord[]>(KEYS.UNCONFIRMED_OPS)) || [];
+    let mutated = false;
+    const normalized: UnconfirmedCreateRecord[] = [];
+    for (const rec of raw) {
+      if (!rec || typeof rec.opId !== 'string' || typeof rec.accountKey !== 'string') continue;
+      if (rec.status === 'pending' && !this.activePendingOpIds.has(rec.opId)) {
+        normalized.push({ ...rec, status: 'unconfirmed' });
+        mutated = true;
+      } else {
+        normalized.push(rec);
+      }
+    }
+    this.cachedUnconfirmedOps = normalized;
+    if (mutated) {
+      await this.storage.localSet(KEYS.UNCONFIRMED_OPS, normalized);
+    }
+    return normalized;
+  }
+
+  private async saveUnconfirmedOps(ops: UnconfirmedCreateRecord[]): Promise<void> {
+    this.cachedUnconfirmedOps = ops;
+    await this.storage.localSet(KEYS.UNCONFIRMED_OPS, ops);
+  }
+
+  async getUnconfirmedOps(accountKey?: string): Promise<UnconfirmedCreateRecord[]> {
+    const ops = await this.loadUnconfirmedOps();
+    let targetKey = accountKey;
+    if (!targetKey) {
+      const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+      targetKey = account ? this.accountProfileKey(account.server, account.email) : '';
+    }
+    if (!targetKey) return [];
+    return ops.filter((o) => o.accountKey === targetKey).map((o) => ({ ...o }));
+  }
+
+  async dismissUnconfirmedOp(opId: string): Promise<VaultStateSnapshot> {
+    await this.ensureHydrated();
+    const ops = await this.loadUnconfirmedOps();
+    const next = ops.filter((o) => o.opId !== opId);
+    this.activePendingOpIds.delete(opId);
+    if (next.length !== ops.length) {
+      await this.saveUnconfirmedOps(next);
+      this.notifyVaultStateChanged();
+    }
+    return this.getState(false);
+  }
+
+  private async reconcileUnconfirmedOpsAfterSync(
+    accountKey: string,
+    syncStartedAt: number
+  ): Promise<void> {
+    const ops = await this.loadUnconfirmedOps();
+    const next = ops.filter(
+      (o) =>
+        !(
+          o.accountKey === accountKey &&
+          o.status === 'unconfirmed' &&
+          o.createdAt <= syncStartedAt
+        )
+    );
+    if (next.length !== ops.length) {
+      await this.saveUnconfirmedOps(next);
+    }
+  }
+
+  private async beginTrackedCreate(
+    accountKey: string,
+    kind: 'create_folder' | 'create_item',
+    name: string,
+    redactName = false
+  ): Promise<string> {
+    const ops = await this.loadUnconfirmedOps();
+    const blocking = ops.find((o) => o.accountKey === accountKey && o.kind === kind);
+    if (blocking) {
+      throw new Error('WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
+    }
+    const opId = crypto.randomUUID();
+    this.activePendingOpIds.add(opId);
+    const next: UnconfirmedCreateRecord[] = [
+      ...ops,
+      {
+        opId,
+        kind,
+        accountKey,
+        createdAt: Date.now(),
+        name: redactName ? '[Protected Item]' : name.trim().slice(0, 80),
+        status: 'pending',
+      },
+    ];
+    await this.saveUnconfirmedOps(next);
+    this.stateVersion += 1;
+    return opId;
+  }
+
+  private async completeTrackedCreate(opId: string): Promise<void> {
+    this.activePendingOpIds.delete(opId);
+    const ops = await this.loadUnconfirmedOps();
+    const next = ops.filter((o) => o.opId !== opId);
+    if (next.length !== ops.length) {
+      await this.saveUnconfirmedOps(next);
+    }
+  }
+
+  private async markTrackedCreateUnconfirmed(opId: string): Promise<void> {
+    this.activePendingOpIds.delete(opId);
+    const ops = await this.loadUnconfirmedOps();
+    let changed = false;
+    const next = ops.map((o) => {
+      if (o.opId === opId) {
+        changed = true;
+        return { ...o, status: 'unconfirmed' as const };
+      }
+      return o;
+    });
+    if (changed) {
+      await this.saveUnconfirmedOps(next);
+      this.notifyVaultStateChanged();
+    }
+  }
+
+  private isDefiniteClientRejection(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { status?: number; unconfirmed?: boolean; message?: string };
+    if (e.unconfirmed) return false;
+    if (typeof e.status === 'number') {
+      return e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+    }
+    return false;
+  }
+
+  private async commitActiveAccountSnapshot(params: {
+    expectedAccountKey: string;
+    expectedGeneration: number;
+    account?: AccountInfo;
+    tokens?: StoredTokens;
+    protectedKey?: string;
+    encryptedSync?: SyncResponse;
+  }): Promise<void> {
+    if (this.accountGeneration !== params.expectedGeneration) {
+      throw new Error('账号会话已切换，已取消过期写入');
+    }
+    const currentAccount = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    const currentKey = currentAccount
+      ? this.accountProfileKey(currentAccount.server, currentAccount.email)
+      : '';
+    if (!currentAccount || currentKey !== params.expectedAccountKey) {
+      throw new Error('账号会话已切换，已取消过期写入');
+    }
+
+    const nextAccount = params.account ?? currentAccount;
+    const nextSync =
+      params.encryptedSync ??
+      this.encryptedSync ??
+      (await this.storage.localGet<SyncResponse>(KEYS.ENCRYPTED_SYNC));
+    const nextProtectedKey =
+      params.protectedKey ??
+      (await this.storage.localGet<string>(KEYS.PROTECTED_KEY)) ??
+      nextSync?.profile?.key ??
+      '';
+    const nextTokens =
+      params.tokens !== undefined
+        ? params.tokens
+        : await this.storage.localGet<StoredTokens>(KEYS.TOKENS);
+
+    if (params.account) {
+      await this.storage.localSet(KEYS.ACCOUNT, nextAccount);
+    }
+    if (params.tokens !== undefined) {
+      await this.storage.localSet(KEYS.TOKENS, params.tokens);
+    }
+    if (params.protectedKey !== undefined) {
+      await this.storage.localSet(KEYS.PROTECTED_KEY, params.protectedKey);
+    }
+    if (params.encryptedSync !== undefined) {
+      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, params.encryptedSync);
+    }
+
+    if (!nextAccount.isDemo && nextSync && nextProtectedKey) {
+      await this.saveProfileRecord(nextAccount, nextProtectedKey, nextSync, nextTokens);
+    }
   }
 
   private cloneMatchSummaryResult(res: MatchSummaryResult): MatchSummaryResult {
@@ -319,6 +680,7 @@ export class VaultEngine {
     const encSync = await this.storage.localGet<SyncResponse>(KEYS.ENCRYPTED_SYNC);
     const account = (await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT)) ?? null;
     this.encryptedSync = encSync ?? null;
+    await this.loadUnconfirmedOps();
 
     if (account?.isV2 || (encSync && isV2SyncResponse(encSync))) {
       if (sessionV2B64 && encSync && isV2SyncResponse(encSync)) {
@@ -329,7 +691,7 @@ export class VaultEngine {
           this.v2Session = v2;
           this.userKey = null;
           this.keyRing = decrypted.orgKeys.size > 0
-            ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+            ? { userKey: null, orgKeys: decrypted.orgKeys }
             : null;
           this.items = decrypted.items;
           this.trashedItems = decrypted.trashedItems;
@@ -396,7 +758,7 @@ export class VaultEngine {
   }
 
   private accountProfileKey(server: ServerConfig, email: string): string {
-    return this.twoFactorScopeKey(server, email);
+    return `${normalizeServerKey(server)}::${email.trim().toLowerCase()}`;
   }
 
   private async loadProfiles(): Promise<Record<string, StoredProfileRecord>> {
@@ -415,6 +777,7 @@ export class VaultEngine {
         }
       }
     }
+    this.cachedAccountCount = Object.keys(map).length;
     return map;
   }
 
@@ -427,8 +790,18 @@ export class VaultEngine {
     if (account.isDemo) return;
     const map = await this.loadProfiles();
     const id = this.accountProfileKey(account.server, account.email);
+    // Remove any legacy un-normalized duplicate entry for the same normalized server+email
+    for (const existingKey of Object.keys(map)) {
+      if (existingKey !== id) {
+        const rec = map[existingKey];
+        if (rec && this.accountProfileKey(rec.account.server, rec.account.email) === id) {
+          delete map[existingKey];
+        }
+      }
+    }
     map[id] = { id, account, tokens, protectedKey, encryptedSync };
     await this.storage.localSet(KEYS.ACCOUNT_PROFILES, map);
+    this.cachedAccountCount = Object.keys(map).length;
   }
 
   async listStoredAccounts(): Promise<StoredAccountSummary[]> {
@@ -436,14 +809,17 @@ export class VaultEngine {
     const activeKey = active ? this.accountProfileKey(active.server, active.email) : '';
     const map = await this.loadProfiles();
     return Object.values(map)
-      .map((rec) => ({
-        id: rec.id,
-        email: rec.account.email,
-        name: rec.account.name || rec.account.email,
-        server: rec.account.server,
-        isV2: Boolean(rec.account.isV2),
-        isActive: rec.id === activeKey,
-      }))
+      .map((rec) => {
+        const recKey = this.accountProfileKey(rec.account.server, rec.account.email);
+        return {
+          id: rec.id,
+          email: rec.account.email,
+          name: rec.account.name || rec.account.email,
+          server: rec.account.server,
+          isV2: Boolean(rec.account.isV2),
+          isActive: recKey === activeKey,
+        };
+      })
       .sort((a, b) => Number(b.isActive) - Number(a.isActive) || a.email.localeCompare(b.email));
   }
 
@@ -453,23 +829,53 @@ export class VaultEngine {
   ): Promise<{ switched: boolean; found: boolean; state: VaultStateSnapshot }> {
     await this.ensureHydrated();
     const map = await this.loadProfiles();
-    let target: StoredProfileRecord | undefined = map[accountIdOrEmail];
-    if (!target && server) {
-      target = map[this.accountProfileKey(server, accountIdOrEmail)];
+    const normInput = accountIdOrEmail.trim().toLowerCase();
+    let target: StoredProfileRecord | undefined;
+
+    if (server !== undefined) {
+      // D07: When server is explicitly provided, ONLY allow exact (normalizedServer, normalizedEmail) match!
+      const targetServerKey = normalizeServerKey(server);
+      const exactKey = `${targetServerKey}::${normInput}`;
+      target =
+        map[exactKey] ??
+        Object.values(map).find(
+          (r) =>
+            normalizeServerKey(r.account.server) === targetServerKey &&
+            r.account.email.trim().toLowerCase() === normInput
+        );
+      if (!target && map[accountIdOrEmail]) {
+        const byId = map[accountIdOrEmail];
+        if (normalizeServerKey(byId.account.server) === targetServerKey) {
+          target = byId;
+        }
+      }
+    } else {
+      // Direct profile ID match first
+      target = map[accountIdOrEmail];
+      if (!target) {
+        // Email-only lookup ONLY when unambiguous (unique match across all stored servers)
+        const emailMatches = Object.values(map).filter(
+          (r) => r.account.email.trim().toLowerCase() === normInput
+        );
+        if (emailMatches.length === 1) {
+          target = emailMatches[0];
+        }
+      }
     }
-    if (!target) {
-      const norm = accountIdOrEmail.trim().toLowerCase();
-      target = Object.values(map).find((r) => r.account.email.trim().toLowerCase() === norm);
-    }
+
     if (!target) {
       return { switched: false, found: false, state: await this.getState(false) };
     }
 
     const active = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    if (active && this.accountProfileKey(active.server, active.email) === target.id) {
+    const targetKey = this.accountProfileKey(target.account.server, target.account.email);
+    if (active && this.accountProfileKey(active.server, active.email) === targetKey) {
       return { switched: false, found: true, state: await this.getState(false) };
     }
 
+    // Invalidate in-flight async operations & reprompt authorizations before swapping active account
+    this.accountGeneration += 1;
+    this.clearRepromptAuthorizations();
     // Lock current account first so keys are zeroized before swapping active encrypted cache
     await this.lock();
     await this.storage.localSet(KEYS.ACCOUNT, target.account);
@@ -486,11 +892,48 @@ export class VaultEngine {
     return { switched: true, found: true, state: await this.getState(false) };
   }
 
+  /**
+   * D09: Lightweight O(1) status probe for popup polling.
+   * Never reads ENCRYPTED_SYNC or serializes items/folders/collections.
+   */
+  async getPopupSyncStatus(): Promise<PopupSyncStatus> {
+    await this.ensureHydrated();
+    const account = (await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT)) ?? null;
+    if (this.cachedAccountCount === null) {
+      await this.loadProfiles();
+    }
+    const activeAccountKey = account
+      ? this.accountProfileKey(account.server, account.email)
+      : '';
+    const unconfirmedOps = await this.getUnconfirmedOps(activeAccountKey);
+    const unlocked = Boolean(account && this.isUnlocked());
+    const status: 'logged_out' | 'locked' | 'unlocked' = !account
+      ? 'logged_out'
+      : unlocked
+        ? 'unlocked'
+        : 'locked';
+    return {
+      stateVersion: this.stateVersion,
+      activeAccountKey,
+      status,
+      isLocked: status === 'locked',
+      isLoggedIn: Boolean(account),
+      isV2: Boolean(account?.isV2 || this.v2Session),
+      accountCount: this.cachedAccountCount ?? 0,
+      unconfirmedCount: unconfirmedOps.length,
+      desktopAccount: null,
+    };
+  }
+
   async getState(activity = true): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
     const account = (await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT)) ?? null;
+    const activeAccountKey = account
+      ? this.accountProfileKey(account.server, account.email)
+      : '';
     const accounts = await this.listStoredAccounts();
     const settings = await this.getSettings();
+    const unconfirmedOps = await this.getUnconfirmedOps(activeAccountKey);
     const isV2 = Boolean(account?.isV2 || this.v2Session);
     const hasPremium = Boolean(
       this.encryptedSync?.profile?.premium ||
@@ -526,6 +969,9 @@ export class VaultEngine {
         serverVersion: null,
         partialDecryptCount: 0,
         decryptWarnings: [],
+        stateVersion: this.stateVersion,
+        activeAccountKey: '',
+        unconfirmedOps: [],
       };
     }
 
@@ -548,17 +994,23 @@ export class VaultEngine {
         serverVersion: account.serverVersion ?? null,
         partialDecryptCount: 0,
         decryptWarnings: [],
+        stateVersion: this.stateVersion,
+        activeAccountKey,
+        unconfirmedOps,
       };
     }
 
     if (activity) this.storage.onActivity?.(settings.autoLockMinutes);
 
+    // D04: Always redact reprompt-protected items in bulk state snapshots.
+    // AW-138-C01: Strip fido2Credentials[].keyValue from all UI-returned items.
+    // Full secrets are served strictly on-demand via getItemDetail / authorizeItemReprompt.
     return {
       status: 'unlocked',
       account,
       accounts,
-      items: this.items,
-      trashedItems: this.trashedItems,
+      items: this.items.map((item) => sanitizeItemForUi(redactRepromptItem(item))),
+      trashedItems: this.trashedItems.map((item) => sanitizeItemForUi(redactRepromptItem(item))),
       folders: this.folders,
       organizations: this.organizations,
       collections: this.collections,
@@ -571,7 +1023,103 @@ export class VaultEngine {
       serverVersion: account.serverVersion ?? null,
       partialDecryptCount: this.partialDecryptCount,
       decryptWarnings: [...this.decryptWarnings],
+      stateVersion: this.stateVersion,
+      activeAccountKey,
+      unconfirmedOps,
     };
+  }
+
+  async getItemDetail(itemId: string): Promise<ItemDetailResult> {
+    await this.ensureHydrated();
+    if (!this.isUnlocked()) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    const item =
+      this.items.find((i) => i.id === itemId) ??
+      this.trashedItems.find((i) => i.id === itemId);
+    if (!item) throw new Error('未找到该项目');
+
+    if ((item.reprompt ?? 0) <= 0) {
+      return { requiresReprompt: false, item: sanitizeItemForUi(structuredClone(item)) };
+    }
+    if (this.isItemRepromptAuthorized(accountKey, item.id, item.revisionDate ?? null)) {
+      return { requiresReprompt: false, item: sanitizeItemForUi(structuredClone(item)) };
+    }
+    return { requiresReprompt: true, item: sanitizeItemForUi(redactRepromptItem(item)) };
+  }
+
+  async authorizeItemReprompt(itemId: string, masterPassword: string): Promise<VaultItem> {
+    await this.ensureHydrated();
+    if (!this.isUnlocked()) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    const protectedKey = await this.storage.localGet<string>(KEYS.PROTECTED_KEY);
+    const encSync =
+      this.encryptedSync ?? (await this.storage.localGet<SyncResponse>(KEYS.ENCRYPTED_SYNC));
+    if (!account || !protectedKey || !encSync) {
+      throw new Error('未找到本地加密库，请重新登录');
+    }
+
+    const item =
+      this.items.find((i) => i.id === itemId) ??
+      this.trashedItems.find((i) => i.id === itemId);
+    if (!item) throw new Error('未找到该项目');
+
+    const masterKey = await makeMasterKey(masterPassword, account.email, account.kdf);
+    let stretchedMasterKey: SymmetricCryptoKey | null = null;
+    try {
+      if (this.v2Session || account.isV2) {
+        if (!this.v2Session || !isV2SyncResponse(encSync)) {
+          throw new Error('会话状态异常，请重新解锁');
+        }
+        const verifiedV2 = await V2Session.open(encSync, masterKey);
+        try {
+          await verifiedV2.verifyAccount(encSync, account.userKeyId);
+          if (
+            verifiedV2.userKeyIdHex !== this.v2Session.userKeyIdHex ||
+            !constantTimeBytesEqual(verifiedV2.userKey.keyBytes, this.v2Session.userKey.keyBytes)
+          ) {
+            throw new Error('主密码验证失败');
+          }
+        } finally {
+          zeroize(verifiedV2.userKey.keyBytes);
+        }
+      } else {
+        if (!this.userKey) throw new Error('密码库已锁定');
+        stretchedMasterKey = await stretchMasterKey(masterKey);
+        const verifiedUserKey = await decryptUserKey(protectedKey, stretchedMasterKey);
+        try {
+          if (!constantTimeBytesEqual(verifiedUserKey.raw, this.userKey.raw)) {
+            throw new Error('主密码验证失败');
+          }
+        } finally {
+          zeroize(verifiedUserKey.encKey);
+          zeroize(verifiedUserKey.macKey);
+          zeroize(verifiedUserKey.raw);
+        }
+      }
+    } catch {
+      throw new Error('主密码不正确，无法查看受保护项目');
+    } finally {
+      zeroize(masterKey);
+      if (stretchedMasterKey) {
+        zeroize(stretchedMasterKey.encKey);
+        zeroize(stretchedMasterKey.macKey);
+        zeroize(stretchedMasterKey.raw);
+      }
+    }
+
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    this.repromptAuthorizations.set(this.repromptAuthKey(accountKey, item.id), {
+      accountKey,
+      itemId: item.id,
+      revisionDate: item.revisionDate ?? null,
+      authorizedAt: Date.now(),
+    });
+    const settings = await this.getSettings();
+    this.storage.onActivity?.(settings.autoLockMinutes);
+    this.notifyVaultStateChanged();
+    return sanitizeItemForUi(structuredClone(item));
   }
 
   async startDemo(): Promise<VaultStateSnapshot> {
@@ -610,11 +1158,7 @@ export class VaultEngine {
   }
 
   private twoFactorScopeKey(server: ServerConfig, email: string): string {
-    const srv =
-      server.preset === 'custom'
-        ? (server.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase()
-        : server.preset;
-    return `${srv}::${email.trim().toLowerCase()}`;
+    return `${normalizeServerKey(server)}::${email.trim().toLowerCase()}`;
   }
 
   private async getRemembered2faToken(server: ServerConfig, email: string): Promise<string | null> {
@@ -743,10 +1287,12 @@ export class VaultEngine {
 
         // Commit unlocked state in memory BEFORE writing storage so concurrent GET_STATE
         // triggered by chrome.storage.onChanged never observes a half-written "locked" state.
+        this.accountGeneration += 1;
+        this.clearRepromptAuthorizations();
         this.encryptedSync = sync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
-          ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+          ? { userKey: null, orgKeys: decrypted.orgKeys }
           : null;
         this.v2Session = v2Session;
         this.items = decrypted.items;
@@ -802,6 +1348,8 @@ export class VaultEngine {
 
       // Commit unlocked state in memory BEFORE writing storage so concurrent GET_STATE
       // triggered by chrome.storage.onChanged never observes a half-written "locked" state.
+      this.accountGeneration += 1;
+      this.clearRepromptAuthorizations();
       this.encryptedSync = sync;
       this.v2Session = null;
       this.userKey = userKey;
@@ -884,7 +1432,7 @@ export class VaultEngine {
         this.encryptedSync = encSync;
         this.userKey = null;
         this.keyRing = decrypted.orgKeys.size > 0
-          ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+          ? { userKey: null, orgKeys: decrypted.orgKeys }
           : null;
         this.v2Session = v2Session;
         this.items = decrypted.items;
@@ -1003,7 +1551,7 @@ export class VaultEngine {
       this.encryptedSync = encSync;
       this.userKey = null;
       this.keyRing = decrypted.orgKeys.size > 0
-        ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+        ? { userKey: null, orgKeys: decrypted.orgKeys }
         : null;
       this.v2Session = v2Session;
       this.items = decrypted.items;
@@ -1077,6 +1625,8 @@ export class VaultEngine {
   }
 
   async lock(): Promise<VaultStateSnapshot> {
+    this.accountGeneration += 1;
+    this.clearRepromptAuthorizations();
     if (this.userKey) {
       zeroize(this.userKey.encKey);
       zeroize(this.userKey.macKey);
@@ -1109,11 +1659,20 @@ export class VaultEngine {
   }
 
   async logout(): Promise<VaultStateSnapshot> {
+    this.accountGeneration += 1;
+    this.clearRepromptAuthorizations();
     const active = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     const profiles = await this.loadProfiles();
     if (active) {
-      delete profiles[this.accountProfileKey(active.server, active.email)];
+      const activeKey = this.accountProfileKey(active.server, active.email);
+      delete profiles[activeKey];
       await this.storage.localSet(KEYS.ACCOUNT_PROFILES, profiles);
+      this.cachedAccountCount = Object.keys(profiles).length;
+      const ops = await this.loadUnconfirmedOps();
+      const filteredOps = ops.filter((o) => o.accountKey !== activeKey);
+      if (filteredOps.length !== ops.length) {
+        await this.saveUnconfirmedOps(filteredOps);
+      }
     }
     const remaining = Object.values(profiles);
     if (remaining.length > 0) {
@@ -1162,6 +1721,8 @@ export class VaultEngine {
     if (!account || !tokens) {
       throw new Error('登录状态已失效，请重新登录');
     }
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
 
     const doRefresh = async (): Promise<string> => {
       if (!tokens?.refreshToken) {
@@ -1173,7 +1734,11 @@ export class VaultEngine {
         refreshToken: refreshed.refresh_token || tokens.refreshToken,
         expiresAt: Date.now() + (refreshed.expires_in || 3600) * 1000,
       };
-      await this.storage.localSet(KEYS.TOKENS, tokens);
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        tokens,
+      });
       return tokens.accessToken;
     };
 
@@ -1203,6 +1768,8 @@ export class VaultEngine {
       return { changed: false, state: await this.getState(!background) };
     }
 
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     const prevRev = this.lastRevisionDate ?? account.lastRevisionDate ?? null;
     const remoteRev = await this.withValidToken((token, server) =>
       getAccountRevisionDate(server, token)
@@ -1214,19 +1781,32 @@ export class VaultEngine {
 
     // First check after fresh sync: baseline revision if remote timestamp predates lastSync
     if (prevRev === null && remoteRev !== null && account.lastSync && remoteRev + 2000 < account.lastSync) {
-      this.lastRevisionDate = remoteRev;
-      account.lastRevisionDate = remoteRev;
-      await this.storage.localSet(KEYS.ACCOUNT, account);
+      if (this.accountGeneration === expectedGeneration) {
+        this.lastRevisionDate = remoteRev;
+        account.lastRevisionDate = remoteRev;
+        await this.commitActiveAccountSnapshot({
+          expectedAccountKey,
+          expectedGeneration,
+          account,
+        });
+      }
       return { changed: false, state: await this.getState(!background) };
     }
 
     const state = await this.sync(background);
-    if (remoteRev !== null) {
+    if (remoteRev !== null && this.accountGeneration === expectedGeneration) {
       this.lastRevisionDate = remoteRev;
       const latestAcc = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-      if (latestAcc) {
+      if (
+        latestAcc &&
+        this.accountProfileKey(latestAcc.server, latestAcc.email) === expectedAccountKey
+      ) {
         latestAcc.lastRevisionDate = remoteRev;
-        await this.storage.localSet(KEYS.ACCOUNT, latestAcc);
+        await this.commitActiveAccountSnapshot({
+          expectedAccountKey,
+          expectedGeneration,
+          account: latestAcc,
+        });
       }
     }
     return { changed: true, state };
@@ -1246,9 +1826,14 @@ export class VaultEngine {
     }
 
     const session = this.currentSessionToken();
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+    const syncStartedAt = Date.now();
     const previous = this.encryptedSync;
     const sync = await this.withValidToken((token, server) => syncVault(server, token));
-    if (session !== this.currentSessionToken()) throw new Error('会话已变化');
+    if (session !== this.currentSessionToken() || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     if (this.encryptedSync?.profile.key && sync.profile.key && sync.profile.key !== this.encryptedSync.profile.key) {
       await this.expireSession();
       throw new Error('会话已过期，请重新登录');
@@ -1265,19 +1850,24 @@ export class VaultEngine {
       const srvVer = !background || !account.serverVersion
         ? await fetchServerVersion(account.server)
         : account.serverVersion;
-      if (session !== this.currentSessionToken()) throw new Error('会话已变化');
+      if (session !== this.currentSessionToken() || this.accountGeneration !== expectedGeneration) {
+        throw new Error('会话已变化');
+      }
       if (previous !== this.encryptedSync) return this.getState(!background);
       account.lastSync = Date.now();
       if (srvVer) account.serverVersion = srvVer;
-      await this.storage.localSet(KEYS.ACCOUNT, account);
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
-      const protectedKey = (await this.storage.localGet<string>(KEYS.PROTECTED_KEY)) || sync.profile.key;
-      const tokens = await this.storage.localGet<StoredTokens>(KEYS.TOKENS);
-      await this.saveProfileRecord(account, protectedKey, sync, tokens);
-      if (session !== this.currentSessionToken()) throw new Error('会话已变化');
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        account,
+        encryptedSync: sync,
+      });
+      if (session !== this.currentSessionToken() || this.accountGeneration !== expectedGeneration) {
+        throw new Error('会话已变化');
+      }
       this.encryptedSync = sync;
       this.keyRing = decrypted.orgKeys.size > 0
-        ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+        ? { userKey: null, orgKeys: decrypted.orgKeys }
         : null;
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
@@ -1290,6 +1880,8 @@ export class VaultEngine {
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
+      this.pruneStaleRepromptAuthorizations(expectedAccountKey);
+      await this.reconcileUnconfirmedOpsAfterSync(expectedAccountKey, syncStartedAt);
       this.notifyVaultStateChanged();
       return this.getState(!background);
     }
@@ -1303,14 +1895,22 @@ export class VaultEngine {
       ? await fetchServerVersion(account.server)
       : account.serverVersion;
 
-    if (session !== this.currentSessionToken()) throw new Error('会话已变化');
+    if (session !== this.currentSessionToken() || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     if (previous !== this.encryptedSync) return this.getState(!background);
     account.lastSync = Date.now();
     if (srvVer) account.serverVersion = srvVer;
-    await this.storage.localSet(KEYS.ACCOUNT, account);
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, sync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      account,
+      encryptedSync: sync,
+    });
 
-    if (session !== this.currentSessionToken()) throw new Error('会话已变化');
+    if (session !== this.currentSessionToken() || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     this.encryptedSync = sync;
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
@@ -1320,6 +1920,8 @@ export class VaultEngine {
     this.sends = decrypted.sends;
     this.keyRing = decrypted.keyRing;
     this.resetPartialDecryptState();
+    this.pruneStaleRepromptAuthorizations(expectedAccountKey);
+    await this.reconcileUnconfirmedOpsAfterSync(expectedAccountKey, syncStartedAt);
     this.notifyVaultStateChanged();
     return this.getState(!background);
   }
@@ -1331,6 +1933,7 @@ export class VaultEngine {
     targetId?: string;
     checkFolderId?: string | null;
     isFolderOp?: boolean;
+    onRequestSent?: () => void;
     confirm: (id: string, before: SyncResponse, after: SyncResponse) => boolean;
   }): Promise<VaultStateSnapshot> {
     const v2 = this.v2Session;
@@ -1338,10 +1941,14 @@ export class VaultEngine {
     if (!v2 || !before) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
 
     // 1. Preflight fresh sync & conflict check
     const fresh = await this.withValidToken((token, server) => syncVault(server, token));
-    if (this.v2Session !== v2) throw new Error('会话已变化');
+    if (this.v2Session !== v2 || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     if (!isV2SyncResponse(fresh)) {
       await this.expireSession();
       throw new Error('会话已过期，请重新登录');
@@ -1366,43 +1973,56 @@ export class VaultEngine {
     }
 
     // 2. Execute write without auto-redirect
+    params.onRequestSent?.();
     const resp = await this.withValidToken((token, server) =>
       v2RequestApi<Record<string, unknown>>(server, token, params.method, params.path, params.body)
     );
-    if (this.v2Session !== v2) throw new Error('会话已变化');
+    if (this.v2Session !== v2 || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
 
     const resolvedId = params.targetId || (typeof resp?.id === 'string' ? resp.id : '');
     if (!resolvedId || !UUID_RE.test(resolvedId)) {
-      throw new Error('V2_WRITE_UNCONFIRMED');
+      throw Object.assign(new Error('V2_WRITE_UNCONFIRMED'), { unconfirmed: true });
     }
     if (!params.targetId) {
       const collided =
         (before.ciphers || []).some((c) => c.id === resolvedId) ||
         (before.folders || []).some((f) => f.id === resolvedId);
-      if (collided) throw new Error('V2_WRITE_UNCONFIRMED');
+      if (collided) {
+        throw Object.assign(new Error('V2_WRITE_UNCONFIRMED'), { unconfirmed: true });
+      }
     }
 
     // 3. Post-write readback sync & strict verification
     const after = await this.withValidToken((token, server) => syncVault(server, token));
-    if (this.v2Session !== v2) throw new Error('会话已变化');
+    if (this.v2Session !== v2 || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     if (!isV2SyncResponse(after)) {
       await this.expireSession();
       throw new Error('会话已过期，请重新登录');
     }
     await v2.verifyAccount(after, account.userKeyId);
     if (!params.confirm(resolvedId, before, after)) {
-      throw new Error('V2_WRITE_UNCONFIRMED');
+      throw Object.assign(new Error('V2_WRITE_UNCONFIRMED'), { unconfirmed: true });
     }
 
     const decrypted = await v2.decryptVault(after);
     const sendsRes = await this.decryptV2Sends(v2, after.sends, account);
     account.lastSync = Date.now();
-    await this.storage.localSet(KEYS.ACCOUNT, account);
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, after);
-    if (this.v2Session !== v2) throw new Error('会话已变化');
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      account,
+      encryptedSync: after,
+    });
+    if (this.v2Session !== v2 || this.accountGeneration !== expectedGeneration) {
+      throw new Error('会话已变化');
+    }
     this.encryptedSync = after;
     this.keyRing = decrypted.orgKeys.size > 0
-      ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys: decrypted.orgKeys }
+      ? { userKey: null, orgKeys: decrypted.orgKeys }
       : null;
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
@@ -1415,19 +2035,25 @@ export class VaultEngine {
     this.v2SendSkippedCount = sendsRes.skippedCount;
     this.v2SendDecryptWarnings = sendsRes.warnings;
     this.syncPartialDecryptState();
+    this.pruneStaleRepromptAuthorizations(expectedAccountKey);
     this.notifyVaultStateChanged();
     return this.getState();
   }
 
   private async v2SaveItem(
     item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>,
-    id?: string
+    id?: string,
+    options?: SaveItemOptions
   ): Promise<VaultStateSnapshot> {
     const v2 = this.v2Session;
     const sync = this.encryptedSync;
     if (!v2 || !sync) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const activeAccountKey = this.accountProfileKey(account.server, account.email);
+    if (options?.expectedAccountKey && options.expectedAccountKey !== activeAccountKey) {
+      throw new Error('V2_CONFLICT');
+    }
 
     const userKeyId = account.userKeyId || v2.userKeyIdHex;
     if (userKeyId !== v2.userKeyIdHex) throw new Error('V2_CONFLICT');
@@ -1440,27 +2066,48 @@ export class VaultEngine {
       }
     }
 
+    const expectedRevisionDate =
+      options?.expectedRevisionDate !== undefined
+        ? options.expectedRevisionDate
+        : (item.revisionDate ?? null);
+
     let existingRaw: RawCipher | undefined;
     let baseContent: V2ContentBlob = { name: '', notes: null, typeData: {}, fields: [], extra: {} };
     if (id) {
       if (!UUID_RE.test(id)) throw new Error('V2_CONFLICT');
       existingRaw = (sync.ciphers || []).find((c) => c.id === id);
       if (!existingRaw) throw new Error('V2_CONFLICT');
+      // D03: Compare original snapshot metadata ONLY (never compare newly edited reprompt against existing reprompt!)
       if (
         existingRaw.deletedDate ||
         !existingRaw.revisionDate ||
-        existingRaw.revisionDate !== item.revisionDate ||
+        !expectedRevisionDate ||
+        existingRaw.revisionDate !== expectedRevisionDate ||
         existingRaw.type !== item.type ||
-        (existingRaw.archivedDate ?? null) !== (item.archivedDate ?? null) ||
-        (existingRaw.reprompt ?? 0) !== (item.reprompt ?? 0)
+        (existingRaw.archivedDate ?? null) !== (item.archivedDate ?? null)
       ) {
         throw new Error('V2_CONFLICT');
       }
-      if (existingRaw.edit === false || (existingRaw.attachments && existingRaw.attachments.length > 0)) {
+      // D03 & D04: Require master password reprompt authorization when editing an already reprompt-protected item
+      if (
+        (existingRaw.reprompt ?? 0) > 0 &&
+        !this.isItemRepromptAuthorized(activeAccountKey, id, existingRaw.revisionDate ?? null)
+      ) {
+        throw new Error('REPROMPT_REQUIRED: 编辑受保护项目前需要先验证主密码');
+      }
+      if (existingRaw.edit === false) {
         throw new Error('V2_WEB_EDIT');
       }
+      // D03: For V2 attachment-bearing ciphers, verify existing key is a COSE key (so key is not rotated)
+      if (existingRaw.attachments && existingRaw.attachments.length > 0) {
+        if (!existingRaw.key) throw new Error('V2_WEB_EDIT');
+        const unwrapped = await v2.unwrapItemKey(existingRaw.key);
+        if (!('alg' in unwrapped)) {
+          throw new Error('V2_WEB_EDIT');
+        }
+      }
       baseContent = await v2.openCipherContent(existingRaw as unknown as V2Cipher);
-    } else if (item.revisionDate || item.archivedDate) {
+    } else if (expectedRevisionDate || item.archivedDate) {
       throw new Error('V2_CONFLICT');
     }
 
@@ -1475,98 +2122,251 @@ export class VaultEngine {
       reprompt: item.reprompt ?? 0,
       key,
       data,
-      lastKnownRevisionDate: item.revisionDate ?? null,
+      lastKnownRevisionDate: id ? expectedRevisionDate : null,
       folderId: item.folderId ?? null,
     };
     if (item.archivedDate) {
       payload.archivedDate = item.archivedDate;
     }
 
-    return this.applyV2Write({
-      method: id ? 'PUT' : 'POST',
-      path: id ? `/ciphers/${encodeURIComponent(id)}` : '/ciphers',
-      body: payload,
-      targetId: id,
-      checkFolderId: item.folderId ?? null,
-      confirm: (resolvedId, before, after) => {
-        const afterCipher = (after.ciphers || []).find((c) => c.id === resolvedId);
-        const beforeCipher = (before.ciphers || []).find((c) => c.id === resolvedId);
-        return Boolean(
-          afterCipher &&
-            afterCipher.data === data &&
-            afterCipher.key === key &&
-            afterCipher.type === item.type &&
-            (afterCipher.reprompt ?? 0) === (item.reprompt ?? 0) &&
-            Boolean(afterCipher.favorite) === Boolean(item.favorite) &&
-            (afterCipher.folderId ?? null) === (item.folderId ?? null) &&
-            !afterCipher.deletedDate &&
-            Boolean(afterCipher.archivedDate) === Boolean(beforeCipher?.archivedDate)
-        );
-      },
-    });
+    const runWrite = (onRequestSent?: () => void) =>
+      this.applyV2Write({
+        method: id ? 'PUT' : 'POST',
+        path: id ? `/ciphers/${encodeURIComponent(id)}` : '/ciphers',
+        body: payload,
+        targetId: id,
+        checkFolderId: item.folderId ?? null,
+        onRequestSent,
+        confirm: (resolvedId, before, after) => {
+          const afterCipher = (after.ciphers || []).find((c) => c.id === resolvedId);
+          const beforeCipher = (before.ciphers || []).find((c) => c.id === resolvedId);
+          return Boolean(
+            afterCipher &&
+              afterCipher.data === data &&
+              afterCipher.key === key &&
+              afterCipher.type === item.type &&
+              (afterCipher.reprompt ?? 0) === (item.reprompt ?? 0) &&
+              Boolean(afterCipher.favorite) === Boolean(item.favorite) &&
+              (afterCipher.folderId ?? null) === (item.folderId ?? null) &&
+              !afterCipher.deletedDate &&
+              Boolean(afterCipher.archivedDate) === Boolean(beforeCipher?.archivedDate) &&
+              attachmentsPreserved(beforeCipher?.attachments, afterCipher.attachments)
+          );
+        },
+      });
+
+    if (!id) {
+      const opId = await this.beginTrackedCreate(
+        activeAccountKey,
+        'create_item',
+        item.name,
+        (item.reprompt ?? 0) > 0
+      );
+      let postSent = false;
+      try {
+        const res = await runWrite(() => {
+          postSent = true;
+        });
+        await this.completeTrackedCreate(opId);
+        return res;
+      } catch (err) {
+        if (!postSent || this.isDefiniteClientRejection(err)) {
+          await this.completeTrackedCreate(opId);
+          throw err;
+        }
+        await this.markTrackedCreateUnconfirmed(opId);
+        throw new Error('V2_WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
+      }
+    }
+
+    return runWrite();
   }
 
   async saveItem(
     item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>,
-    id?: string
+    id?: string,
+    options?: SaveItemOptions
   ): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const activeAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+    const expectedRevisionDate =
+      options?.expectedRevisionDate !== undefined
+        ? options.expectedRevisionDate
+        : (item.revisionDate ?? null);
+
     if (this.v2Session) {
       if (item.organizationId) {
         if (!this.keyRing?.orgKeys.has(item.organizationId) || !this.encryptedSync) {
           throw new Error('未找到目标组织的加密密钥');
         }
+        if (options?.expectedAccountKey && options.expectedAccountKey !== activeAccountKey) {
+          throw new Error('V1_CONFLICT: 账号已切换，请重新加载后再保存');
+        }
         const existingRaw = id
           ? this.encryptedSync.ciphers.find((c) => c.id === id)
           : undefined;
+        if (id) {
+          if (
+            !existingRaw ||
+            !expectedRevisionDate ||
+            !existingRaw.revisionDate ||
+            existingRaw.revisionDate !== expectedRevisionDate
+          ) {
+            throw new Error('V1_CONFLICT: 项目版本已过期，请重新同步并加载最新版本后再保存（本地草稿已保留）');
+          }
+          if (
+            (existingRaw.reprompt ?? 0) > 0 &&
+            !this.isItemRepromptAuthorized(activeAccountKey, id, existingRaw.revisionDate ?? null)
+          ) {
+            throw new Error('REPROMPT_REQUIRED: 编辑受保护项目前需要先验证主密码');
+          }
+        }
         const payload = await encryptCipherRequest(
           item,
           this.keyRing,
           existingRaw?.key ?? null,
-          existingRaw?.login
+          existingRaw?.login,
+          {
+            existingRaw: existingRaw ?? null,
+            lastKnownRevisionDate: id ? expectedRevisionDate : null,
+            isUpdate: Boolean(id),
+          }
         );
         if (id) {
-          await this.withValidToken((token, server) =>
-            updateCipherApi(server, token, id, payload)
-          );
-        } else {
+          try {
+            const remote = await this.withValidToken((token, server) => getCipherApi(server, token, id));
+            if (!remote.revisionDate || remote.revisionDate !== expectedRevisionDate) {
+              throw new Error('V1_CONFLICT: 服务器上的项目已被其他会话修改，请重新同步并核对后再保存（本地草稿已保留）');
+            }
+          } catch (err) {
+            const st = (err as { status?: number })?.status;
+            if (st === 404) {
+              throw new Error('V1_CONFLICT: 服务器上未找到该项目，请重新同步后再试');
+            }
+            if (st !== 405 && st !== 501) throw err;
+          }
+          try {
+            await this.withValidToken((token, server) =>
+              updateCipherApi(server, token, id, payload)
+            );
+          } catch (err) {
+            const st = (err as { status?: number })?.status;
+            if (st === 400 || st === 409) {
+              throw new Error('V1_CONFLICT: 服务器拒绝保存过期版本，请重新同步后再试（本地草稿已保留）');
+            }
+            throw err;
+          }
+          return this.sync();
+        }
+        const opId = await this.beginTrackedCreate(
+          activeAccountKey,
+          'create_item',
+          item.name,
+          (item.reprompt ?? 0) > 0
+        );
+        try {
           await this.withValidToken((token, server) =>
             createOrgCipherApi(server, token, payload, item.collectionIds || [])
           );
+          await this.completeTrackedCreate(opId);
+          return this.sync();
+        } catch (err) {
+          if (this.isDefiniteClientRejection(err)) {
+            await this.completeTrackedCreate(opId);
+            throw err;
+          }
+          await this.markTrackedCreateUnconfirmed(opId);
+          throw new Error('WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
         }
-        return this.sync();
       }
-      return this.v2SaveItem(item, id);
+      return this.v2SaveItem(item, id, options);
     }
     if (!this.userKey || !this.keyRing || !this.encryptedSync) {
       throw new Error('密码库已锁定');
     }
 
-    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    if (!account) throw new Error('未登录');
+    if (options?.expectedAccountKey && options.expectedAccountKey !== activeAccountKey) {
+      throw new Error('V1_CONFLICT: 账号已切换，请重新加载后再保存');
+    }
 
     const existingRaw = id
       ? this.encryptedSync.ciphers.find((c) => c.id === id)
       : undefined;
 
+    if (id) {
+      if (!existingRaw) {
+        throw new Error('V1_CONFLICT: 项目不存在或已被删除，请重新同步后再试');
+      }
+      // D01: Require non-empty expectedRevisionDate matching local existingRaw.revisionDate
+      if (
+        !expectedRevisionDate ||
+        !existingRaw.revisionDate ||
+        existingRaw.revisionDate !== expectedRevisionDate
+      ) {
+        throw new Error('V1_CONFLICT: 项目已在其他设备更新，请重新同步并加载最新版本后再保存（本地草稿已保留）');
+      }
+      // D04: Require master password reprompt authorization before editing reprompt-protected item
+      if (
+        (existingRaw.reprompt ?? 0) > 0 &&
+        !this.isItemRepromptAuthorized(activeAccountKey, id, existingRaw.revisionDate ?? null)
+      ) {
+        throw new Error('REPROMPT_REQUIRED: 编辑受保护项目前需要先验证主密码');
+      }
+    }
+
+    // D01 & D02: Encrypt from verified existingRaw (preserves passwordHistory, passwordRevisionDate,
+    // per-cipher key, fido2Credentials, and includes lastKnownRevisionDate on updates).
     const payload = await encryptCipherRequest(
       item,
       this.keyRing,
       existingRaw?.key,
-      existingRaw?.login
+      existingRaw?.login,
+      {
+        existingRaw: existingRaw ?? null,
+        lastKnownRevisionDate: id ? expectedRevisionDate : null,
+        isUpdate: Boolean(id),
+      }
     );
+
+    const mergePreservedRawFields = (returned: RawCipher, prev?: RawCipher): RawCipher => {
+      if (!prev) return returned;
+      return {
+        ...prev,
+        ...returned,
+        creationDate: returned.creationDate ?? prev.creationDate,
+        deletedDate: returned.deletedDate !== undefined ? returned.deletedDate : (prev.deletedDate ?? null),
+        attachments: returned.attachments !== undefined ? returned.attachments : prev.attachments,
+        organizationUseTotp:
+          returned.organizationUseTotp !== undefined
+            ? returned.organizationUseTotp
+            : prev.organizationUseTotp,
+        collectionIds: returned.collectionIds !== undefined ? returned.collectionIds : prev.collectionIds,
+        organizationId:
+          returned.organizationId !== undefined ? returned.organizationId : prev.organizationId,
+        passwordHistory:
+          returned.passwordHistory !== undefined
+            ? returned.passwordHistory
+            : ((payload.passwordHistory as RawCipher['passwordHistory']) ?? prev.passwordHistory ?? null),
+      };
+    };
 
     if (account.isDemo) {
       const now = new Date().toISOString();
-      const rawCipher: RawCipher = {
-        ...(payload as unknown as RawCipher),
-        id: id || `demo-${crypto.randomUUID().slice(0, 8)}`,
-        revisionDate: now,
-        creationDate: existingRaw?.creationDate || now,
-        deletedDate: null,
-        edit: true,
-        viewPassword: true,
-      };
+      const rawCipher: RawCipher = mergePreservedRawFields(
+        {
+          ...(payload as unknown as RawCipher),
+          id: id || `demo-${crypto.randomUUID().slice(0, 8)}`,
+          revisionDate: now,
+          creationDate: existingRaw?.creationDate || now,
+          deletedDate: existingRaw?.deletedDate ?? null,
+          edit: true,
+          viewPassword: true,
+        },
+        existingRaw
+      );
 
       const nextCiphers = id
         ? this.encryptedSync.ciphers.map((c) => (c.id === id ? rawCipher : c))
@@ -1578,30 +2378,90 @@ export class VaultEngine {
       this.items = decrypted.items;
       this.trashedItems = decrypted.trashedItems;
       this.folders = decrypted.folders;
+      this.pruneStaleRepromptAuthorizations(activeAccountKey);
       this.notifyVaultStateChanged();
       return this.getState();
     }
 
-    const savedRaw = id
-      ? await this.withValidToken((token, server) => updateCipherApi(server, token, id, payload))
-      : item.organizationId
-        ? await this.withValidToken((token, server) =>
-            createOrgCipherApi(server, token, payload, item.collectionIds || [])
-          )
-        : await this.withValidToken((token, server) => createCipherApi(server, token, payload));
+    let savedRaw: RawCipher;
+    if (id) {
+      // D01: Conservative remote revision pre-check so even servers that ignore lastKnownRevisionDate
+      // cannot silently overwrite a newer remote cipher!
+      try {
+        const remoteCipher = await this.withValidToken((token, server) =>
+          getCipherApi(server, token, id)
+        );
+        if (!remoteCipher.revisionDate || remoteCipher.revisionDate !== expectedRevisionDate) {
+          throw new Error('V1_CONFLICT: 服务器上的项目已被其他会话修改，请重新同步并核对后再保存（本地草稿已保留）');
+        }
+      } catch (err) {
+        const st = (err as { status?: number })?.status;
+        if (st === 404) {
+          throw new Error('V1_CONFLICT: 服务器上未找到该项目，请重新同步后再试');
+        }
+        if (st !== 405 && st !== 501) {
+          throw err;
+        }
+      }
+
+      try {
+        savedRaw = await this.withValidToken((token, server) =>
+          updateCipherApi(server, token, id, payload)
+        );
+      } catch (err) {
+        const st = (err as { status?: number })?.status;
+        if (st === 400 || st === 409) {
+          throw new Error('V1_CONFLICT: 服务器拒绝保存过期版本，请重新同步后再试（本地草稿已保留）');
+        }
+        throw err;
+      }
+      savedRaw = mergePreservedRawFields(savedRaw, existingRaw);
+    } else {
+      // D06: Tracked item create with persisted unconfirmed record
+      const opId = await this.beginTrackedCreate(
+        activeAccountKey,
+        'create_item',
+        item.name,
+        (item.reprompt ?? 0) > 0
+      );
+      try {
+        savedRaw = item.organizationId
+          ? await this.withValidToken((token, server) =>
+              createOrgCipherApi(server, token, payload, item.collectionIds || [])
+            )
+          : await this.withValidToken((token, server) => createCipherApi(server, token, payload));
+        await this.completeTrackedCreate(opId);
+      } catch (err) {
+        if (this.isDefiniteClientRejection(err)) {
+          await this.completeTrackedCreate(opId);
+          throw err;
+        }
+        await this.markTrackedCreateUnconfirmed(opId);
+        throw new Error('WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
+      }
+    }
 
     const nextCiphers = id
       ? this.encryptedSync.ciphers.map((c) => (c.id === id ? savedRaw : c))
       : [...this.encryptedSync.ciphers, savedRaw];
 
-    this.encryptedSync = { ...this.encryptedSync, ciphers: nextCiphers };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    const nextSync: SyncResponse = { ...this.encryptedSync, ciphers: nextCiphers };
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey: activeAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(this.encryptedSync, this.userKey, this.getWebVaultBase(account));
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
     this.organizations = decrypted.organizations;
     this.collections = decrypted.collections;
+    this.pruneStaleRepromptAuthorizations(activeAccountKey);
     this.notifyVaultStateChanged();
     return this.getState();
   }
@@ -1657,14 +2517,22 @@ export class VaultEngine {
     if (!key || !sync || !this.items.some(i => i.id === id)) throw new Error('项目不可用');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     if (!account.isDemo) {
       await this.withValidToken((token, server) => setArchiveApi(server, token, id, archived));
     }
-    if (this.userKey !== key || this.encryptedSync !== sync) throw new Error('状态已变化，请重新同步');
+    if (this.userKey !== key || this.encryptedSync !== sync || this.accountGeneration !== expectedGeneration) {
+      throw new Error('状态已变化，请重新同步');
+    }
     const archivedDate = archived ? new Date().toISOString() : null;
     const next = { ...sync, ciphers: sync.ciphers.map(c => c.id === id ? {...c, archivedDate} : c) };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, next);
-    if (this.userKey !== key) throw new Error('密码库已锁定');
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: next,
+    });
+    if (this.userKey !== key || this.accountGeneration !== expectedGeneration) throw new Error('密码库已锁定');
     this.encryptedSync = next;
     this.items = this.items.map(i => i.id === id ? {...i, archivedDate} : i);
     this.notifyVaultStateChanged();
@@ -1673,6 +2541,18 @@ export class VaultEngine {
 
   async deleteItem(id: string): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+    const rawTarget = this.encryptedSync?.ciphers.find((c) => c.id === id);
+    if (
+      rawTarget &&
+      (rawTarget.reprompt ?? 0) > 0 &&
+      !this.isItemRepromptAuthorized(expectedAccountKey, id, rawTarget.revisionDate ?? null)
+    ) {
+      throw new Error('REPROMPT_REQUIRED: 删除受保护项目前需要先验证主密码');
+    }
     if (this.v2Session && this.encryptedSync) {
       if (!UUID_RE.test(id)) throw new Error('V2_CONFLICT');
       const old = (this.encryptedSync.ciphers || []).find((c) => c.id === id);
@@ -1691,8 +2571,6 @@ export class VaultEngine {
       });
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
-    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    if (!account) throw new Error('未登录');
 
     if (!account.isDemo) {
       try {
@@ -1703,17 +2581,26 @@ export class VaultEngine {
     }
 
     const nowIso = new Date().toISOString();
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       ciphers: this.encryptedSync.ciphers.map((c) =>
         c.id === id ? { ...c, deletedDate: nowIso } : c
       ),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
-    const decrypted = await decryptSyncVault(this.encryptedSync, this.userKey);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
+    const decrypted = await decryptSyncVault(this.encryptedSync, this.userKey, this.getWebVaultBase(account));
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.pruneStaleRepromptAuthorizations(expectedAccountKey);
     this.notifyVaultStateChanged();
     return this.getState();
   }
@@ -1740,22 +2627,33 @@ export class VaultEngine {
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
 
     if (!account.isDemo) {
       await this.withValidToken((token, server) => restoreCipherApi(server, token, id));
     }
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       ciphers: this.encryptedSync.ciphers.map((c) =>
         c.id === id ? { ...c, deletedDate: null } : c
       ),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(this.encryptedSync, this.userKey, this.getWebVaultBase(account));
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
+    this.pruneStaleRepromptAuthorizations(expectedAccountKey);
     this.notifyVaultStateChanged();
     return this.getState();
   }
@@ -1785,6 +2683,14 @@ export class VaultEngine {
 
     const existingRaw = this.encryptedSync.ciphers.find((c) => c.id === cipherId);
     if (!existingRaw) throw new Error('未找到目标项目');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+    if (
+      (existingRaw.reprompt ?? 0) > 0 &&
+      !this.isItemRepromptAuthorized(expectedAccountKey, cipherId, existingRaw.revisionDate ?? null)
+    ) {
+      throw new Error('REPROMPT_REQUIRED: 上传受保护项目附件前需要先验证主密码');
+    }
 
     const fileBytes = fromBase64(fileBase64);
     if (fileBytes.length > 25 * 1024 * 1024) {
@@ -1826,7 +2732,7 @@ export class VaultEngine {
 
     if (this.v2Session) {
       if (updatedRaw && updatedRaw.id === cipherId) {
-        this.encryptedSync = {
+        const nextSync: SyncResponse = {
           ...this.encryptedSync,
           ciphers: this.encryptedSync.ciphers.map((c) =>
             c.id === cipherId
@@ -1839,7 +2745,12 @@ export class VaultEngine {
               : c
           ),
         };
-        await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+        await this.commitActiveAccountSnapshot({
+          expectedAccountKey,
+          expectedGeneration,
+          encryptedSync: nextSync,
+        });
+        this.encryptedSync = nextSync;
       }
       try {
         return await this.sync();
@@ -1858,11 +2769,16 @@ export class VaultEngine {
       }
     }
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       ciphers: this.encryptedSync.ciphers.map((c) => (c.id === cipherId ? updatedRaw : c)),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey!,
@@ -1883,8 +2799,17 @@ export class VaultEngine {
   ): Promise<{ fileName: string; dataBase64: string }> {
     await this.ensureHydrated();
     if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
     const existingRaw = this.encryptedSync.ciphers.find((c) => c.id === cipherId);
     if (!existingRaw) throw new Error('未找到目标项目');
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    if (
+      (existingRaw.reprompt ?? 0) > 0 &&
+      !this.isItemRepromptAuthorized(accountKey, cipherId, existingRaw.revisionDate ?? null)
+    ) {
+      throw new Error('REPROMPT_REQUIRED: 下载受保护项目附件前需要先验证主密码');
+    }
 
     const info = await this.withValidToken((token, server) =>
       getAttachmentDownloadInfoApi(server, token, cipherId, attachmentId)
@@ -1900,7 +2825,7 @@ export class VaultEngine {
       (typeof info.key === 'string' ? info.key : null) ??
       existingRaw.attachments?.find((a) => a.id === attachmentId)?.key ??
       null;
-    const encBlob = await downloadBinaryUrlApi(url);
+    const encBlob = await downloadBinaryUrlApi(url, account.server);
 
     let fileName: string;
     let plain: Uint8Array;
@@ -1937,12 +2862,22 @@ export class VaultEngine {
     if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+    const existingRaw = this.encryptedSync.ciphers.find((c) => c.id === cipherId);
+    if (
+      existingRaw &&
+      (existingRaw.reprompt ?? 0) > 0 &&
+      !this.isItemRepromptAuthorized(expectedAccountKey, cipherId, existingRaw.revisionDate ?? null)
+    ) {
+      throw new Error('REPROMPT_REQUIRED: 删除受保护项目附件前需要先验证主密码');
+    }
 
     await this.withValidToken((token, server) =>
       deleteAttachmentApi(server, token, cipherId, attachmentId)
     );
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       ciphers: this.encryptedSync.ciphers.map((c) =>
         c.id === cipherId
@@ -1950,7 +2885,12 @@ export class VaultEngine {
           : c
       ),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
 
     if (this.v2Session) {
       try {
@@ -1988,44 +2928,81 @@ export class VaultEngine {
     await this.ensureHydrated();
     const trimmed = name.trim();
     if (!trimmed) throw new Error('文件夹名称不能为空');
-    if (this.v2Session && this.encryptedSync) {
-      const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-      const userKeyId = account?.userKeyId || this.v2Session.userKeyIdHex;
-      const encName = await this.v2Session.encryptFolderName(trimmed);
-      return this.applyV2Write({
-        method: 'POST',
-        path: '/folders',
-        body: { name: encName, encryptedByKeyId: userKeyId },
-        isFolderOp: true,
-        confirm: (resolvedId, _before, after) =>
-          Boolean((after.folders || []).find((f) => f.id === resolvedId && f.name === encName)),
-      });
-    }
-    if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
-
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+
+    if (this.v2Session && this.encryptedSync) {
+      const userKeyId = account.userKeyId || this.v2Session.userKeyIdHex;
+      const encName = await this.v2Session.encryptFolderName(trimmed);
+      const opId = await this.beginTrackedCreate(expectedAccountKey, 'create_folder', trimmed);
+      let postSent = false;
+      try {
+        const res = await this.applyV2Write({
+          method: 'POST',
+          path: '/folders',
+          body: { name: encName, encryptedByKeyId: userKeyId },
+          isFolderOp: true,
+          onRequestSent: () => {
+            postSent = true;
+          },
+          confirm: (resolvedId, _before, after) =>
+            Boolean((after.folders || []).find((f) => f.id === resolvedId && f.name === encName)),
+        });
+        await this.completeTrackedCreate(opId);
+        return res;
+      } catch (err) {
+        if (!postSent || this.isDefiniteClientRejection(err)) {
+          await this.completeTrackedCreate(opId);
+          throw err;
+        }
+        await this.markTrackedCreateUnconfirmed(opId);
+        throw new Error('V2_WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
+      }
+    }
+    if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
 
     const encName = await encryptString(trimmed, this.userKey);
 
     let newFolder = { id: `folder-${crypto.randomUUID().slice(0, 8)}`, name: encName };
     if (!account.isDemo) {
-      newFolder = await this.withValidToken((token, server) =>
-        createFolderApi(server, token, encName)
-      );
+      const opId = await this.beginTrackedCreate(expectedAccountKey, 'create_folder', trimmed);
+      try {
+        newFolder = await this.withValidToken((token, server) =>
+          createFolderApi(server, token, encName)
+        );
+        await this.completeTrackedCreate(opId);
+      } catch (err) {
+        if (this.isDefiniteClientRejection(err)) {
+          await this.completeTrackedCreate(opId);
+          throw err;
+        }
+        await this.markTrackedCreateUnconfirmed(opId);
+        throw new Error('WRITE_UNCONFIRMED: 结果待确认，请先同步核对后再重试');
+      }
     }
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       folders: [...(this.encryptedSync.folders || []), newFolder],
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.folders = decrypted.folders;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2033,11 +3010,15 @@ export class VaultEngine {
     await this.ensureHydrated();
     const trimmed = name.trim();
     if (!trimmed) throw new Error('文件夹名称不能为空');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+
     if (this.v2Session && this.encryptedSync) {
       if (!UUID_RE.test(id)) throw new Error('V2_CONFLICT');
       if (!(this.encryptedSync.folders || []).some((f) => f.id === id)) throw new Error('V2_CONFLICT');
-      const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-      const userKeyId = account?.userKeyId || this.v2Session.userKeyIdHex;
+      const userKeyId = account.userKeyId || this.v2Session.userKeyIdHex;
       const encName = await this.v2Session.encryptFolderName(trimmed);
       return this.applyV2Write({
         method: 'PUT',
@@ -2050,31 +3031,43 @@ export class VaultEngine {
       });
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
-    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    if (!account) throw new Error('未登录');
 
     const encName = await encryptString(trimmed, this.userKey);
     if (!account.isDemo) {
       await this.withValidToken((token, server) => renameFolderApi(server, token, id, encName));
     }
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       folders: (this.encryptedSync.folders || []).map((f) =>
         f.id === id ? { ...f, name: encName } : f
       ),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.folders = decrypted.folders;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
   async deleteFolder(id: string): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
+
     if (this.v2Session && this.encryptedSync) {
       if (!UUID_RE.test(id)) throw new Error('V2_CONFLICT');
       if (!(this.encryptedSync.folders || []).some((f) => f.id === id)) throw new Error('V2_CONFLICT');
@@ -2089,20 +3082,26 @@ export class VaultEngine {
       });
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
-    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
-    if (!account) throw new Error('未登录');
 
     if (!account.isDemo) {
       await this.withValidToken((token, server) => deleteFolderApi(server, token, id));
     }
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       folders: (this.encryptedSync.folders || []).filter((f) => f.id !== id),
       ciphers: (this.encryptedSync.ciphers || []).map((c) =>
         c.folderId === id ? { ...c, folderId: null } : c
       ),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    if (this.accountGeneration !== expectedGeneration || !this.userKey) {
+      throw new Error('账号会话已切换');
+    }
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
@@ -2111,7 +3110,7 @@ export class VaultEngine {
     this.items = decrypted.items;
     this.trashedItems = decrypted.trashedItems;
     this.folders = decrypted.folders;
-    this.invalidateMatchSummaryCache();
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2127,6 +3126,13 @@ export class VaultEngine {
     }
     const existing = this.items.find((i) => i.id === itemId);
     if (!existing) throw new Error('未找到目标项目');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (account && (existing.reprompt ?? 0) > 0) {
+      const accountKey = this.accountProfileKey(account.server, account.email);
+      if (!this.isItemRepromptAuthorized(accountKey, itemId, existing.revisionDate ?? null)) {
+        throw new Error('REPROMPT_REQUIRED: 共享受保护项目前需要先验证主密码');
+      }
+    }
     const sharedItem: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'> = {
       ...existing,
       organizationId,
@@ -2145,6 +3151,21 @@ export class VaultEngine {
   ): Promise<VaultStateSnapshot> {
     await this.ensureHydrated();
     if (!this.isUnlocked() || !this.encryptedSync) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
+    const existing = this.items.find((i) => i.id === itemId);
+    const rawTarget = this.encryptedSync.ciphers.find((c) => c.id === itemId);
+    const repromptLevel = existing?.reprompt ?? rawTarget?.reprompt ?? 0;
+    if (repromptLevel > 0) {
+      const accountKey = this.accountProfileKey(account.server, account.email);
+      const revDate = existing?.revisionDate ?? rawTarget?.revisionDate ?? null;
+      this.requireItemRepromptAuthorized(
+        accountKey,
+        itemId,
+        revDate,
+        'REPROMPT_REQUIRED: 修改受保护项目的集合前需要先验证主密码'
+      );
+    }
     await this.withValidToken((token, server) =>
       updateCipherCollectionsApi(server, token, itemId, collectionIds)
     );
@@ -2155,6 +3176,8 @@ export class VaultEngine {
     await this.ensureHydrated();
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     if (this.v2Session && this.encryptedSync) {
       const v2 = this.v2Session;
       const { payload } = await encryptNewTextSend({
@@ -2164,16 +3187,22 @@ export class VaultEngine {
       const savedSend = await this.withValidToken((token, server) =>
         createSendApi(server, token, payload)
       );
-      this.encryptedSync = {
+      const nextSync: SyncResponse = {
         ...this.encryptedSync,
         sends: [savedSend, ...(this.encryptedSync.sends || [])],
       };
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        encryptedSync: nextSync,
+      });
+      this.encryptedSync = nextSync;
       const sendsRes = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
       this.sends = sendsRes.sends;
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
+      this.notifyVaultStateChanged();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2208,17 +3237,23 @@ export class VaultEngine {
       );
     }
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       sends: [savedSend, ...(this.encryptedSync.sends || [])],
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.sends = decrypted.sends;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2226,6 +3261,8 @@ export class VaultEngine {
     await this.ensureHydrated();
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     if (this.v2Session && this.encryptedSync) {
       const v2 = this.v2Session;
       const bin = atob(params.fileBase64);
@@ -2248,16 +3285,22 @@ export class VaultEngine {
       const savedSend = await this.withValidToken((token, server) =>
         createFileSendApi(server, token, metadata, encryptedBlob, encryptedFileName)
       );
-      this.encryptedSync = {
+      const nextSync: SyncResponse = {
         ...this.encryptedSync,
         sends: [savedSend, ...(this.encryptedSync.sends || [])],
       };
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        encryptedSync: nextSync,
+      });
+      this.encryptedSync = nextSync;
       const sendsRes = await this.decryptV2Sends(v2, this.encryptedSync.sends, account);
       this.sends = sendsRes.sends;
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
+      this.notifyVaultStateChanged();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2285,17 +3328,23 @@ export class VaultEngine {
       createFileSendApi(server, token, metadata, encryptedBlob, encryptedFileName)
     );
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       sends: [savedSend, ...(this.encryptedSync.sends || [])],
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.sends = decrypted.sends;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2303,17 +3352,25 @@ export class VaultEngine {
     await this.ensureHydrated();
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     if (this.v2Session && this.encryptedSync) {
       const latestSends = await this.withValidToken((token, server) =>
         listSendsApi(server, token)
       );
-      this.encryptedSync = { ...this.encryptedSync, sends: latestSends };
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      const nextSync: SyncResponse = { ...this.encryptedSync, sends: latestSends };
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        encryptedSync: nextSync,
+      });
+      this.encryptedSync = nextSync;
       const sendsRes = await this.decryptV2Sends(this.v2Session, latestSends, account);
       this.sends = sendsRes.sends;
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
+      this.notifyVaultStateChanged();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2325,14 +3382,20 @@ export class VaultEngine {
     const latestSends = await this.withValidToken((token, server) =>
       listSendsApi(server, token)
     );
-    this.encryptedSync = { ...this.encryptedSync, sends: latestSends };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    const nextSync: SyncResponse = { ...this.encryptedSync, sends: latestSends };
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.sends = decrypted.sends;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2340,22 +3403,30 @@ export class VaultEngine {
     await this.ensureHydrated();
     const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
     if (!account) throw new Error('未登录');
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
     if (this.v2Session && this.encryptedSync) {
       try {
         await this.withValidToken((token, server) => deleteSendApi(server, token, id));
       } catch (err) {
         if ((err as Error & { status?: number })?.status !== 404) throw err;
       }
-      this.encryptedSync = {
+      const nextSync: SyncResponse = {
         ...this.encryptedSync,
         sends: (this.encryptedSync.sends || []).filter((s) => s.id !== id),
       };
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        encryptedSync: nextSync,
+      });
+      this.encryptedSync = nextSync;
       const sendsRes = await this.decryptV2Sends(this.v2Session, this.encryptedSync.sends, account);
       this.sends = sendsRes.sends;
       this.v2SendSkippedCount = sendsRes.skippedCount;
       this.v2SendDecryptWarnings = sendsRes.warnings;
       this.syncPartialDecryptState();
+      this.notifyVaultStateChanged();
       return this.getState();
     }
     if (!this.userKey || !this.encryptedSync) throw new Error('密码库已锁定');
@@ -2369,17 +3440,23 @@ export class VaultEngine {
       }
     }
 
-    this.encryptedSync = {
+    const nextSync: SyncResponse = {
       ...this.encryptedSync,
       sends: (this.encryptedSync.sends || []).filter((s) => s.id !== id),
     };
-    await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+    await this.commitActiveAccountSnapshot({
+      expectedAccountKey,
+      expectedGeneration,
+      encryptedSync: nextSync,
+    });
+    this.encryptedSync = nextSync;
     const decrypted = await decryptSyncVault(
       this.encryptedSync,
       this.userKey,
       this.getWebVaultBase(account)
     );
     this.sends = decrypted.sends;
+    this.notifyVaultStateChanged();
     return this.getState();
   }
 
@@ -2495,9 +3572,16 @@ export class VaultEngine {
 
     const allowSet = new Set(params.allowCredentialIds.filter(Boolean));
     const matches: PasskeyMatchSummary[] = [];
+    const activeAccountKey = this.accountProfileKey(account.server, account.email);
 
     for (const item of this.items) {
       if (item.type !== CipherType.Login || !item.login?.fido2Credentials?.length) continue;
+      if (
+        (item.reprompt ?? 0) > 0 &&
+        !this.isItemRepromptAuthorized(activeAccountKey, item.id, item.revisionDate ?? null)
+      ) {
+        continue;
+      }
       for (const cred of item.login.fido2Credentials) {
         const credRp = cred.rpId.trim().toLowerCase();
         // Match exact RP ID or valid suffix relationship on the verified host
@@ -2553,6 +3637,13 @@ export class VaultEngine {
     );
     if (!item || !cred) {
       throw new Error('未找到指定的 Passkey 凭据');
+    }
+    const signAccount = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (signAccount && (item.reprompt ?? 0) > 0) {
+      const signAccountKey = this.accountProfileKey(signAccount.server, signAccount.email);
+      if (!this.isItemRepromptAuthorized(signAccountKey, item.id, item.revisionDate ?? null)) {
+        throw new Error('REPROMPT_REQUIRED: 该通行密钥已启用主密码二次确认，请先验证主密码');
+      }
     }
 
     if (!isValidRpIdForHost(cred.rpId, pageParsed.hostname)) {
@@ -2632,16 +3723,31 @@ export class VaultEngine {
             rest,
             this.keyRing,
             rawCipher.key,
-            updatedRawLogin
+            updatedRawLogin,
+            {
+              existingRaw: rawCipher,
+              lastKnownRevisionDate: rawCipher.revisionDate ?? null,
+              isUpdate: true,
+            }
           );
           const savedRaw = await this.withValidToken((token, server) =>
             updateCipherApi(server, token, item!.id, payload)
           ).catch(() => ({ ...rawCipher, login: updatedRawLogin }));
-          this.encryptedSync = {
+          const nextSync: SyncResponse = {
             ...this.encryptedSync,
             ciphers: this.encryptedSync.ciphers.map((c) => (c.id === item!.id ? savedRaw : c)),
           };
-          await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+          const acc = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+          if (acc) {
+            await this.commitActiveAccountSnapshot({
+              expectedAccountKey: this.accountProfileKey(acc.server, acc.email),
+              expectedGeneration: this.accountGeneration,
+              encryptedSync: nextSync,
+            });
+          } else {
+            await this.storage.localSet(KEYS.ENCRYPTED_SYNC, nextSync);
+          }
+          this.encryptedSync = nextSync;
         } catch {
           // Proceed with signing using nextCounter even if background persistence fails
         }
@@ -2814,6 +3920,8 @@ export class VaultEngine {
     });
 
     const targetId = params.targetItemId?.trim() || '';
+    const expectedAccountKey = this.accountProfileKey(account.server, account.email);
+    const expectedGeneration = this.accountGeneration;
 
     if (targetId) {
       // Attach passkey to an existing Login item
@@ -2824,6 +3932,12 @@ export class VaultEngine {
       }
       if (existingItem.edit === false) {
         throw new Error('该项目为只读权限，请选择其他项目或新建项目保存');
+      }
+      if (
+        (rawCipher.reprompt ?? 0) > 0 &&
+        !this.isItemRepromptAuthorized(expectedAccountKey, targetId, rawCipher.revisionDate ?? null)
+      ) {
+        throw new Error('REPROMPT_REQUIRED: 该项目已启用主密码二次确认，请先验证主密码');
       }
 
       if (this.v2Session && !rawCipher.organizationId && rawCipher.key && rawCipher.data) {
@@ -2871,7 +3985,12 @@ export class VaultEngine {
           rest,
           this.keyRing,
           rawCipher.key,
-          updatedRawLogin
+          updatedRawLogin,
+          {
+            existingRaw: rawCipher,
+            lastKnownRevisionDate: rawCipher.revisionDate ?? null,
+            isUpdate: true,
+          }
         );
         let savedRaw: RawCipher;
         if (account.isDemo) {
@@ -2886,11 +4005,16 @@ export class VaultEngine {
             updateCipherApi(server, token, existingItem.id, payload)
           );
         }
-        this.encryptedSync = {
+        const nextSync: SyncResponse = {
           ...this.encryptedSync,
           ciphers: this.encryptedSync.ciphers.map((c) => (c.id === existingItem.id ? savedRaw : c)),
         };
-        await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+        await this.commitActiveAccountSnapshot({
+          expectedAccountKey,
+          expectedGeneration,
+          encryptedSync: nextSync,
+        });
+        this.encryptedSync = nextSync;
         if (this.v2Session) {
           const decrypted = await this.v2Session.decryptVault(this.encryptedSync);
           this.items = decrypted.items;
@@ -3006,11 +4130,16 @@ export class VaultEngine {
           createCipherApi(server, token, payload)
         );
       }
-      this.encryptedSync = {
+      const nextSync: SyncResponse = {
         ...this.encryptedSync,
         ciphers: [...this.encryptedSync.ciphers, savedRaw],
       };
-      await this.storage.localSet(KEYS.ENCRYPTED_SYNC, this.encryptedSync);
+      await this.commitActiveAccountSnapshot({
+        expectedAccountKey,
+        expectedGeneration,
+        encryptedSync: nextSync,
+      });
+      this.encryptedSync = nextSync;
       const decrypted = await decryptSyncVault(
         this.encryptedSync,
         this.userKey,
@@ -3107,7 +4236,12 @@ export class VaultEngine {
       if (!account) return { status: 'logged_out', matches: [], settings };
       if (!this.isUnlocked()) return { status: 'locked', matches: [], settings };
 
-      const matched = matchItemsForUrl(this.items, pageUrl);
+      const accountKey = this.accountProfileKey(account.server, account.email);
+      const matched = matchItemsForUrl(this.items, pageUrl).filter(
+        (m) =>
+          (m.reprompt ?? 0) <= 0 ||
+          this.isItemRepromptAuthorized(accountKey, m.id, m.revisionDate ?? null)
+      );
       const result: MatchSummaryResult = {
         status: 'unlocked',
         settings,
@@ -3152,9 +4286,18 @@ export class VaultEngine {
   async getFillPayloadForUrl(itemId: string, pageUrl: string, bypassUriCheck = false): Promise<FillPayload> {
     await this.ensureHydrated();
     if (!this.isUnlocked()) throw new Error('密码库已锁定');
+    const account = await this.storage.localGet<AccountInfo>(KEYS.ACCOUNT);
+    if (!account) throw new Error('未登录');
     const item = this.items.find((i) => i.id === itemId);
     if (!item || item.type !== CipherType.Login || !item.login) {
       throw new Error('未找到可填充的登录项');
+    }
+    const accountKey = this.accountProfileKey(account.server, account.email);
+    if (
+      (item.reprompt ?? 0) > 0 &&
+      !this.isItemRepromptAuthorized(accountKey, item.id, item.revisionDate ?? null)
+    ) {
+      throw new Error('REPROMPT_REQUIRED: 该项目已启用主密码二次确认，请先验证主密码');
     }
 
     // Anti-phishing guard: content script requests MUST match sender.tab.url

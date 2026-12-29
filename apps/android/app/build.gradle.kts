@@ -13,8 +13,8 @@ android {
         applicationId = "com.asterwarden.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10308
-        versionName = "1.3.8"
+        versionCode = 10309
+        versionName = "1.3.9"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -43,7 +43,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -104,4 +105,8 @@ dependencies {
     // Coroutines & JSON Serialization for Rust JNI bridge
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Offline JVM unit testing
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20180813")
 }

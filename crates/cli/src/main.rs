@@ -7,7 +7,7 @@
 
 use anyhow::{bail, Result};
 use asterwarden_core::{
-    generator::{evaluate_strength_bits, generate_secret, GeneratorMode, GeneratorOptions},
+    generator::{evaluate_secret_strength_bits, generate_secret, GeneratorMode, GeneratorOptions},
     portability::{export_bitwarden_csv, export_bitwarden_encrypted_json, export_bitwarden_json},
     send::NewTextSendParams,
     templates::{
@@ -19,14 +19,21 @@ use asterwarden_core::{
     CipherType, DecryptedLogin, DecryptedUri, ServerConfig, ServerPreset, VaultItem,
     VaultLoginOutcome, VaultSend, VaultService, VaultStatus,
 };
-use asterwarden_ipc::{try_send_ipc, IpcCommand, IpcResponse};
+use asterwarden_core::store::resolve_safe_attachment_path;
+use asterwarden_ipc::{
+    constant_time_eq, generate_session_token, try_send_ipc, IpcCommand, IpcResponse,
+};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use clap::{Parser, Subcommand};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::process::Command;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -107,12 +114,18 @@ enum Commands {
         /// 助记词词数：12 或 24
         #[arg(short, long, default_value_t = 12)]
         words: usize,
-        /// 可选 BIP-39 密码短语（Passphrase）
-        #[arg(short, long, default_value = "")]
-        passphrase: String,
-        /// 从已有 BIP-39 助记词派生（留空则新生成）
-        #[arg(short, long)]
-        mnemonic: Option<String>,
+        /// 从标准输入读取可选 BIP-39 密码短语（Passphrase）
+        #[arg(long)]
+        passphrase_stdin: bool,
+        /// 交互式隐藏输入可选 BIP-39 密码短语（Passphrase）
+        #[arg(long)]
+        prompt_passphrase: bool,
+        /// 从标准输入读取已有 BIP-39 助记词并派生
+        #[arg(long)]
+        mnemonic_stdin: bool,
+        /// 交互式隐藏输入已有 BIP-39 助记词并派生（留空则新生成）
+        #[arg(long)]
+        derive_mnemonic: bool,
         /// 以 JSON 格式输出
         #[arg(long)]
         json: bool,
@@ -148,14 +161,21 @@ enum Commands {
         name: String,
         #[arg(short, long, default_value = "")]
         username: String,
-        #[arg(short, long)]
-        password: Option<String>,
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long)]
+        prompt_password: bool,
         #[arg(long)]
         uri: Option<String>,
         #[arg(long)]
-        totp: Option<String>,
+        totp_stdin: bool,
+        #[arg(long)]
+        prompt_totp: bool,
         #[arg(long, default_value = "")]
         notes: String,
+        /// 输出完整明文密钥（默认脱敏隐藏）
+        #[arg(long, default_value_t = false)]
+        show_secret: bool,
     },
     /// 编辑已有条目（自动记录 Bitwarden 密码历史）
     Edit {
@@ -164,10 +184,15 @@ enum Commands {
         name: Option<String>,
         #[arg(short, long)]
         username: Option<String>,
-        #[arg(short, long)]
-        password: Option<String>,
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long)]
+        prompt_password: bool,
         #[arg(long)]
         notes: Option<String>,
+        /// 输出完整明文密钥（默认脱敏隐藏）
+        #[arg(long, default_value_t = false)]
+        show_secret: bool,
     },
     /// 删除条目（默认移入回收站，加 --permanent 彻底删除）
     Delete {
@@ -193,8 +218,8 @@ enum Commands {
     Export {
         #[arg(short, long, default_value = "json")]
         format: String,
-        #[arg(short, long)]
-        password: Option<String>,
+        #[arg(long)]
+        password_stdin: bool,
         #[arg(short, long)]
         out: Option<String>,
     },
@@ -204,6 +229,9 @@ enum Commands {
         hostname: String,
         #[arg(short, long, default_value_t = 8087)]
         port: u16,
+        /// 允许绑定非回环地址（危险：仅在明确信任的网络环境下使用）
+        #[arg(long, default_value_t = false)]
+        allow_remote: bool,
     },
 }
 
@@ -230,10 +258,149 @@ enum SendAction {
         #[arg(long)]
         max_views: Option<u32>,
         #[arg(long)]
-        password: Option<String>,
+        password_stdin: bool,
+        #[arg(long)]
+        prompt_password: bool,
     },
     /// 删除 Send
     Delete { id: String },
+}
+
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refusing to write through symlink",
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("export");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{nanos}.tmp", std::process::id()));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refusing to write through symlink",
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn resolve_unique_item<'a>(items: &'a [VaultItem], query: &str) -> Result<&'a VaultItem> {
+    let q = query.trim();
+    if q.is_empty() {
+        bail!("条目查询不能为空");
+    }
+    let by_id: Vec<&VaultItem> = items.iter().filter(|i| i.id == q).collect();
+    if by_id.len() == 1 {
+        return Ok(by_id[0]);
+    }
+    let exact_case: Vec<&VaultItem> = items.iter().filter(|i| i.name == q).collect();
+    if exact_case.len() == 1 {
+        return Ok(exact_case[0]);
+    }
+    if exact_case.len() > 1 {
+        bail!(
+            "存在 {} 个名为 `{q}` 的条目（匹配存在歧义），请改用唯一条目 ID 指定",
+            exact_case.len()
+        );
+    }
+    let exact_ci: Vec<&VaultItem> = items
+        .iter()
+        .filter(|i| i.name.eq_ignore_ascii_case(q))
+        .collect();
+    match exact_ci.len() {
+        0 => bail!("未找到与 `{q}` 精确匹配的条目（请使用完整条目名称或条目 ID）"),
+        1 => Ok(exact_ci[0]),
+        n => bail!("存在 {n} 个名称匹配 `{q}` 的条目（匹配存在歧义），请改用唯一条目 ID 指定"),
+    }
+}
+
+fn redact_item_for_cli_output(item: &VaultItem) -> VaultItem {
+    let mut out = item.clone();
+    if let Some(login) = out.login.as_mut() {
+        if !login.password.is_empty() {
+            login.password = "***REDACTED***".into();
+        }
+        if !login.totp.is_empty() {
+            login.totp = "***REDACTED***".into();
+        }
+        for cred in &mut login.fido2_credentials {
+            if !cred.key_value.is_empty() {
+                cred.key_value = "***REDACTED***".into();
+            }
+        }
+    }
+    if let Some(card) = out.card.as_mut() {
+        if !card.number.is_empty() {
+            card.number = "***REDACTED***".into();
+        }
+        if !card.code.is_empty() {
+            card.code = "***REDACTED***".into();
+        }
+    }
+    if let Some(ssh) = out.ssh_key.as_mut() {
+        if !ssh.private_key.is_empty() {
+            ssh.private_key = "***REDACTED***".into();
+        }
+    }
+    for hist in &mut out.password_history {
+        if !hist.password.is_empty() {
+            hist.password = "***REDACTED***".into();
+        }
+    }
+    for field in &mut out.fields {
+        if (field.hidden || field.field_type == 1) && !field.value.is_empty() {
+            field.value = "***REDACTED***".into();
+        }
+    }
+    out
+}
+
+fn format_cli_item_json(item: &VaultItem, show_secret: bool) -> Result<String> {
+    if show_secret {
+        Ok(serde_json::to_string_pretty(item)?)
+    } else {
+        Ok(serde_json::to_string_pretty(&redact_item_for_cli_output(item))?)
+    }
 }
 
 fn prompt_unlock_standalone() -> Result<VaultService> {
@@ -245,9 +412,176 @@ fn prompt_unlock_standalone() -> Result<VaultService> {
         .account()
         .map(|a| a.email.clone())
         .unwrap_or_default();
-    let pwd = rpassword::prompt_password(format!("主密码 ({email}): "))?;
+    let pwd = Zeroizing::new(rpassword::prompt_password(format!("主密码 ({email}): "))?);
     svc.unlock(&pwd)?;
     Ok(svc)
+}
+
+fn verify_reprompt_cli(svc: &VaultService, item: &VaultItem) -> Result<()> {
+    if !item.reprompt {
+        return Ok(());
+    }
+    let email = svc
+        .account()
+        .map(|a| a.email.clone())
+        .unwrap_or_default();
+    let pwd = Zeroizing::new(rpassword::prompt_password(format!(
+        "条目「{}」受主密码二次验证保护 ({email}): ",
+        item.name
+    ))?);
+    svc.verify_master_password(&pwd)?;
+    Ok(())
+}
+
+fn verify_reprompt_by_id_cli(svc: &VaultService, item_id: &str) -> Result<()> {
+    if let Some(item) = svc
+        .items
+        .iter()
+        .chain(&svc.trashed_items)
+        .find(|i| i.id == item_id)
+    {
+        verify_reprompt_cli(svc, item)?;
+    }
+    Ok(())
+}
+
+fn is_reprompt_ipc_err(msg: &str) -> bool {
+    msg.contains("REPROMPT_REQUIRED")
+}
+
+fn read_secret_from_stdin() -> Result<String> {
+    use std::io::Read;
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    if buf.ends_with('\n') {
+        buf.pop();
+        if buf.ends_with('\r') {
+            buf.pop();
+        }
+    }
+    Ok(buf)
+}
+
+fn validate_stdin_conflict(
+    flag_a: bool,
+    name_a: &str,
+    flag_b: bool,
+    name_b: &str,
+) -> Result<()> {
+    if flag_a && flag_b {
+        bail!("不能同时使用 `{name_a}` 和 `{name_b}`（标准输入只能提供单个机密）");
+    }
+    Ok(())
+}
+
+fn read_optional_secret_with<R, P>(
+    from_stdin: bool,
+    prompt: bool,
+    stdin_flag: &str,
+    prompt_flag: &str,
+    prompt_label: &str,
+    read_stdin: &mut R,
+    prompt_fn: &mut P,
+) -> Result<Option<Zeroizing<String>>>
+where
+    R: FnMut() -> Result<String>,
+    P: FnMut(&str) -> Result<String>,
+{
+    if from_stdin && prompt {
+        bail!("不能同时使用 `{stdin_flag}` 和 `{prompt_flag}`");
+    }
+    if from_stdin {
+        Ok(Some(Zeroizing::new(read_stdin()?)))
+    } else if prompt {
+        Ok(Some(Zeroizing::new(prompt_fn(prompt_label)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn resolve_wallet_secrets<R, P>(
+    passphrase_stdin: bool,
+    prompt_passphrase: bool,
+    mnemonic_stdin: bool,
+    derive_mnemonic: bool,
+    mut read_stdin: R,
+    mut prompt_fn: P,
+) -> Result<(Zeroizing<String>, Option<Zeroizing<String>>)>
+where
+    R: FnMut() -> Result<String>,
+    P: FnMut(&str) -> Result<String>,
+{
+    validate_stdin_conflict(
+        passphrase_stdin,
+        "--passphrase-stdin",
+        mnemonic_stdin,
+        "--mnemonic-stdin",
+    )?;
+    let passphrase = read_optional_secret_with(
+        passphrase_stdin,
+        prompt_passphrase,
+        "--passphrase-stdin",
+        "--prompt-passphrase",
+        "BIP-39 Passphrase: ",
+        &mut read_stdin,
+        &mut prompt_fn,
+    )?
+    .unwrap_or_else(|| Zeroizing::new(String::new()));
+    let mnemonic = read_optional_secret_with(
+        mnemonic_stdin,
+        derive_mnemonic,
+        "--mnemonic-stdin",
+        "--derive-mnemonic",
+        "BIP-39 Mnemonic: ",
+        &mut read_stdin,
+        &mut prompt_fn,
+    )?;
+    if let Some(ref phrase) = mnemonic {
+        if phrase.trim().is_empty() {
+            bail!("助记词不能为空");
+        }
+    }
+    Ok((passphrase, mnemonic))
+}
+
+fn resolve_create_secrets<R, P>(
+    password_stdin: bool,
+    prompt_password: bool,
+    totp_stdin: bool,
+    prompt_totp: bool,
+    mut read_stdin: R,
+    mut prompt_fn: P,
+) -> Result<(Option<Zeroizing<String>>, Zeroizing<String>)>
+where
+    R: FnMut() -> Result<String>,
+    P: FnMut(&str) -> Result<String>,
+{
+    validate_stdin_conflict(
+        password_stdin,
+        "--password-stdin",
+        totp_stdin,
+        "--totp-stdin",
+    )?;
+    let password = read_optional_secret_with(
+        password_stdin,
+        prompt_password,
+        "--password-stdin",
+        "--prompt-password",
+        "Password: ",
+        &mut read_stdin,
+        &mut prompt_fn,
+    )?;
+    let totp = read_optional_secret_with(
+        totp_stdin,
+        prompt_totp,
+        "--totp-stdin",
+        "--prompt-totp",
+        "TOTP Secret: ",
+        &mut read_stdin,
+        &mut prompt_fn,
+    )?
+    .unwrap_or_else(|| Zeroizing::new(String::new()));
+    Ok((password, totp))
 }
 
 fn extract_field(item: &VaultItem, field: &str) -> Result<String> {
@@ -298,10 +632,14 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Status => {
-            if let Ok(Some(IpcResponse::Ok { data })) = try_send_ipc(IpcCommand::Status).await {
-                println!("{}", tr(en, "模式: 桌面端 IPC 联动", "Mode: Desktop IPC Connected"));
-                println!("{}", serde_json::to_string_pretty(&data)?);
-                return Ok(());
+            match try_send_ipc(IpcCommand::Status).await? {
+                Some(IpcResponse::Ok { data }) => {
+                    println!("{}", tr(en, "模式: 桌面端 IPC 联动", "Mode: Desktop IPC Connected"));
+                    println!("{}", serde_json::to_string_pretty(&data)?);
+                    return Ok(());
+                }
+                Some(IpcResponse::Err { message }) => bail!(message),
+                None => {}
             }
             let svc = VaultService::load();
             match svc.account() {
@@ -337,7 +675,7 @@ async fn main() -> Result<()> {
                 },
             };
 
-            let password = rpassword::prompt_password("Master Password: ")?;
+            let password = Zeroizing::new(rpassword::prompt_password("Master Password: ")?);
             let mut svc = VaultService::load();
 
             match svc.login(server_cfg.clone(), &email, &password, None, None).await? {
@@ -347,7 +685,7 @@ async fn main() -> Result<()> {
                 VaultLoginOutcome::Challenge(ch) => {
                     println!("需要二次验证 ({}): {}", ch.kind, ch.message);
                     if ch.kind == "new_device" {
-                        let otp = rpassword::prompt_password("邮箱新设备验证码: ")?;
+                        let otp = Zeroizing::new(rpassword::prompt_password("邮箱新设备验证码: ")?);
                         match svc
                             .login(server_cfg, &email, &password, None, Some(&otp))
                             .await?
@@ -365,7 +703,9 @@ async fn main() -> Result<()> {
                         } else {
                             *ch.providers.first().unwrap_or(&0)
                         };
-                        let code = rpassword::prompt_password(format!("两步验证码 (Provider {provider}): "))?;
+                        let code = Zeroizing::new(rpassword::prompt_password(format!(
+                            "两步验证码 (Provider {provider}): "
+                        ))?);
                         match svc
                             .login(server_cfg, &email, &password, Some((provider, &code, true)), None)
                             .await?
@@ -381,7 +721,7 @@ async fn main() -> Result<()> {
         }
 
         Commands::Sync => {
-            if let Ok(Some(resp)) = try_send_ipc(IpcCommand::Sync).await {
+            if let Some(resp) = try_send_ipc(IpcCommand::Sync).await? {
                 match resp {
                     IpcResponse::Ok { data } => {
                         println!("✅ 已通过桌面端同步: {data}");
@@ -429,10 +769,20 @@ async fn main() -> Result<()> {
         Commands::Wallet {
             chain,
             words,
-            passphrase,
-            mnemonic,
+            passphrase_stdin,
+            prompt_passphrase,
+            mnemonic_stdin,
+            derive_mnemonic,
             json,
         } => {
+            let (passphrase, mnemonic) = resolve_wallet_secrets(
+                passphrase_stdin,
+                prompt_passphrase,
+                mnemonic_stdin,
+                derive_mnemonic,
+                read_secret_from_stdin,
+                |lbl| Ok(rpassword::prompt_password(lbl)?),
+            )?;
             let parsed_chain = WalletChain::from_str_loose(&chain).map_err(|e| anyhow::anyhow!(e))?;
             let wallet = if let Some(phrase) = mnemonic {
                 derive_wallet_from_mnemonic(parsed_chain, &phrase, &passphrase)
@@ -460,23 +810,36 @@ async fn main() -> Result<()> {
             .await?
             {
                 Some(IpcResponse::Ok { data }) => serde_json::from_value(data)?,
+                Some(IpcResponse::Err { message }) if is_reprompt_ipc_err(&message) => {
+                    let svc = prompt_unlock_standalone()?;
+                    let found = svc
+                        .search_items(&query)
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?;
+                    verify_reprompt_cli(&svc, &found)?;
+                    found
+                }
                 Some(IpcResponse::Err { message }) => bail!(message),
                 None => {
                     let svc = prompt_unlock_standalone()?;
-                    svc.search_items(&query)
+                    let found = svc
+                        .search_items(&query)
                         .into_iter()
                         .next()
-                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?
+                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?;
+                    verify_reprompt_cli(&svc, &found)?;
+                    found
                 }
             };
             println!("{}", extract_field(&item, &field)?);
         }
 
         Commands::Totp { query } => {
-            if let Ok(Some(resp)) = try_send_ipc(IpcCommand::Totp {
+            if let Some(resp) = try_send_ipc(IpcCommand::Totp {
                 query: query.clone(),
             })
-            .await
+            .await?
             {
                 match resp {
                     IpcResponse::Ok { data } => {
@@ -487,15 +850,19 @@ async fn main() -> Result<()> {
                         );
                         return Ok(());
                     }
+                    IpcResponse::Err { message } if is_reprompt_ipc_err(&message) => {}
                     IpcResponse::Err { message } => bail!(message),
                 }
             }
             let svc = prompt_unlock_standalone()?;
             for item in svc.search_items(&query) {
                 if let Some(login) = &item.login {
-                    if let Some(code) = generate_totp(&login.totp) {
-                        println!("{}  (剩余 {}s)", code.formatted, code.remaining_secs);
-                        return Ok(());
+                    if !login.totp.is_empty() {
+                        verify_reprompt_cli(&svc, &item)?;
+                        if let Some(code) = generate_totp(&login.totp) {
+                            println!("{}  (剩余 {}s)", code.formatted, code.remaining_secs);
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -520,7 +887,7 @@ async fn main() -> Result<()> {
                 ..Default::default()
             };
             let secret = generate_secret(&opts);
-            let (bits, label) = evaluate_strength_bits(&secret);
+            let (bits, label) = evaluate_secret_strength_bits(&secret, Some(&opts));
             println!("{secret}");
             eprintln!("强度: {label} ({bits} bits)");
         }
@@ -545,8 +912,18 @@ async fn main() -> Result<()> {
                 text,
                 hours,
                 max_views,
-                password,
+                password_stdin,
+                prompt_password,
             } => {
+                let password = read_optional_secret_with(
+                    password_stdin,
+                    prompt_password,
+                    "--password-stdin",
+                    "--prompt-password",
+                    "Send Password: ",
+                    &mut read_secret_from_stdin,
+                    &mut |lbl| Ok(rpassword::prompt_password(lbl)?),
+                )?;
                 let mut svc = prompt_unlock_standalone()?;
                 let created = svc
                     .create_text_send(&NewTextSendParams {
@@ -556,7 +933,7 @@ async fn main() -> Result<()> {
                         hidden: true,
                         deletion_hours: hours,
                         max_access_count: max_views,
-                        password,
+                        password: password.as_deref().map(|p| p.as_str().to_string()),
                         hide_email: true,
                     })
                     .await?;
@@ -573,6 +950,7 @@ async fn main() -> Result<()> {
             let content = std::fs::read_to_string(&env_file)?;
             let mut env_overrides: HashMap<String, String> = HashMap::new();
             let mut standalone_svc: Option<VaultService> = None;
+            let mut ipc_items_cache: Option<Option<Vec<VaultItem>>> = None;
 
             for line in content.lines() {
                 let trimmed = line.trim();
@@ -586,28 +964,41 @@ async fn main() -> Result<()> {
                         let (item_q, field) = ref_path
                             .split_once('/')
                             .unwrap_or((ref_path, "password"));
-                        let resolved = match try_send_ipc(IpcCommand::Get {
-                            query: item_q.to_string(),
-                        })
-                        .await?
-                        {
-                            Some(IpcResponse::Ok { data }) => {
-                                let item: VaultItem = serde_json::from_value(data)?;
-                                extract_field(&item, field)?
+                        if ipc_items_cache.is_none() && standalone_svc.is_none() {
+                            match try_send_ipc(IpcCommand::List { query: None }).await? {
+                                Some(IpcResponse::Ok { data }) => {
+                                    let items: Vec<VaultItem> = serde_json::from_value(data)?;
+                                    ipc_items_cache = Some(Some(items));
+                                }
+                                Some(IpcResponse::Err { message }) => bail!(message),
+                                None => {
+                                    ipc_items_cache = Some(None);
+                                }
                             }
-                            Some(IpcResponse::Err { message }) => bail!(message),
+                        }
+                        let resolved = match ipc_items_cache.as_ref().and_then(|c| c.as_ref()) {
+                            Some(items) => {
+                                let matched = resolve_unique_item(items, item_q)?;
+                                if matched.reprompt {
+                                    if standalone_svc.is_none() {
+                                        standalone_svc = Some(prompt_unlock_standalone()?);
+                                    }
+                                    let svc = standalone_svc.as_ref().unwrap();
+                                    let item = resolve_unique_item(&svc.items, &matched.id)?;
+                                    verify_reprompt_cli(svc, item)?;
+                                    extract_field(item, field)?
+                                } else {
+                                    extract_field(matched, field)?
+                                }
+                            }
                             None => {
                                 if standalone_svc.is_none() {
                                     standalone_svc = Some(prompt_unlock_standalone()?);
                                 }
-                                let item = standalone_svc
-                                    .as_ref()
-                                    .unwrap()
-                                    .search_items(item_q)
-                                    .into_iter()
-                                    .next()
-                                    .ok_or_else(|| anyhow::anyhow!("未找到 `aw://{ref_path}`"))?;
-                                extract_field(&item, field)?
+                                let svc = standalone_svc.as_ref().unwrap();
+                                let item = resolve_unique_item(&svc.items, item_q)?;
+                                verify_reprompt_cli(svc, item)?;
+                                extract_field(item, field)?
                             }
                         };
                         env_overrides.insert(key, resolved);
@@ -625,29 +1016,56 @@ async fn main() -> Result<()> {
         }
 
         Commands::Lock => {
-            if let Ok(Some(IpcResponse::Ok { .. })) = try_send_ipc(IpcCommand::Lock).await {
-                println!("{}", tr(en, "🔒 已锁定 Aster Warden 桌面端密码库", "🔒 Aster Warden desktop vault locked"));
-            } else {
-                println!(
-                    "{}",
-                    tr(
-                        en,
-                        "桌面端未运行（独立 CLI 退出后内存密钥已自动清零）。",
-                        "Desktop is not running (standalone CLI zeroizes keys automatically on exit)."
-                    )
-                );
+            match try_send_ipc(IpcCommand::Lock).await? {
+                Some(IpcResponse::Ok { .. }) => {
+                    println!(
+                        "{}",
+                        tr(
+                            en,
+                            "🔒 已锁定 Aster Warden 桌面端密码库",
+                            "🔒 Aster Warden desktop vault locked"
+                        )
+                    );
+                }
+                Some(IpcResponse::Err { message }) => bail!(message),
+                None => {
+                    println!(
+                        "{}",
+                        tr(
+                            en,
+                            "桌面端未运行（独立 CLI 退出后内存密钥已自动清零）。",
+                            "Desktop is not running (standalone CLI zeroizes keys automatically on exit)."
+                        )
+                    );
+                }
             }
         }
 
         Commands::Create {
             name,
             username,
-            password,
+            password_stdin,
+            prompt_password,
             uri,
-            totp,
+            totp_stdin,
+            prompt_totp,
             notes,
+            show_secret,
         } => {
-            let pwd = password.unwrap_or_else(|| generate_secret(&GeneratorOptions::default()));
+            let (password, totp) = resolve_create_secrets(
+                password_stdin,
+                prompt_password,
+                totp_stdin,
+                prompt_totp,
+                read_secret_from_stdin,
+                |lbl| Ok(rpassword::prompt_password(lbl)?),
+            )?;
+            let pwd = Zeroizing::new(
+                password
+                    .as_deref()
+                    .map(|p| p.as_str().to_string())
+                    .unwrap_or_else(|| generate_secret(&GeneratorOptions::default())),
+            );
             let uris: Vec<String> = uri.into_iter().filter(|u| !u.trim().is_empty()).collect();
             let uri_items: Vec<DecryptedUri> = uris
                 .iter()
@@ -668,8 +1086,8 @@ async fn main() -> Result<()> {
                 reprompt: false,
                 login: Some(DecryptedLogin {
                     username,
-                    password: pwd,
-                    totp: totp.unwrap_or_default(),
+                    password: pwd.as_str().to_string(),
+                    totp: totp.as_str().to_string(),
                     uris,
                     uri_items,
                     has_passkey: false,
@@ -692,7 +1110,8 @@ async fn main() -> Result<()> {
             if let Some(resp) = try_send_ipc(IpcCommand::SaveItem { item: item.clone() }).await? {
                 match resp {
                     IpcResponse::Ok { data } => {
-                        println!("{}", serde_json::to_string_pretty(&data)?);
+                        let saved: VaultItem = serde_json::from_value(data)?;
+                        println!("{}", format_cli_item_json(&saved, show_secret)?);
                         return Ok(());
                     }
                     IpcResponse::Err { message } => bail!(message),
@@ -722,7 +1141,9 @@ async fn main() -> Result<()> {
                         .iter()
                         .find(|i| i.id == id)
                         .cloned();
-                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                    if let Some(saved) = saved {
+                        println!("{}", format_cli_item_json(&saved, show_secret)?);
+                    }
                     return Ok(());
                 }
                 #[cfg(not(feature = "v2-create"))]
@@ -730,29 +1151,53 @@ async fn main() -> Result<()> {
             }
             let saved = svc.save_item(item).await?;
             let _ = svc.flush_pending_ops().await;
-            println!("{}", serde_json::to_string_pretty(&saved)?);
+            println!("{}", format_cli_item_json(&saved, show_secret)?);
         }
 
         Commands::Edit {
             query,
             name,
             username,
-            password,
+            password_stdin,
+            prompt_password,
             notes,
+            show_secret,
         } => {
-            let mut item: VaultItem = match try_send_ipc(IpcCommand::Get {
+            let password = read_optional_secret_with(
+                password_stdin,
+                prompt_password,
+                "--password-stdin",
+                "--prompt-password",
+                "New Password: ",
+                &mut read_secret_from_stdin,
+                &mut |lbl| Ok(rpassword::prompt_password(lbl)?),
+            )?;
+            let (mut item, ipc_available): (VaultItem, bool) = match try_send_ipc(IpcCommand::Get {
                 query: query.clone(),
             })
             .await?
             {
-                Some(IpcResponse::Ok { data }) => serde_json::from_value(data)?,
+                Some(IpcResponse::Ok { data }) => (serde_json::from_value(data)?, true),
+                Some(IpcResponse::Err { message }) if is_reprompt_ipc_err(&message) => {
+                    let svc = prompt_unlock_standalone()?;
+                    let found = svc
+                        .search_items(&query)
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?;
+                    verify_reprompt_cli(&svc, &found)?;
+                    (found, false)
+                }
                 Some(IpcResponse::Err { message }) => bail!(message),
                 None => {
                     let svc = prompt_unlock_standalone()?;
-                    svc.search_items(&query)
+                    let found = svc
+                        .search_items(&query)
                         .into_iter()
                         .next()
-                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?
+                        .ok_or_else(|| anyhow::anyhow!("未找到匹配「{query}」的条目"))?;
+                    verify_reprompt_cli(&svc, &found)?;
+                    (found, false)
                 }
             };
             if let Some(n) = name {
@@ -766,16 +1211,21 @@ async fn main() -> Result<()> {
                     login.username = u;
                 }
                 if let Some(p) = password {
-                    login.password = p;
+                    login.password = p.to_string();
                 }
             }
-            if let Some(resp) = try_send_ipc(IpcCommand::SaveItem { item: item.clone() }).await? {
-                match resp {
-                    IpcResponse::Ok { data } => {
-                        println!("{}", serde_json::to_string_pretty(&data)?);
-                        return Ok(());
+            if ipc_available {
+                if let Some(resp) =
+                    try_send_ipc(IpcCommand::SaveItem { item: item.clone() }).await?
+                {
+                    match resp {
+                        IpcResponse::Ok { data } => {
+                            let saved: VaultItem = serde_json::from_value(data)?;
+                            println!("{}", format_cli_item_json(&saved, show_secret)?);
+                            return Ok(());
+                        }
+                        IpcResponse::Err { message } => bail!(message),
                     }
-                    IpcResponse::Err { message } => bail!(message),
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
@@ -784,7 +1234,7 @@ async fn main() -> Result<()> {
                 {
                     if item.organization_id.is_some() {
                         let saved = svc.save_org_item_v2(item).await?;
-                        println!("{}", serde_json::to_string_pretty(&saved)?);
+                        println!("{}", format_cli_item_json(&saved, show_secret)?);
                         return Ok(());
                     }
                     let account = svc
@@ -807,7 +1257,9 @@ async fn main() -> Result<()> {
                         .iter()
                         .find(|i| i.id == id)
                         .cloned();
-                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                    if let Some(saved) = saved {
+                        println!("{}", format_cli_item_json(&saved, show_secret)?);
+                    }
                     return Ok(());
                 }
                 #[cfg(not(feature = "v2-create"))]
@@ -815,7 +1267,7 @@ async fn main() -> Result<()> {
             }
             let saved = svc.save_item(item).await?;
             let _ = svc.flush_pending_ops().await;
-            println!("{}", serde_json::to_string_pretty(&saved)?);
+            println!("{}", format_cli_item_json(&saved, show_secret)?);
         }
 
         Commands::Delete { id, permanent } => {
@@ -830,10 +1282,12 @@ async fn main() -> Result<()> {
                         println!("✅ 已删除条目 `{id}`");
                         return Ok(());
                     }
+                    IpcResponse::Err { message } if is_reprompt_ipc_err(&message) => {}
                     IpcResponse::Err { message } => bail!(message),
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            verify_reprompt_by_id_cli(&svc, &id)?;
             if permanent
                 && !svc
                     .trashed_items
@@ -889,10 +1343,12 @@ async fn main() -> Result<()> {
                         println!("✅ 已恢复条目 `{id}`");
                         return Ok(());
                     }
+                    IpcResponse::Err { message } if is_reprompt_ipc_err(&message) => {}
                     IpcResponse::Err { message } => bail!(message),
                 }
             }
             let mut svc = prompt_unlock_standalone()?;
+            verify_reprompt_by_id_cli(&svc, &id)?;
             if svc.is_v2_session() {
                 #[cfg(feature = "v2-create")]
                 {
@@ -1073,7 +1529,7 @@ async fn main() -> Result<()> {
             attachment_id,
             out,
         } => {
-            let (file_name, bytes) = if let Some(resp) = try_send_ipc(
+            let (file_name, bytes) = match try_send_ipc(
                 IpcCommand::DownloadAttachment {
                     cipher_id: cipher_id.clone(),
                     attachment_id: attachment_id.clone(),
@@ -1081,126 +1537,910 @@ async fn main() -> Result<()> {
             )
             .await?
             {
-                match resp {
-                    IpcResponse::Ok { data } => {
-                        let fname = data["fileName"].as_str().unwrap_or("attachment.bin").to_string();
-                        let b64 = data["dataBase64"].as_str().unwrap_or("");
-                        (fname, B64.decode(b64)?)
-                    }
-                    IpcResponse::Err { message } => bail!(message),
+                Some(IpcResponse::Ok { data }) => {
+                    let fname = data["fileName"].as_str().unwrap_or("attachment.bin").to_string();
+                    let b64 = data["dataBase64"].as_str().unwrap_or("");
+                    (fname, B64.decode(b64)?)
                 }
-            } else {
-                let mut svc = prompt_unlock_standalone()?;
-                svc.download_attachment(&cipher_id, &attachment_id).await?
+                Some(IpcResponse::Err { message }) if is_reprompt_ipc_err(&message) => {
+                    let mut svc = prompt_unlock_standalone()?;
+                    verify_reprompt_by_id_cli(&svc, &cipher_id)?;
+                    svc.download_attachment(&cipher_id, &attachment_id).await?
+                }
+                Some(IpcResponse::Err { message }) => bail!(message),
+                None => {
+                    let mut svc = prompt_unlock_standalone()?;
+                    verify_reprompt_by_id_cli(&svc, &cipher_id)?;
+                    svc.download_attachment(&cipher_id, &attachment_id).await?
+                }
             };
-            let target = out.unwrap_or(file_name);
-            std::fs::write(&target, &bytes)?;
-            println!("✅ 附件已解密保存到 `{target}` ({} bytes)", bytes.len());
+            let bytes = Zeroizing::new(bytes);
+            let target = match out {
+                Some(p) => std::path::PathBuf::from(p),
+                None => {
+                    let cwd = std::env::current_dir()?;
+                    resolve_safe_attachment_path(&cwd, &file_name)?
+                }
+            };
+            write_private_file(&target, &bytes)?;
+            println!(
+                "✅ 附件已解密保存到 `{}` ({} bytes)",
+                target.display(),
+                bytes.len()
+            );
         }
 
         Commands::Export {
             format,
-            password,
+            password_stdin,
             out,
         } => {
-            let content = if let Some(resp) = try_send_ipc(IpcCommand::ExportVault {
-                format: format.clone(),
-                password: password.clone(),
-            })
-            .await?
-            {
-                match resp {
-                    IpcResponse::Ok { data } => data["content"].as_str().unwrap_or("").to_string(),
-                    IpcResponse::Err { message } => bail!(message),
-                }
+            let password = if password_stdin {
+                Some(Zeroizing::new(read_secret_from_stdin()?))
+            } else if format.eq_ignore_ascii_case("encrypted_json") {
+                Some(Zeroizing::new(rpassword::prompt_password(
+                    "Export Encryption Password: ",
+                )?))
             } else {
-                let svc = prompt_unlock_standalone()?;
-                match format.to_lowercase().as_str() {
-                    "csv" => export_bitwarden_csv(&svc.items, &svc.folders),
-                    "encrypted_json" => export_bitwarden_encrypted_json(
-                        &svc.items,
-                        &svc.folders,
-                        password.as_deref().unwrap_or(""),
-                    )
-                    .map_err(|e| anyhow::anyhow!(e))?,
-                    _ => export_bitwarden_json(&svc.items, &svc.folders),
-                }
+                None
             };
+            let master_password = Zeroizing::new(rpassword::prompt_password(
+                "Master Password (导出二次验证): ",
+            )?);
+            let content = Zeroizing::new(
+                if let Some(resp) = try_send_ipc(IpcCommand::ExportVault {
+                    format: format.clone(),
+                    password: password.as_deref().map(|s| s.as_str().to_string()),
+                    master_password: Some(master_password.to_string()),
+                })
+                .await?
+                {
+                    match resp {
+                        IpcResponse::Ok { data } => {
+                            data["content"].as_str().unwrap_or("").to_string()
+                        }
+                        IpcResponse::Err { message } => bail!(message),
+                    }
+                } else {
+                    let mut svc = VaultService::load();
+                    if svc.status() == VaultStatus::LoggedOut {
+                        bail!("尚未登录，请先运行 `aw login --email <you>` 或打开 Aster Warden 桌面端");
+                    }
+                    svc.unlock(&master_password)?;
+                    svc.verify_master_password(&master_password)?;
+                    match format.to_lowercase().as_str() {
+                        "csv" => export_bitwarden_csv(&svc.items, &svc.folders),
+                        "encrypted_json" => export_bitwarden_encrypted_json(
+                            &svc.items,
+                            &svc.folders,
+                            password.as_deref().map(|s| s.as_str()).unwrap_or(""),
+                        )
+                        .map_err(|e| anyhow::anyhow!(e))?,
+                        _ => export_bitwarden_json(&svc.items, &svc.folders),
+                    }
+                },
+            );
             if let Some(path) = out {
-                std::fs::write(&path, content)?;
+                write_private_file(std::path::Path::new(&path), content.as_bytes())?;
                 println!("✅ 已导出至 `{path}`");
             } else {
-                println!("{content}");
+                println!("{}", content.as_str());
             }
         }
 
-        Commands::Serve { hostname, port } => {
-            let addr = format!("{hostname}:{port}");
-            let listener = TcpListener::bind(&addr).await?;
-            eprintln!("🚀 AsterWarden 本地 REST API 已启动: http://{addr} (兼容 bw serve 常用路由)");
-            eprintln!("   GET /status | GET /list/object/items | GET /object/item/<q> | GET /object/totp/<q> | POST /sync | POST /lock");
-            loop {
-                let (stream, _) = listener.accept().await?;
-                tokio::spawn(async move {
-                    let (r, mut w) = stream.into_split();
-                    let mut br = BufReader::new(r);
-                    let mut req_line = String::new();
-                    if br.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-                        return;
-                    }
-                    let parts: Vec<&str> = req_line.split_whitespace().collect();
-                    let method = parts.first().copied().unwrap_or("GET");
-                    let raw_path = parts.get(1).copied().unwrap_or("/");
-                    let path = raw_path.split('?').next().unwrap_or("/");
-
-                    let cmd = match (method, path) {
-                        ("GET", "/status") => Some(IpcCommand::Status),
-                        ("GET", "/list/object/items") => Some(IpcCommand::List { query: None }),
-                        ("GET", p) if p.starts_with("/object/item/") => Some(IpcCommand::Get {
-                            query: p.trim_start_matches("/object/item/").to_string(),
-                        }),
-                        ("GET", p) if p.starts_with("/object/totp/") => Some(IpcCommand::Totp {
-                            query: p.trim_start_matches("/object/totp/").to_string(),
-                        }),
-                        ("POST", "/sync") => Some(IpcCommand::Sync),
-                        ("POST", "/lock") => Some(IpcCommand::Lock),
-                        _ => None,
-                    };
-
-                    let (code, body) = match cmd {
-                        None => (
-                            "404 Not Found",
-                            serde_json::json!({ "success": false, "message": "Route not found" }).to_string(),
-                        ),
-                        Some(c) => match try_send_ipc(c).await {
-                            Ok(Some(IpcResponse::Ok { data })) => (
-                                "200 OK",
-                                serde_json::json!({ "success": true, "data": data }).to_string(),
-                            ),
-                            Ok(Some(IpcResponse::Err { message })) => (
-                                "400 Bad Request",
-                                serde_json::json!({ "success": false, "message": message }).to_string(),
-                            ),
-                            Ok(None) => (
-                                "503 Service Unavailable",
-                                serde_json::json!({ "success": false, "message": "AsterWarden 桌面端未运行" }).to_string(),
-                            ),
-                            Err(e) => (
-                                "500 Internal Server Error",
-                                serde_json::json!({ "success": false, "message": e.to_string() }).to_string(),
-                            ),
-                        },
-                    };
-
-                    let resp = format!(
-                        "HTTP/1.1 {code}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = w.write_all(resp.as_bytes()).await;
-                });
-            }
+        Commands::Serve {
+            hostname,
+            port,
+            allow_remote,
+        } => {
+            run_serve_command(&hostname, port, allow_remote).await?;
         }
     }
 
     Ok(())
+}
+
+const MAX_HTTP_HEADER_BYTES: usize = 8192;
+const SERVE_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_CONCURRENT_SERVE_CONNS: usize = 32;
+
+fn is_allowed_serve_bind(hostname: &str, allow_remote: bool) -> bool {
+    if allow_remote {
+        return true;
+    }
+    let trimmed = hostname.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn format_bind_addr(hostname: &str, port: u16) -> String {
+    let trimmed = hostname.trim();
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        format!("{trimmed}:{port}")
+    } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        std::net::SocketAddr::new(ip, port).to_string()
+    } else if trimmed.contains(':') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> std::result::Result<String, ()> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let h1 = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
+            let h2 = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
+            out.push(((h1 << 4) | h2) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn host_header_allowed(
+    host_header: &str,
+    bound_hostname: &str,
+    bound_ip: IpAddr,
+    bound_port: u16,
+    allow_remote: bool,
+) -> bool {
+    let h = host_header.trim();
+    if h.is_empty() {
+        return false;
+    }
+    let mut candidates = vec![
+        format!("127.0.0.1:{bound_port}"),
+        format!("localhost:{bound_port}"),
+        format!("[::1]:{bound_port}"),
+    ];
+    if bound_port == 80 {
+        candidates.push("127.0.0.1".into());
+        candidates.push("localhost".into());
+        candidates.push("[::1]".into());
+    }
+    if allow_remote {
+        let norm_bound = bound_hostname
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if norm_bound.contains(':') {
+            candidates.push(format!("[{norm_bound}]:{bound_port}"));
+        } else if !norm_bound.is_empty() {
+            candidates.push(format!("{norm_bound}:{bound_port}"));
+        }
+        match bound_ip {
+            IpAddr::V4(v4) if !v4.is_unspecified() => {
+                candidates.push(format!("{v4}:{bound_port}"));
+            }
+            IpAddr::V6(v6) if !v6.is_unspecified() => {
+                candidates.push(format!("[{v6}]:{bound_port}"));
+            }
+            _ => {}
+        }
+    }
+    candidates.iter().any(|c| h.eq_ignore_ascii_case(c))
+}
+
+#[derive(Debug)]
+enum HttpHeadReadError {
+    Eof,
+    Timeout,
+    TooLarge,
+    Malformed,
+}
+
+async fn read_bounded_http_head(
+    stream: &mut TcpStream,
+    timeout_dur: std::time::Duration,
+    max_bytes: usize,
+) -> std::result::Result<String, HttpHeadReadError> {
+    let res = tokio::time::timeout(timeout_dur, async {
+        let mut buf = Vec::with_capacity(1024);
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .await
+                .map_err(|_| HttpHeadReadError::Malformed)?;
+            if n == 0 {
+                if buf.is_empty() {
+                    return Err(HttpHeadReadError::Eof);
+                }
+                return Err(HttpHeadReadError::Malformed);
+            }
+            if buf.len().saturating_add(n) > max_bytes {
+                return Err(HttpHeadReadError::TooLarge);
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|p| p + 4)
+                .or_else(|| buf.windows(2).position(|w| w == b"\n\n").map(|p| p + 2))
+            {
+                let head = std::str::from_utf8(&buf[..pos])
+                    .map_err(|_| HttpHeadReadError::Malformed)?;
+                return Ok(head.to_string());
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(_) => Err(HttpHeadReadError::Timeout),
+    }
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    extra_headers: &str,
+    body: &str,
+) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+}
+
+async fn handle_serve_connection<F, Fut>(
+    mut stream: TcpStream,
+    expected_token: Arc<String>,
+    bound_hostname: Arc<String>,
+    bound_ip: IpAddr,
+    bound_port: u16,
+    allow_remote: bool,
+    header_timeout: std::time::Duration,
+    executor: F,
+) where
+    F: FnOnce(IpcCommand) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Option<IpcResponse>, asterwarden_ipc::IpcError>>,
+{
+    let head = match read_bounded_http_head(&mut stream, header_timeout, MAX_HTTP_HEADER_BYTES).await
+    {
+        Ok(h) => h,
+        Err(HttpHeadReadError::Eof) => return,
+        Err(HttpHeadReadError::Timeout) => {
+            let body = serde_json::json!({ "success": false, "message": "Request header timeout" }).to_string();
+            write_http_response(&mut stream, "408 Request Timeout", "", &body).await;
+            return;
+        }
+        Err(HttpHeadReadError::TooLarge) => {
+            let body = serde_json::json!({ "success": false, "message": "Request headers exceed 8192 bytes" }).to_string();
+            write_http_response(&mut stream, "431 Request Header Fields Too Large", "", &body).await;
+            return;
+        }
+        Err(HttpHeadReadError::Malformed) => {
+            let body = serde_json::json!({ "success": false, "message": "Malformed HTTP request" }).to_string();
+            write_http_response(&mut stream, "400 Bad Request", "", &body).await;
+            return;
+        }
+    };
+
+    let mut lines = head.lines();
+    let Some(req_line) = lines.next() else {
+        let body = serde_json::json!({ "success": false, "message": "Empty request" }).to_string();
+        write_http_response(&mut stream, "400 Bad Request", "", &body).await;
+        return;
+    };
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() != 3 || !parts[2].starts_with("HTTP/1.") {
+        let body = serde_json::json!({ "success": false, "message": "Invalid HTTP request line" }).to_string();
+        write_http_response(&mut stream, "400 Bad Request", "", &body).await;
+        return;
+    }
+    let method = parts[0];
+    let raw_path = parts[1];
+    let path = raw_path.split('?').next().unwrap_or("/");
+
+    let mut host_hdr: Option<&str> = None;
+    let mut has_origin = false;
+    let mut bad_sec_fetch_site = false;
+    let mut auth_hdr: Option<&str> = None;
+
+    for line in lines {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, val)) = line.split_once(':') else {
+            let body = serde_json::json!({ "success": false, "message": "Malformed HTTP header" }).to_string();
+            write_http_response(&mut stream, "400 Bad Request", "", &body).await;
+            return;
+        };
+        let name = name.trim();
+        let val = val.trim();
+        if name.eq_ignore_ascii_case("host") {
+            if host_hdr.is_some() {
+                let body = serde_json::json!({ "success": false, "message": "Duplicate Host header" }).to_string();
+                write_http_response(&mut stream, "403 Forbidden", "", &body).await;
+                return;
+            }
+            host_hdr = Some(val);
+        } else if name.eq_ignore_ascii_case("origin") {
+            has_origin = true;
+        } else if name.eq_ignore_ascii_case("sec-fetch-site") {
+            if !val.eq_ignore_ascii_case("none") {
+                bad_sec_fetch_site = true;
+            }
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if auth_hdr.is_some() {
+                let body = serde_json::json!({ "success": false, "message": "Duplicate Authorization header" }).to_string();
+                write_http_response(&mut stream, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", &body).await;
+                return;
+            }
+            auth_hdr = Some(val);
+        }
+    }
+
+    if has_origin || bad_sec_fetch_site {
+        let body = serde_json::json!({ "success": false, "message": "Cross-origin browser requests are forbidden" }).to_string();
+        write_http_response(&mut stream, "403 Forbidden", "", &body).await;
+        return;
+    }
+
+    let Some(host_val) = host_hdr else {
+        let body = serde_json::json!({ "success": false, "message": "Missing Host header" }).to_string();
+        write_http_response(&mut stream, "403 Forbidden", "", &body).await;
+        return;
+    };
+    if !host_header_allowed(host_val, &bound_hostname, bound_ip, bound_port, allow_remote) {
+        let body = serde_json::json!({ "success": false, "message": "Host header rejected" }).to_string();
+        write_http_response(&mut stream, "403 Forbidden", "", &body).await;
+        return;
+    }
+
+    let token_valid = auth_hdr.is_some_and(|val| {
+        let bytes = val.as_bytes();
+        bytes
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
+            && std::str::from_utf8(&bytes[7..])
+                .is_ok_and(|rest| constant_time_eq(rest.trim().as_bytes(), expected_token.as_bytes()))
+    });
+    if !token_valid {
+        let body = serde_json::json!({ "success": false, "message": "Unauthorized: missing or invalid Bearer token" }).to_string();
+        write_http_response(&mut stream, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", &body).await;
+        return;
+    }
+
+    let cmd_res: std::result::Result<Option<IpcCommand>, ()> = match (method, path) {
+        ("GET", "/status") => Ok(Some(IpcCommand::Status)),
+        ("GET", "/list/object/items") => Ok(Some(IpcCommand::List { query: None })),
+        ("GET", p) if p.starts_with("/object/item/") => {
+            percent_decode_utf8(p.trim_start_matches("/object/item/"))
+                .map(|q| Some(IpcCommand::Get { query: q }))
+        }
+        ("GET", p) if p.starts_with("/object/totp/") => {
+            percent_decode_utf8(p.trim_start_matches("/object/totp/"))
+                .map(|q| Some(IpcCommand::Totp { query: q }))
+        }
+        ("POST", "/sync") => Ok(Some(IpcCommand::Sync)),
+        ("POST", "/lock") => Ok(Some(IpcCommand::Lock)),
+        _ => Ok(None),
+    };
+
+    let (code, body) = match cmd_res {
+        Err(()) => (
+            "400 Bad Request",
+            serde_json::json!({ "success": false, "message": "Invalid percent-encoding in path" }).to_string(),
+        ),
+        Ok(None) => (
+            "404 Not Found",
+            serde_json::json!({ "success": false, "message": "Route not found" }).to_string(),
+        ),
+        Ok(Some(c)) => match executor(c).await {
+            Ok(Some(IpcResponse::Ok { data })) => (
+                "200 OK",
+                serde_json::json!({ "success": true, "data": data }).to_string(),
+            ),
+            Ok(Some(IpcResponse::Err { message })) => (
+                "400 Bad Request",
+                serde_json::json!({ "success": false, "message": message }).to_string(),
+            ),
+            Ok(None) => (
+                "503 Service Unavailable",
+                serde_json::json!({ "success": false, "message": "AsterWarden 桌面端未运行" }).to_string(),
+            ),
+            Err(e) => (
+                "500 Internal Server Error",
+                serde_json::json!({ "success": false, "message": e.to_string() }).to_string(),
+            ),
+        },
+    };
+
+    write_http_response(&mut stream, code, "", &body).await;
+}
+
+async fn run_serve_command(hostname: &str, port: u16, allow_remote: bool) -> Result<()> {
+    if !is_allowed_serve_bind(hostname, allow_remote) {
+        bail!(
+            "安全拒绝: `aw serve` 默认仅允许绑定回环地址 (127.0.0.1 / ::1 / localhost)。如确需远程暴露，请显式传入 `--allow-remote`。"
+        );
+    }
+    let addr = format_bind_addr(hostname, port);
+    let listener = TcpListener::bind(&addr).await?;
+    let local_addr = listener.local_addr()?;
+    let bound_port = local_addr.port();
+    let bound_ip = local_addr.ip();
+    let bound_hostname = Arc::new(hostname.to_string());
+    let session_token = Arc::new(generate_session_token());
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_SERVE_CONNS));
+
+    eprintln!(
+        "🚀 AsterWarden 本地 REST API 已启动: http://{local_addr} (兼容 bw serve 常用路由)"
+    );
+    eprintln!("🔑 会话 Bearer Token (请通过 Authorization: Bearer <token> 传递):");
+    eprintln!("   {}", *session_token);
+    eprintln!("   GET /status | GET /list/object/items | GET /object/item/<q> | GET /object/totp/<q> | POST /sync | POST /lock");
+
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+            let body = serde_json::json!({ "success": false, "message": "Too many concurrent connections" }).to_string();
+            write_http_response(&mut stream, "503 Service Unavailable", "", &body).await;
+            continue;
+        };
+        let token = Arc::clone(&session_token);
+        let host = Arc::clone(&bound_hostname);
+        tokio::spawn(async move {
+            let _permit = permit;
+            handle_serve_connection(
+                stream,
+                token,
+                host,
+                bound_ip,
+                bound_port,
+                allow_remote,
+                SERVE_HEADER_TIMEOUT,
+                |cmd| try_send_ipc(cmd),
+            )
+            .await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_bind_validation_blocks_remote_without_flag() {
+        assert!(is_allowed_serve_bind("127.0.0.1", false));
+        assert!(is_allowed_serve_bind("localhost", false));
+        assert!(is_allowed_serve_bind("::1", false));
+        assert!(is_allowed_serve_bind("[::1]", false));
+        assert!(!is_allowed_serve_bind("0.0.0.0", false));
+        assert!(!is_allowed_serve_bind("192.168.1.50", false));
+        assert!(!is_allowed_serve_bind("::", false));
+        assert!(is_allowed_serve_bind("0.0.0.0", true));
+
+        assert_eq!(format_bind_addr("::1", 8087), "[::1]:8087");
+        assert_eq!(format_bind_addr("[::1]", 8087), "[::1]:8087");
+        assert_eq!(format_bind_addr("127.0.0.1", 8087), "127.0.0.1:8087");
+        assert_eq!(format_bind_addr("localhost", 8087), "localhost:8087");
+        assert_eq!(format_bind_addr("::", 8087), "[::]:8087");
+        let ipv6_loopback: IpAddr = "::1".parse().unwrap();
+        assert!(host_header_allowed("[::1]:8087", "::1", ipv6_loopback, 8087, false));
+    }
+
+    async fn send_raw_http_request(
+        port: u16,
+        token: &str,
+        bound_ip: IpAddr,
+        raw_req: &[u8],
+    ) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let actual_port = listener.local_addr().unwrap().port();
+        let tok = Arc::new(token.to_string());
+        let host = Arc::new("127.0.0.1".to_string());
+        let _ = port;
+
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_serve_connection(
+                stream,
+                tok,
+                host,
+                bound_ip,
+                actual_port,
+                false,
+                std::time::Duration::from_millis(300),
+                |cmd| async move {
+                    match cmd {
+                        IpcCommand::Get { query } => Ok(Some(IpcResponse::Ok {
+                            data: serde_json::json!({ "query": query }),
+                        })),
+                        IpcCommand::Status => Ok(Some(IpcResponse::Ok {
+                            data: serde_json::json!({ "status": "unlocked" }),
+                        })),
+                        _ => Ok(Some(IpcResponse::Ok {
+                            data: serde_json::json!({}),
+                        })),
+                    }
+                },
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(("127.0.0.1", actual_port)).await.unwrap();
+        let req_str = String::from_utf8_lossy(raw_req).replace("{PORT}", &actual_port.to_string());
+        client.write_all(req_str.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        let _ = client.read_to_end(&mut resp).await;
+        let _ = srv.await;
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    #[tokio::test]
+    async fn serve_enforces_bearer_auth_host_origin_header_bounds_and_percent_decoding() {
+        let token = generate_session_token();
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+
+        // 1. Missing token -> 401
+        let r1 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            b"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n",
+        )
+        .await;
+        assert!(r1.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r1}");
+
+        // 2. Wrong token -> 401
+        let r2 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            b"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nAuthorization: Bearer wrong-token\r\n\r\n",
+        )
+        .await;
+        assert!(r2.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r2}");
+
+        // 3. Evil Host (DNS Rebinding) -> 403
+        let r3 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            format!(
+                "GET /status HTTP/1.1\r\nHost: evil.attacker.com:{{PORT}}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(r3.starts_with("HTTP/1.1 403 Forbidden"), "got: {r3}");
+
+        // 4. Origin header -> 403
+        let r4 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            format!(
+                "GET /status HTTP/1.1\r\nHost: localhost:{{PORT}}\r\nOrigin: https://evil.com\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(r4.starts_with("HTTP/1.1 403 Forbidden"), "got: {r4}");
+
+        // 5. Cross-site Sec-Fetch-Site -> 403
+        let r5 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            format!(
+                "GET /status HTTP/1.1\r\nHost: localhost:{{PORT}}\r\nSec-Fetch-Site: cross-site\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(r5.starts_with("HTTP/1.1 403 Forbidden"), "got: {r5}");
+
+        // 6. Oversized headers (> 8192 bytes) -> 431
+        let big_hdr = "A".repeat(9000);
+        let r6 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            format!("GET /status HTTP/1.1\r\nHost: 127.0.0.1:{{PORT}}\r\nX-Pad: {big_hdr}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await;
+        assert!(
+            r6.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+            "got: {r6}"
+        );
+
+        // 7. Multi-byte UTF-8 Authorization headers spanning byte index 7 must return 401 without panicking
+        for bad_auth in ["Bearer\u{00a0}test", "ééééé"] {
+            let r_utf8 = send_raw_http_request(
+                0,
+                &token,
+                ip,
+                format!(
+                    "GET /status HTTP/1.1\r\nHost: 127.0.0.1:{{PORT}}\r\nAuthorization: {bad_auth}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await;
+            assert!(r_utf8.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r_utf8}");
+        }
+
+        // 8. Valid Host + valid Bearer token + percent-decoded path query -> 200
+        let r7 = send_raw_http_request(
+            0,
+            &token,
+            ip,
+            format!(
+                "GET /object/item/My%20Bank%2FLogin HTTP/1.1\r\nHost: localhost:{{PORT}}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert!(r7.starts_with("HTTP/1.1 200 OK"), "got: {r7}");
+        assert!(r7.contains("\"query\":\"My Bank/Login\""), "got: {r7}");
+    }
+
+    #[tokio::test]
+    async fn serve_supports_ipv6_loopback_bind_and_host_validation() {
+        let Ok(listener) = TcpListener::bind(format_bind_addr("::1", 0)).await else {
+            // IPv6 loopback may be disabled in some test sandboxes
+            return;
+        };
+        let actual_port = listener.local_addr().unwrap().port();
+        let bound_ip = listener.local_addr().unwrap().ip();
+        let tok = Arc::new(generate_session_token());
+        let tok_srv = Arc::clone(&tok);
+        let host = Arc::new("::1".to_string());
+
+        let srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_serve_connection(
+                stream,
+                tok_srv,
+                host,
+                bound_ip,
+                actual_port,
+                false,
+                std::time::Duration::from_millis(300),
+                |_| async {
+                    Ok(Some(IpcResponse::Ok {
+                        data: serde_json::json!({ "status": "unlocked" }),
+                    }))
+                },
+            )
+            .await;
+        });
+
+        let mut client = TcpStream::connect(("::1", actual_port)).await.unwrap();
+        let req = format!(
+            "GET /status HTTP/1.1\r\nHost: [::1]:{actual_port}\r\nAuthorization: Bearer {}\r\n\r\n",
+            *tok
+        );
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        let _ = client.read_to_end(&mut resp).await;
+        let _ = srv.await;
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK"), "got: {resp_str}");
+    }
+
+    #[test]
+    fn cli_rejects_cleartext_secret_flags_and_accepts_stdin_flags() {
+        // Rejected cleartext flags
+        for bad_args in [
+            vec!["aw", "wallet", "--passphrase", "secret"],
+            vec!["aw", "wallet", "-p", "secret"],
+            vec!["aw", "wallet", "--mnemonic", "abandon abandon"],
+            vec!["aw", "wallet", "-m", "abandon abandon"],
+            vec!["aw", "create", "--name", "n", "--password", "secret"],
+            vec!["aw", "create", "--name", "n", "-p", "secret"],
+            vec!["aw", "create", "--name", "n", "--totp", "JBSWY3DPEHPK3PXP"],
+            vec!["aw", "edit", "q", "--password", "secret"],
+            vec!["aw", "edit", "q", "-p", "secret"],
+            vec!["aw", "export", "--format", "encrypted_json", "--password", "secret"],
+            vec!["aw", "export", "--format", "encrypted_json", "-p", "secret"],
+            vec!["aw", "send", "create", "--name", "n", "--text", "t", "--password", "secret"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&bad_args).is_err(),
+                "cleartext secret args should be rejected: {bad_args:?}"
+            );
+        }
+
+        // Accepted stdin / prompt flags
+        for good_args in [
+            vec!["aw", "wallet", "--passphrase-stdin"],
+            vec!["aw", "wallet", "--mnemonic-stdin", "--prompt-passphrase"],
+            vec!["aw", "wallet", "--derive-mnemonic", "--passphrase-stdin"],
+            vec!["aw", "create", "--name", "n", "--password-stdin", "--prompt-totp"],
+            vec!["aw", "create", "--name", "n", "--prompt-password", "--totp-stdin"],
+            vec!["aw", "edit", "q", "--password-stdin"],
+            vec!["aw", "export", "--format", "encrypted_json", "--password-stdin"],
+            vec!["aw", "send", "create", "--name", "n", "--text", "t", "--password-stdin"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&good_args).is_ok(),
+                "stdin/prompt args should parse cleanly: {good_args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_rejects_conflicting_stdin_flags() {
+        assert!(resolve_create_secrets(
+            true,
+            false,
+            true,
+            false,
+            || Ok("s".into()),
+            |_| Ok("p".into()),
+        )
+        .is_err());
+
+        assert!(resolve_create_secrets(
+            true,
+            true,
+            false,
+            false,
+            || Ok("s".into()),
+            |_| Ok("p".into()),
+        )
+        .is_err());
+
+        assert!(resolve_wallet_secrets(
+            true,
+            false,
+            true,
+            false,
+            || Ok("s".into()),
+            |_| Ok("p".into()),
+        )
+        .is_err());
+
+        let (pwd, totp) = resolve_create_secrets(
+            true,
+            false,
+            false,
+            true,
+            || Ok("pw-from-stdin".into()),
+            |_| Ok("TOTP-PROMPT".into()),
+        )
+        .unwrap();
+        assert_eq!(pwd.as_deref().map(|s| s.as_str()), Some("pw-from-stdin"));
+        assert_eq!(totp.as_str(), "TOTP-PROMPT");
+    }
+
+    #[test]
+    fn cli_gen_passphrase_strength_uses_eff_wordlist() {
+        let opts = GeneratorOptions {
+            mode: GeneratorMode::Passphrase,
+            ..Default::default()
+        };
+        assert_eq!(opts.word_count, 5);
+        let secret = generate_secret(&opts);
+        let (bits, _) = evaluate_secret_strength_bits(&secret, Some(&opts));
+        assert!((60..=70).contains(&bits), "expected ~65 bits, got {bits}");
+    }
+
+    #[test]
+    fn cli_run_requires_exact_unique_match_and_create_edit_redact_secrets_by_default() {
+        let make_item = |id: &str, name: &str, pwd: &str| VaultItem {
+            id: id.into(),
+            organization_id: None,
+            folder_id: None,
+            collection_ids: vec![],
+            cipher_type: CipherType::Login,
+            name: name.into(),
+            notes: String::new(),
+            favorite: false,
+            reprompt: false,
+            login: Some(DecryptedLogin {
+                username: "alice".into(),
+                password: pwd.into(),
+                totp: "JBSWY3DPEHPK3PXP".into(),
+                uris: vec![],
+                uri_items: vec![],
+                has_passkey: false,
+                password_revision_date: None,
+                fido2_credentials: vec![],
+                fido2_credentials_modified: false,
+            }),
+            card: None,
+            identity: None,
+            ssh_key: None,
+            fields: vec![asterwarden_core::DecryptedField {
+                name: "API_SECRET".into(),
+                value: "super-secret-field".into(),
+                hidden: true,
+                field_type: 1,
+                linked_id: None,
+            }],
+            password_history: vec![],
+            attachments: vec![],
+            creation_date: None,
+            revision_date: None,
+            deleted_date: None,
+            archived_date: None,
+            local_version: None,
+        };
+
+        let items = vec![
+            make_item("id-1", "GitHub Production", "pw-1"),
+            make_item("id-2", "Duplicate", "pw-2"),
+            make_item("id-3", "Duplicate", "pw-3"),
+        ];
+
+        // Substring query must NOT match
+        assert!(resolve_unique_item(&items, "GitHub").is_err());
+        // Ambiguous duplicate name must fail unless exact ID is provided
+        assert!(resolve_unique_item(&items, "Duplicate").is_err());
+        assert_eq!(resolve_unique_item(&items, "id-2").unwrap().id, "id-2");
+        assert_eq!(
+            resolve_unique_item(&items, "github production").unwrap().id,
+            "id-1"
+        );
+
+        // Redacted output hides password, totp, hidden field unless --show-secret
+        let redacted = format_cli_item_json(&items[0], false).unwrap();
+        assert!(!redacted.contains("pw-1"));
+        assert!(!redacted.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!redacted.contains("super-secret-field"));
+        assert!(redacted.contains("***REDACTED***"));
+
+        let shown = format_cli_item_json(&items[0], true).unwrap();
+        assert!(shown.contains("pw-1"));
+        assert!(shown.contains("JBSWY3DPEHPK3PXP"));
+        assert!(shown.contains("super-secret-field"));
+
+        // CLI accepts --show-secret on create and edit
+        assert!(
+            Cli::try_parse_from(["aw", "create", "--name", "n", "--show-secret"]).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["aw", "edit", "id-1", "--show-secret"]).is_ok()
+        );
+
+        // write_private_file refuses symlinks
+        let dir = std::env::temp_dir().join(format!("aw-cli-m08-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("out.json");
+        write_private_file(&p, b"{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&p)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let sym = dir.join("sym.json");
+        #[cfg(unix)]
+        let sym_ok = std::os::unix::fs::symlink(&p, &sym).is_ok();
+        #[cfg(windows)]
+        let sym_ok = std::os::windows::fs::symlink_file(&p, &sym).is_ok();
+        if sym_ok {
+            let err = write_private_file(&sym, b"x").unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -740,6 +740,18 @@ export function localizeError(raw: unknown, locale: ResolvedLocale): string {
 
   const lower = `${str} ${extracted}`.toLowerCase();
 
+  if (lower.includes('v1_conflict')) {
+    return L(
+      '该项目已在其他设备更新，请重新同步并加载最新版本后再保存（本地草稿已保留）',
+      'This item changed on another device. Sync and reload the latest version before saving (your local draft is preserved).',
+    );
+  }
+  if (lower.includes('reprompt_required')) {
+    return L(
+      '该项目已启用主密码二次确认，请先验证主密码后再操作',
+      'This item is protected by Master Password Reprompt. Verify your master password first.',
+    );
+  }
   if (lower.includes('v2_conflict')) {
     return L(
       '该项目或文件夹已在其他设备更新，请同步后再试',

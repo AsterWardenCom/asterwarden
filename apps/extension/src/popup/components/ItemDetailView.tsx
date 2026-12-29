@@ -15,6 +15,7 @@ import {
   FileText,
   Folder,
   Loader2,
+  Lock,
   Maximize2,
   MoreHorizontal,
   Paperclip,
@@ -158,6 +159,9 @@ function CopyFieldRow({
 
 export function ItemDetailView({
   item,
+  isV2 = false,
+  repromptLocked = false,
+  onAuthorizeReprompt,
   templates = [],
   folders,
   organizations = [],
@@ -182,6 +186,9 @@ export function ItemDetailView({
   onDeleteAttachment,
 }: {
   item: VaultItem;
+  isV2?: boolean;
+  repromptLocked?: boolean;
+  onAuthorizeReprompt?: (masterPassword: string) => Promise<{ ok: boolean; error?: string }>;
   templates?: VaultTemplateSpec[];
   folders: VaultFolder[];
   organizations?: VaultOrganization[];
@@ -205,8 +212,11 @@ export function ItemDetailView({
   onDownloadAttachment?: (att: DecryptedAttachment) => Promise<void>;
   onDeleteAttachment?: (attachmentId: string) => Promise<void>;
 }) {
-  const { locale, L } = useExtI18n();
+  const { locale, L, localizeError } = useExtI18n();
   const templateSpec = findTemplateSpec(resolveTemplateId(item), templates);
+  const [repromptPwd, setRepromptPwd] = useState('');
+  const [repromptBusy, setRepromptBusy] = useState(false);
+  const [repromptError, setRepromptError] = useState('');
   const [showLargeType, setShowLargeType] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDeleteAtt, setConfirmDeleteAtt] = useState<DecryptedAttachment | null>(null);
@@ -244,6 +254,103 @@ export function ItemDetailView({
   );
 
   const primaryHost = item.login?.uris[0]?.uri ? getDisplayHost(item.login.uris[0].uri) : '';
+  const isLockedByReprompt = repromptLocked || Boolean(item.repromptRedacted);
+  const v2EditBlocked = Boolean(isV2 && item.v2WebEditRequired);
+
+  if (isLockedByReprompt) {
+    const handleVerifyReprompt = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!repromptPwd || repromptBusy || !onAuthorizeReprompt) return;
+      setRepromptBusy(true);
+      setRepromptError('');
+      try {
+        const res = await onAuthorizeReprompt(repromptPwd);
+        if (res.ok) {
+          setRepromptPwd('');
+        } else {
+          setRepromptError(res.error || L('主密码验证失败', 'Master password verification failed'));
+        }
+      } finally {
+        setRepromptBusy(false);
+      }
+    };
+
+    return (
+      <div className="flex flex-col h-full animate-slide-in">
+        <div className="flex items-center justify-between px-3 py-2.5 bg-white/95 dark:bg-[#171B24]/95 border-b border-slate-200/80 dark:border-slate-800/80">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{L('返回', 'Back')}</span>
+          </button>
+          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[200px]">
+            {item.name}
+          </span>
+          <span className="w-10" />
+        </div>
+
+        <div className="flex-1 overflow-y-auto aw-scroll px-4 py-6 flex flex-col justify-center">
+          <div className="rounded-2xl bg-white dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-slate-800/90 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col items-center text-center space-y-2">
+              <div className="w-12 h-12 rounded-2xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <Lock className="w-6 h-6" />
+              </div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                {L('需要主密码二次确认', 'Master Password Reprompt Required')}
+              </h2>
+              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {L(
+                  '此项目已开启主密码保护。请再次输入主密码以查看、复制、编辑或填充其敏感内容。',
+                  'This item is protected by Master Password Reprompt. Re-enter your master password to view, copy, edit, or autofill its contents.'
+                )}
+              </p>
+            </div>
+
+            <form onSubmit={handleVerifyReprompt} className="space-y-3">
+              <input
+                type="password"
+                autoFocus
+                value={repromptPwd}
+                onChange={(e) => {
+                  setRepromptPwd(e.target.value);
+                  if (repromptError) setRepromptError('');
+                }}
+                placeholder={L('请输入主密码', 'Enter master password')}
+                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 transition"
+              />
+              {repromptError && (
+                <div
+                  role="alert"
+                  className="px-2.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-500/12 border border-rose-200 dark:border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-200"
+                >
+                  {localizeError(repromptError)}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                >
+                  {L('取消', 'Cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!repromptPwd || repromptBusy}
+                  className="flex-1 py-2 rounded-xl bg-[#0A66FF] hover:bg-blue-600 disabled:opacity-50 text-white text-xs font-semibold transition cursor-pointer"
+                >
+                  {repromptBusy ? L('验证中…', 'Verifying…') : L('验证并查看', 'Verify & View')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full animate-slide-in">
@@ -282,7 +389,7 @@ export function ItemDetailView({
             </button>
           )}
 
-          {!item.deletedDate && item.edit && (
+          {!item.deletedDate && item.edit && !v2EditBlocked && (
             <button
               type="button"
               onClick={onEdit}
@@ -435,6 +542,17 @@ export function ItemDetailView({
         </div>
 
         {/* Primary Autofill CTA for Logins */}
+        {v2EditBlocked && !item.deletedDate && (
+          <div className="flex items-start gap-2 px-3 py-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              {L(
+                '此 V2 附件项目使用旧版项目密钥，暂不支持在扩展内直接编辑，请在网页保险库中修改。',
+                'This V2 attachment item uses a legacy item key and cannot be edited in the extension. Please edit it in Web Vault.'
+              )}
+            </span>
+          </div>
+        )}
         {item.type === CipherType.Login && (
           <button
             type="button"
@@ -849,8 +967,8 @@ export function ItemDetailView({
                     title={
                       requiresPremiumForUpload
                         ? L(
-                            '非 Bitwarden Premium 用户无法使用此功能',
-                            'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                            '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                            'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments'
                           )
                         : undefined
                     }
@@ -866,8 +984,8 @@ export function ItemDetailView({
             {requiresPremiumForUpload && onUploadAttachment && item.edit && (
               <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400/90">
                 {L(
-                  '非 Bitwarden Premium 用户无法使用此功能',
-                  'Requires Bitwarden Premium (or self-hosted Vaultwarden) to upload attachments'
+                  '非 Bitwarden Premium / Vaultwarden 自托管用户无法使用此功能',
+                  'Requires Bitwarden Premium or self-hosted Vaultwarden to upload attachments'
                 )}
               </p>
             )}

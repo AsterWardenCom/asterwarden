@@ -25,6 +25,13 @@ import {
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import { normalizeServerKey } from '../../core/api';
+import {
+  detectOsFromNavigator,
+  getDesktopBiometricLabel,
+  normalizeRuntimePlatformOs,
+  type ExtensionOs,
+} from '../../shared/platform';
 import {
   AccountInfo,
   DesktopAccountHint,
@@ -95,6 +102,17 @@ export function SettingsView({
   const [renameDraft, setRenameDraft] = useState('');
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
   const [confirmAction, setConfirmAction] = useState<'clear2fa' | 'logout' | null>(null);
+  const [detectedOs, setDetectedOs] = useState<ExtensionOs>(() => detectOsFromNavigator());
+
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.getPlatformInfo) {
+      chrome.runtime.getPlatformInfo((info) => {
+        if (info?.os) {
+          setDetectedOs(normalizeRuntimePlatformOs(info.os));
+        }
+      });
+    }
+  }, []);
 
   useEffect(() => {
     vaultClient.listPendingAuthRequests().then((res) => {
@@ -362,36 +380,42 @@ export function SettingsView({
                 />
               </label>
 
-              {settings.syncWithDesktop !== false && (
-                <label className="flex items-center justify-between gap-2.5 pl-2.5 border-l-2 border-slate-200 dark:border-slate-700 cursor-pointer">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                      {L('同步解锁时要求生物识别确认', 'Require biometric prompt on sync unlock')}
-                    </div>
-                    <div className="text-[10px] text-slate-400 leading-snug">
-                      {L(
-                        '关闭则桌面端解锁后插件自动解锁（1Password 风格）；开启则每次解锁需验证 Windows Hello / Touch ID',
-                        'Off: auto-unlock when Desktop is unlocked; On: require Windows Hello / Touch ID each time',
-                      )}
+              {settings.syncWithDesktop !== false && (() => {
+                const bioLabel = getDesktopBiometricLabel(detectedOs);
+                return (
+                  <div className="flex items-start gap-2 pl-2.5 border-l-2 border-emerald-500/40 py-0.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                        {bioLabel
+                          ? L('同步解锁始终要求生物识别确认', 'Biometric prompt always required for key handoff')
+                          : L('Linux 桌面端状态联动说明', 'Linux Desktop Sync Note')}
+                      </div>
+                      <div className="text-[10px] text-slate-400 leading-snug">
+                        {bioLabel
+                          ? L(
+                              `从桌面端同步会话密钥至扩展时始终需要 ${bioLabel} 验证，不支持静默免验证导出`,
+                              `Handing off session keys from Desktop always requires ${bioLabel} verification`,
+                            )
+                          : L(
+                              'Linux 支持同步账号切换与锁定状态（不支持生物识别免密导出）；Snap / Flatpak 沙箱版浏览器会拦截 Native Messaging，建议使用官方 .deb / APT 版浏览器。',
+                              'Linux syncs account switches and lock state (desktop biometric handoff is unavailable). Snap / Flatpak browsers block Native Messaging; use the official .deb / APT package.',
+                            )}
+                      </div>
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.requireBiometricForDesktopSync)}
-                    onChange={(e) =>
-                      onUpdateSettings({ requireBiometricForDesktopSync: e.target.checked })
-                    }
-                    className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0 cursor-pointer"
-                  />
-                </label>
-              )}
+                );
+              })()}
             </div>
 
             {desktopAccount &&
-              desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() &&
+              (desktopAccount.email.trim().toLowerCase() !== account.email.trim().toLowerCase() ||
+                normalizeServerKey(desktopAccount.server) !== normalizeServerKey(account.server)) &&
               (() => {
                 const matchedLocal = accounts.find(
-                  (a) => a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase()
+                  (a) =>
+                    a.email.trim().toLowerCase() === desktopAccount.email.trim().toLowerCase() &&
+                    normalizeServerKey(a.server) === normalizeServerKey(desktopAccount.server)
                 );
                 if (matchedLocal && onSwitchAccount) {
                   return (

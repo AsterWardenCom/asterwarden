@@ -1,16 +1,30 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const siteOutDir = path.resolve(__dirname, '../../site');
+
+function cleanAppAssetsPlugin(outDir: string): Plugin {
+  return {
+    name: 'clean-site-app-assets',
+    buildStart() {
+      const appAssetsDir = path.join(outDir, 'assets', 'app');
+      if (fs.existsSync(appAssetsDir)) {
+        fs.rmSync(appAssetsDir, { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 export default defineConfig({
   base: '/',
-  plugins: [react(), tailwindcss()],
+  plugins: [cleanAppAssetsPlugin(siteOutDir), react(), tailwindcss()],
   build: {
-    outDir: path.resolve(__dirname, '../../site'),
+    outDir: siteOutDir,
     emptyOutDir: false,
     assetsDir: 'assets/app',
     rollupOptions: {

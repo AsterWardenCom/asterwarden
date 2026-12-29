@@ -12,7 +12,6 @@ workflows:
         - github_release
       vars:
         GITHUB_REPO: "AsterWardenCom/asterwarden"
-        CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
     triggering:
       events:
@@ -33,36 +32,49 @@ workflows:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
           if [ -n "${CM_TAG:-}" ]; then
             TAG="${CM_TAG}"
           else
-            PKG_VER="$(node -p "require('./package.json').version")"
+            PKG_VER="$(env -u GH_TOKEN -u GITHUB_TOKEN node -p "require('./package.json').version")"
             TAG="v${PKG_VER}"
           fi
           echo "RELEASE_TAG=${TAG}" >> "$CM_ENV"
           echo "Resolved release tag: ${TAG}"
-          node scripts/product-version.mjs --expect "${TAG}"
+          env -u GH_TOKEN -u GITHUB_TOKEN node scripts/product-version.mjs --expect "${TAG}"
 
       - name: Install Rust toolchain (stable)
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
           if [ -f "$HOME/.cargo/env" ]; then
             source "$HOME/.cargo/env"
           fi
           if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            RUSTUP_VERSION="1.29.4"
+            RUSTUP_SHA256="217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8"
+            RUSTUP_INIT_TMP="$(mktemp /tmp/rustup-init-XXXXXX)"
+            trap 'rm -f "${RUSTUP_INIT_TMP:-}"' EXIT
+            env -u GH_TOKEN -u GITHUB_TOKEN curl --proto '=https' --tlsv1.2 -sSfL \
+              "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-apple-darwin/rustup-init" \
+              -o "${RUSTUP_INIT_TMP}"
+            echo "${RUSTUP_SHA256}  ${RUSTUP_INIT_TMP}" | shasum -a 256 -c -
+            chmod 0700 "${RUSTUP_INIT_TMP}"
+            env -u GH_TOKEN -u GITHUB_TOKEN "${RUSTUP_INIT_TMP}" -y --no-modify-path --profile minimal --default-toolchain stable
             source "$HOME/.cargo/env"
           fi
-          rustc --version
-          cargo --version
+          env -u GH_TOKEN -u GITHUB_TOKEN rustc --version
+          env -u GH_TOKEN -u GITHUB_TOKEN cargo --version
 
       - name: Build Rust macOS arm64 Engine & CLI (release)
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
           [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
-          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
+          env -u GH_TOKEN -u GITHUB_TOKEN cargo test --workspace --locked
+          env -u GH_TOKEN -u GITHUB_TOKEN cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           chmod +x target/release/asterwarden-engine target/release/aw
           mkdir -p release-artifacts
           tar -czf "release-artifacts/asterwarden-cli-macos-arm64-${RELEASE_TAG}.tar.gz" \
@@ -73,9 +85,20 @@ workflows:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm --prefix apps/desktop run build
-          (cd apps/desktop && env -u GH_TOKEN -u GITHUB_TOKEN npx --yes electron-builder --mac dmg --arm64 --publish never)
+          unset GH_TOKEN GITHUB_TOKEN
+          env -u GH_TOKEN -u GITHUB_TOKEN npm ci
+          env -u GH_TOKEN -u GITHUB_TOKEN node scripts/test-update-manifest.mjs
+          env -u GH_TOKEN -u GITHUB_TOKEN node --test packages/shared/tests/shared.test.mjs
+          env -u GH_TOKEN -u GITHUB_TOKEN node --test apps/desktop/tests/updater.test.mjs
+          env -u GH_TOKEN -u GITHUB_TOKEN node --test apps/desktop/tests/ipc-security.test.mjs
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ASTERWARDEN_UPDATE_SIGNING_KEY npm --prefix apps/desktop run build
+          if [ -n "${CSC_LINK:-}" ] || [ -n "${APPLE_API_KEY:-}" ] || [ -n "${CM_CERTIFICATE:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY="true"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY="false"
+          fi
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ASTERWARDEN_UPDATE_SIGNING_KEY \
+            npm --prefix apps/desktop exec --no -- electron-builder --mac dmg --arm64 --publish never
           cp apps/desktop/release/*.dmg release-artifacts/
           ls -lh release-artifacts
 
@@ -156,16 +179,33 @@ workflows:
             fi
 
             # Fetch latest origin/main, merge mac-arm64 into latest.json, upload & push (conflict-free retry loop)
-            AUTH_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+            REMOTE_URL="https://github.com/${REPO}.git"
             git config user.name "AsterWardenCom"
             git config user.email "374224663+AsterWardenCom@users.noreply.github.com"
 
+            ASKPASS_SCRIPT="$(mktemp /tmp/aw-git-askpass-XXXXXX.sh)"
             WORKTREE_DIR="$(mktemp -d /tmp/aw-main-XXXXXX)"
-            trap 'git worktree remove --force "${WORKTREE_DIR}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR}"' EXIT
+            cleanup() {
+              rm -f "${ASKPASS_SCRIPT:-}"
+              git worktree remove --force "${WORKTREE_DIR:-}" >/dev/null 2>&1 || rm -rf "${WORKTREE_DIR:-}"
+            }
+            trap cleanup EXIT
+
+            chmod 0700 "${ASKPASS_SCRIPT}"
+            cat > "${ASKPASS_SCRIPT}" <<'EOF'
+            #!/usr/bin/env bash
+            case "${1:-}" in
+              *Username*) printf '%s\n' "x-access-token" ;;
+              *Password*) printf '%s\n' "${GH_TOKEN}" ;;
+              *) printf '\n' ;;
+            esac
+            EOF
+            export GIT_ASKPASS="${ASKPASS_SCRIPT}"
+            export GIT_TERMINAL_PROMPT=0
 
             PUSHED="false"
             for attempt in 1 2 3; do
-              git fetch --force "${AUTH_REMOTE}" refs/heads/main:refs/remotes/origin/main
+              git fetch --force "${REMOTE_URL}" refs/heads/main:refs/remotes/origin/main
               git show origin/main:apps/website/public/updates/latest.json > base-latest.json
 
               rm -f release-artifacts/latest.json
@@ -176,6 +216,7 @@ workflows:
                 --release-url "https://github.com/${REPO}/releases/tag/${TAG}" \
                 --merge base-latest.json \
                 --only-if-same-version \
+                --require-signature \
                 --out-manifest release-artifacts/latest.json
 
               if [ ! -f release-artifacts/latest.json ]; then
@@ -194,7 +235,7 @@ workflows:
                 if ! git diff --quiet apps/website/public/updates/latest.json site/updates/latest.json; then
                   git add apps/website/public/updates/latest.json site/updates/latest.json \
                     && git commit -m "chore(release): update latest.json (mac-arm64) for ${TAG}" \
-                    && git push "${AUTH_REMOTE}" HEAD:main
+                    && git push "${REMOTE_URL}" HEAD:main
                 else
                   echo "latest.json already up to date on main."
                 fi

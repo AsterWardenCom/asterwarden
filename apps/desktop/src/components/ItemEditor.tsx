@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Plus,
@@ -74,6 +76,17 @@ interface ItemEditorProps {
   guard: React.RefObject<{dirty: boolean; saving: boolean}>;
   onCancel: () => void;
   onToast: (msg: string) => void;
+}
+
+export const REPROMPT_EDITOR_AUTO_HIDE_MS = 30_000;
+
+export function shouldMaskEditorField(
+  isRepromptItem: boolean,
+  fieldKey: string,
+  revealedFields: ReadonlySet<string>,
+): boolean {
+  if (!isRepromptItem) return false;
+  return !revealedFields.has(fieldKey);
 }
 
 const emptyIdentity = (): DecryptedIdentity => ({
@@ -240,6 +253,32 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
     isSshAgentEnabledForItem(initialItem?.fields),
   );
   const [generatingSsh, setGeneratingSsh] = useState<string | null>(null);
+  const isRepromptProtected = Boolean(initialItem?.reprompt);
+  const [revealedFields, setRevealedFields] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setRevealedFields(new Set());
+  }, [initialItem?.id, initialItem?.reprompt]);
+
+  useEffect(() => {
+    if (revealedFields.size === 0) return;
+    const hideAll = () => setRevealedFields(new Set());
+    const timer = window.setTimeout(hideAll, REPROMPT_EDITOR_AUTO_HIDE_MS);
+    window.addEventListener('blur', hideAll);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', hideAll);
+    };
+  }, [revealedFields]);
+
+  const toggleFieldReveal = (fieldKey: string) => {
+    setRevealedFields((prev) => {
+      const next = new Set(prev);
+      if (next.has(fieldKey)) next.delete(fieldKey);
+      else next.add(fieldKey);
+      return next;
+    });
+  };
 
   // Custom fields (Text / Hidden / Boolean / Linked)
   const [fields, setFields] = useState<DecryptedField[]>(() => {
@@ -838,15 +877,46 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                           ]}
                         />
                       ) : tf.multiline ? (
-                        <textarea
-                          rows={tf.kind === 'seed' ? 3 : 4}
-                          value={val}
-                          onChange={(e) =>
-                            updateTemplateFieldValue(tf.name, e.target.value, tf.fieldType)
-                          }
-                          placeholder={placeholder}
-                          className={`${inputCls} font-mono text-xs resize-y`}
-                        />
+                        tf.fieldType === 1 &&
+                        shouldMaskEditorField(isRepromptProtected, genKey, revealedFields) ? (
+                          <div className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-slate-200 dark:border-slate-700/80">
+                            <span className="font-mono text-xs text-slate-400 select-none">
+                              ••••••••••••••••••••••••
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleFieldReveal(genKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/70 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              {L('显示并编辑', 'Reveal to Edit')}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {tf.fieldType === 1 && isRepromptProtected && (
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFieldReveal(genKey)}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  <EyeOff className="w-3 h-3" />
+                                  {L('隐藏', 'Hide')}
+                                </button>
+                              </div>
+                            )}
+                            <textarea
+                              rows={tf.kind === 'seed' ? 3 : 4}
+                              value={val}
+                              onChange={(e) =>
+                                updateTemplateFieldValue(tf.name, e.target.value, tf.fieldType)
+                              }
+                              placeholder={placeholder}
+                              className={`${inputCls} font-mono text-xs resize-y`}
+                            />
+                          </div>
+                        )
                       ) : tf.fieldType === 2 ? (
                         <label className="flex items-center gap-2 py-2 text-xs">
                           <input
@@ -862,6 +932,39 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                           />
                           <span>{L('开启', 'Enabled')}</span>
                         </label>
+                      ) : tf.fieldType === 1 && isRepromptProtected ? (
+                        <div className="relative">
+                          <input
+                            type={
+                              shouldMaskEditorField(isRepromptProtected, genKey, revealedFields)
+                                ? 'password'
+                                : 'text'
+                            }
+                            autoComplete="off"
+                            value={val}
+                            onChange={(e) =>
+                              updateTemplateFieldValue(tf.name, e.target.value, tf.fieldType)
+                            }
+                            placeholder={placeholder}
+                            className={`${inputCls} pr-10 font-mono text-xs`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => toggleFieldReveal(genKey)}
+                            aria-label={
+                              shouldMaskEditorField(isRepromptProtected, genKey, revealedFields)
+                                ? L('显示', 'Reveal')
+                                : L('隐藏', 'Hide')
+                            }
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {shouldMaskEditorField(isRepromptProtected, genKey, revealedFields) ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                       ) : (
                         <input
                           type={tf.kind === 'date' ? 'date' : 'text'}
@@ -952,13 +1055,38 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                     </button>
                   </div>
                 </div>
-                <input
-                  type="text"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={L('输入或生成密码', 'Enter or generate password')}
-                  className={`${inputCls} font-mono`}
-                />
+                <div className="relative">
+                  <input
+                    type={
+                      shouldMaskEditorField(isRepromptProtected, 'login:password', revealedFields)
+                        ? 'password'
+                        : 'text'
+                    }
+                    autoComplete="off"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={L('输入或生成密码', 'Enter or generate password')}
+                    className={`${inputCls} ${isRepromptProtected ? 'pr-10' : ''} font-mono`}
+                  />
+                  {isRepromptProtected && (
+                    <button
+                      type="button"
+                      onClick={() => toggleFieldReveal('login:password')}
+                      aria-label={
+                        shouldMaskEditorField(isRepromptProtected, 'login:password', revealedFields)
+                          ? L('显示密码', 'Reveal password')
+                          : L('隐藏密码', 'Hide password')
+                      }
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {shouldMaskEditorField(isRepromptProtected, 'login:password', revealedFields) ? (
+                        <Eye className="w-4 h-4" />
+                      ) : (
+                        <EyeOff className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
                 {openGenTarget === 'login:password' && (
                   <InlinePasswordGeneratorPanel
                     config={genConfig}
@@ -1065,12 +1193,38 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               </div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-400">{L('银行卡号', 'Card Number')}</label>
-                <input
-                  value={cardNumber}
-                  onChange={(e) => setCardNumber(e.target.value)}
-                  placeholder="4242 4242 4242 4242"
-                  className={`${inputCls} font-mono`}
-                />
+                <div className="relative">
+                  <input
+                    type={
+                      shouldMaskEditorField(isRepromptProtected, 'card:number', revealedFields)
+                        ? 'password'
+                        : 'text'
+                    }
+                    autoComplete="off"
+                    value={cardNumber}
+                    onChange={(e) => setCardNumber(e.target.value)}
+                    placeholder="4242 4242 4242 4242"
+                    className={`${inputCls} ${isRepromptProtected ? 'pr-10' : ''} font-mono`}
+                  />
+                  {isRepromptProtected && (
+                    <button
+                      type="button"
+                      onClick={() => toggleFieldReveal('card:number')}
+                      aria-label={
+                        shouldMaskEditorField(isRepromptProtected, 'card:number', revealedFields)
+                          ? L('显示卡号', 'Reveal card number')
+                          : L('隐藏卡号', 'Hide card number')
+                      }
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {shouldMaskEditorField(isRepromptProtected, 'card:number', revealedFields) ? (
+                        <Eye className="w-4 h-4" />
+                      ) : (
+                        <EyeOff className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1">
@@ -1223,20 +1377,56 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
                       className={inputCls}
                     />
                   </div>
+                  {isRepromptProtected && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => toggleFieldReveal('identity:ids')}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {shouldMaskEditorField(isRepromptProtected, 'identity:ids', revealedFields) ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        )}
+                        {shouldMaskEditorField(isRepromptProtected, 'identity:ids', revealedFields)
+                          ? L('显示证件号', 'Reveal ID numbers')
+                          : L('隐藏证件号', 'Hide ID numbers')}
+                      </button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-3 gap-2">
                     <input
+                      type={
+                        shouldMaskEditorField(isRepromptProtected, 'identity:ids', revealedFields)
+                          ? 'password'
+                          : 'text'
+                      }
+                      autoComplete="off"
                       value={identity.ssn}
                       onChange={(e) => setIdentity({ ...identity, ssn: e.target.value })}
                       placeholder={L('社保号 (SSN)', 'SSN')}
                       className={inputCls}
                     />
                     <input
+                      type={
+                        shouldMaskEditorField(isRepromptProtected, 'identity:ids', revealedFields)
+                          ? 'password'
+                          : 'text'
+                      }
+                      autoComplete="off"
                       value={identity.passportNumber}
                       onChange={(e) => setIdentity({ ...identity, passportNumber: e.target.value })}
                       placeholder={L('护照号', 'Passport Number')}
                       className={inputCls}
                     />
                     <input
+                      type={
+                        shouldMaskEditorField(isRepromptProtected, 'identity:ids', revealedFields)
+                          ? 'password'
+                          : 'text'
+                      }
+                      autoComplete="off"
                       value={identity.licenseNumber}
                       onChange={(e) => setIdentity({ ...identity, licenseNumber: e.target.value })}
                       placeholder={L('驾照号', 'License Number')}
@@ -1285,14 +1475,48 @@ export const ItemEditor: React.FC<ItemEditorProps> = ({
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs text-slate-400">{L('私钥 (OpenSSH PEM)', 'Private Key (OpenSSH PEM)')}</label>
-                <textarea
-                  rows={5}
-                  value={sshPrivate}
-                  onChange={(e) => setSshPrivate(e.target.value)}
-                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                  className={`${inputCls} font-mono text-xs`}
-                />
+                <div className="flex items-center justify-between">
+                  <label className="text-xs text-slate-400">{L('私钥 (OpenSSH PEM)', 'Private Key (OpenSSH PEM)')}</label>
+                  {isRepromptProtected && (
+                    <button
+                      type="button"
+                      onClick={() => toggleFieldReveal('ssh:private')}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {shouldMaskEditorField(isRepromptProtected, 'ssh:private', revealedFields) ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                      {shouldMaskEditorField(isRepromptProtected, 'ssh:private', revealedFields)
+                        ? L('显示私钥', 'Reveal Private Key')
+                        : L('隐藏私钥', 'Hide Private Key')}
+                    </button>
+                  )}
+                </div>
+                {shouldMaskEditorField(isRepromptProtected, 'ssh:private', revealedFields) ? (
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-slate-50 dark:bg-[#0d131f] border border-slate-200 dark:border-slate-700/80">
+                    <span className="font-mono text-xs text-slate-400 select-none">
+                      ••••••••••••••••••••••••
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleFieldReveal('ssh:private')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-300/70 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {L('显示并编辑', 'Reveal to Edit')}
+                    </button>
+                  </div>
+                ) : (
+                  <textarea
+                    rows={5}
+                    value={sshPrivate}
+                    onChange={(e) => setSshPrivate(e.target.value)}
+                    placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                )}
               </div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-400">{L('公钥 (Public Key)', 'Public Key')}</label>

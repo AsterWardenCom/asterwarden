@@ -30,6 +30,7 @@ import {
   CipherType,
   DecryptedLoginUri,
   FieldType,
+  SaveItemOptions,
   UriMatchType,
   VaultCollection,
   VaultFolder,
@@ -144,6 +145,7 @@ async function generateWebCryptoEd25519Ssh(): Promise<{
 
 export function ItemEditorView({
   initialItem,
+  activeAccountKey,
   usernameOptions,
   initialType,
   initialTemplateId,
@@ -159,6 +161,7 @@ export function ItemEditorView({
   onSave,
 }: {
   initialItem?: VaultItem;
+  activeAccountKey?: string;
   initialType?: CipherType;
   initialTemplateId?: string;
   defaultOrganizationId?: string | null;
@@ -173,12 +176,20 @@ export function ItemEditorView({
   onCancel: () => void;
   onSave: (
     item: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'>,
-    id?: string
-  ) => Promise<void>;
+    id?: string,
+    options?: SaveItemOptions
+  ) => Promise<{ ok: boolean; error?: string } | void>;
 }) {
-  const { L, locale } = useExtI18n();
+  const { L, locale, localizeError } = useExtI18n();
   const isEn = locale === 'en';
   const isNew = !initialItem;
+  // D01 & D03: Immutable edit-start snapshot pinned when opening the editor
+  const editSnapshotRef = React.useRef({
+    itemId: initialItem?.id ?? null,
+    expectedRevisionDate: initialItem?.revisionDate ?? null,
+    expectedAccountKey: activeAccountKey ?? null,
+  });
+  const [saveError, setSaveError] = useState<string | null>(null);
   const initTplId = initialItem ? resolveTemplateId(initialItem) : (initialTemplateId ?? null);
   const initTplSpec = findTemplateSpec(initTplId, templates);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(initTplId);
@@ -366,9 +377,9 @@ export function ItemEditorView({
     }
   };
 
-  // Track model changes (including generated passwords), not just input events.
+  // Track model changes (including generated passwords & reprompt toggle), not just input events.
   const draft = [
-    selectedTemplateId, name, folderId, organizationId, collectionIds, favorite, notes, username, password, totp, uriItems,
+    selectedTemplateId, name, folderId, organizationId, collectionIds, favorite, reprompt, notes, username, password, totp, uriItems,
     cardNumber, expMonth, expYear, sshPrivate, sshPublic, sshFingerprint, sshAgentAllowed, fields,
     itemType, cardholderName, brand, cvv, title, firstName, middleName, lastName, idUsername, idEmail,
     phone, company, address1, address2, address3, city, idState, postalCode, country, ssn, passportNumber, licenseNumber
@@ -384,13 +395,16 @@ export function ItemEditorView({
     if (saving || guard.current.saving) return;
     if (!name.trim()) return;
     if (isNew && organizationId && collectionIds.length === 0) return;
+    setSaveError(null);
     guard.current.saving = true;
     setSaving(true);
 
+    const snapshot = editSnapshotRef.current;
     const payload: Omit<VaultItem, 'id' | 'edit' | 'viewPassword'> = {
       organizationId: isNew ? (organizationId || null) : (initialItem?.organizationId ?? null),
       collectionIds: isNew ? (organizationId ? collectionIds : []) : (initialItem?.collectionIds ?? []),
       archivedDate: initialItem?.archivedDate,
+      revisionDate: isNew ? undefined : (snapshot.expectedRevisionDate ?? undefined),
       folderId: folderId || null,
       type: itemType,
       name: name.trim(),
@@ -462,8 +476,20 @@ export function ItemEditorView({
     }
 
     try {
-      await onSave(payload, initialItem?.id);
+      const saveOpts: SaveItemOptions | undefined = snapshot.itemId
+        ? {
+            expectedRevisionDate: snapshot.expectedRevisionDate,
+            expectedAccountKey: snapshot.expectedAccountKey,
+          }
+        : undefined;
+      const result = await onSave(payload, snapshot.itemId ?? undefined, saveOpts);
+      if (result && !result.ok) {
+        setSaveError(result.error || L('保存失败，请重试', 'Save failed, please try again'));
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : L('保存失败，请重试', 'Save failed, please try again'));
     } finally {
+      guard.current.saving = false;
       setSaving(false);
     }
   };
@@ -501,6 +527,14 @@ export function ItemEditorView({
 
       {/* Form Body */}
       <div inert={saving} className="flex-1 overflow-y-auto aw-scroll px-3.5 py-3.5 space-y-3">
+        {saveError && (
+          <div
+            role="alert"
+            className="px-3 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/12 border border-rose-200 dark:border-rose-500/30 text-[11.5px] text-rose-700 dark:text-rose-200 leading-relaxed"
+          >
+            {localizeError(saveError)}
+          </div>
+        )}
         {/* 1. TOP BLOCK: Item Name (autoFocus) + Favorite */}
         <div className="flex items-end gap-1.5">
           <div className="flex-1">

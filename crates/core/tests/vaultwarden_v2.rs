@@ -89,17 +89,34 @@ async fn web_vault_roundtrip() {
         assert!(vault.lock().await.folders.iter().any(|f|f.name=="Renamed"));
         println!("PASS folder create and rename");
         let field=|name:&str,value:&str,ty:u8| DecryptedField{name:name.into(),value:value.into(),field_type:ty,hidden:ty==1,linked_id:(ty==3).then_some(100)};
-        let blank=|name:&str,cipher_type:CipherType|VaultItem{
-            name:name.into(), cipher_type,id:String::new(),creation_date:None,revision_date:None,
-            login:None,notes:"initial".into(),fields:vec![],..original.clone()
+        let blank=|name:&str,cipher_type:CipherType| {
+            let mut item = original.clone();
+            item.name = name.into();
+            item.cipher_type = cipher_type;
+            item.id = String::new();
+            item.creation_date = None;
+            item.revision_date = None;
+            item.login = None;
+            item.notes = "initial".into();
+            item.fields = vec![];
+            item
         };
         let mut login=blank("login",CipherType::Login);
-        login.login=Some(DecryptedLogin{username:"aster-fixture".into(),password:secret.to_string(),uris:vec!["https://example.com/".into()],uri_items:vec![],..original.login.clone().unwrap()});
+        let mut login_data = original.login.clone().unwrap();
+        login_data.username = "aster-fixture".into();
+        login_data.password = secret.to_string();
+        login_data.uris = vec!["https://example.com/".into()];
+        login_data.uri_items = vec![];
+        login.login = Some(login_data);
         login.fields=vec![field("Text","plain",0),field("Secret","hidden",1),field("Flag","true",2),field("Link","",3)];
         let mut card=blank("card",CipherType::Card);
         card.card=Some(DecryptedCard{number:"4111111111111111".into(),brand:"Visa".into(),code:"321".into(),cardholder_name:"Test Example".into(),exp_month:"9".into(),exp_year:"2031".into()});
         let mut identity=blank("identity",CipherType::Identity);
-        identity.identity=Some(DecryptedIdentity{first_name:"Test".into(),last_name:"Example".into(),email:"test@example.com".into(),..Default::default()});
+        let mut id_data = DecryptedIdentity::default();
+        id_data.first_name = "Test".into();
+        id_data.last_name = "Example".into();
+        id_data.email = "test@example.com".into();
+        identity.identity = Some(id_data);
         let mut ssh=blank("ssh",CipherType::SshKey);
         let pair=generate_ssh_keypair(SshKeyAlgorithm::Ed25519,"fixture").unwrap();
         ssh.ssh_key=Some(pair.clone());

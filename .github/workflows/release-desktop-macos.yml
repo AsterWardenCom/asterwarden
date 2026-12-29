@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.8)'
+        description: 'Release tag version (e.g. v1.3.9)'
         required: true
-        default: 'v1.3.8'
+        default: 'v1.3.9'
       publish_release:
         description: 'Attach macOS DMG & CLI to GitHub Release'
         type: boolean
@@ -29,9 +29,7 @@ on:
         default: true
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: release-macos-${{ inputs.version }}
@@ -40,29 +38,39 @@ concurrency:
 jobs:
   build-macos:
     name: Build macOS Desktop & CLI
+    permissions:
+      contents: read
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     outputs:
-      manifest_synced: ${{ steps.sync-manifest.outputs.manifest_synced }}
+      mac_arch: ${{ steps.build-rust.outputs.mac_arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'package-lock.json'
 
       - name: Verify release tag matches workspace version
-        run: node scripts/product-version.mjs --expect "${{ inputs.version }}"
+        env:
+          TAG: ${{ inputs.version }}
+        run: node scripts/product-version.mjs --expect "${TAG}"
 
-      - name: Build Rust macOS Engine & CLI (release)
+      - name: Test & Build Rust macOS Engine & CLI (release)
+        id: build-rust
+        env:
+          TAG: ${{ inputs.version }}
         run: |
-          TAG="${{ inputs.version }}"
           RAW_ARCH="$(uname -m)"
           ARCH=$([ "$RAW_ARCH" = "arm64" ] && echo "arm64" || echo "x64")
           echo "MAC_ARCH=${ARCH}" >> "$GITHUB_ENV"
+          echo "mac_arch=${ARCH}" >> "$GITHUB_OUTPUT"
+          cargo test --workspace --locked
           cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
           mkdir -p release-artifacts
           tar -czf "release-artifacts/asterwarden-cli-macos-${ARCH}-${TAG}.tar.gz" \
@@ -70,18 +78,60 @@ jobs:
 
       - name: Build & Package macOS Desktop (.dmg)
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (secrets.CSC_LINK != '' || (secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '')) && 'true' || 'false' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASTERWARDEN_UPDATE_PUBLIC_KEYS: ${{ secrets.ASTERWARDEN_UPDATE_PUBLIC_KEYS }}
+          ASTERWARDEN_UPDATE_PUBLIC_KEY: ${{ secrets.ASTERWARDEN_UPDATE_PUBLIC_KEY }}
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          npm ci --no-audit --no-fund
+          node scripts/test-update-manifest.mjs
+          node --test packages/shared/tests/shared.test.mjs
+          node --test apps/desktop/tests/updater.test.mjs
+          node --test apps/desktop/tests/ipc-security.test.mjs
           npm --prefix apps/desktop run build
-          (cd apps/desktop && npx --yes electron-builder --mac dmg --${MAC_ARCH} --publish never)
+          npm --prefix apps/desktop exec --no -- electron-builder --mac dmg --${MAC_ARCH} --publish never
           cp apps/desktop/release/*.dmg release-artifacts/
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: asterwarden-macos-${{ steps.build-rust.outputs.mac_arch }}-${{ inputs.version }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Sign Manifest & Publish macOS Release
+    needs: [build-macos]
+    if: always() && needs.build-macos.result == 'success' && inputs.publish_release == true
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      manifest_synced: ${{ steps.sync-manifest.outputs.manifest_synced }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Clean release staging directory
+        run: rm -rf release-artifacts
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: asterwarden-macos-${{ needs.build-macos.outputs.mac_arch }}-${{ inputs.version }}
+          path: release-artifacts
+
       - name: Update merged latest.json for macOS release
-        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        if: inputs.prerelease != true && inputs.update_site_manifest != false
         env:
           TAG: ${{ inputs.version }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          ASTERWARDEN_UPDATE_SIGNING_KEY: ${{ secrets.ASTERWARDEN_UPDATE_SIGNING_KEY }}
         run: |
           git fetch --force origin refs/heads/main:refs/remotes/origin/main
           git show origin/main:apps/website/public/updates/latest.json > base-latest.json
@@ -93,16 +143,34 @@ jobs:
             --release-url "${REPO_URL}/releases/tag/${TAG}" \
             --merge base-latest.json \
             --only-if-same-version \
+            --require-signature \
             --out-manifest release-artifacts/latest.json
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: asterwarden-macos-${{ env.MAC_ARCH }}-${{ inputs.version }}
-          path: release-artifacts/*
-          if-no-files-found: error
+      - name: Merge SHA256SUMS.txt against existing Release checksums
+        env:
+          TAG: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -f existing-sums.txt merged-sums.txt release-artifacts/SHA256SUMS.txt
+          gh release download "${TAG}" -p "SHA256SUMS.txt" -O existing-sums.txt >/dev/null 2>&1 || true
+          if [ -s existing-sums.txt ]; then
+            cp existing-sums.txt merged-sums.txt
+          else
+            touch merged-sums.txt
+          fi
+          for f in release-artifacts/*; do
+            [ -f "$f" ] || continue
+            name="$(basename "$f")"
+            case "$name" in
+              latest.json|SHA256SUMS.txt|RELEASE_NOTES.md|*.blockmap) continue ;;
+            esac
+            grep -Fv "  ${name}" merged-sums.txt > merged-sums.tmp || true
+            mv merged-sums.tmp merged-sums.txt
+            sha256sum "$f" | awk -v n="$name" '{print $1 "  " n}' >> merged-sums.txt
+          done
+          LC_ALL=C sort -k2 merged-sums.txt > release-artifacts/SHA256SUMS.txt
 
       - name: Generate English Release Notes
-        if: inputs.publish_release == true
         env:
           TAG: ${{ inputs.version }}
         run: |
@@ -112,8 +180,7 @@ jobs:
             --out-release-notes release-body.md
 
       - name: Attach to GitHub Release
-        if: inputs.publish_release == true
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626b5b8d85266b0e65 # v2
         with:
           tag_name: ${{ inputs.version }}
           name: Aster Warden ${{ inputs.version }}
@@ -124,10 +191,13 @@ jobs:
 
       - name: Sync latest.json to website (stable releases only)
         id: sync-manifest
-        if: inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+        if: inputs.prerelease != true && inputs.update_site_manifest != false
         env:
           TAG: ${{ inputs.version }}
+          MAC_ARCH: ${{ needs.build-macos.outputs.mac_arch }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          ASTERWARDEN_UPDATE_SIGNING_KEY: ${{ secrets.ASTERWARDEN_UPDATE_SIGNING_KEY }}
         run: |
           if [ ! -f release-artifacts/latest.json ]; then
             echo "Release assets were attached for ${TAG}, while production main latest.json was left untouched (version mismatch)."
@@ -155,6 +225,7 @@ jobs:
               --release-url "${REPO_URL}/releases/tag/${TAG}" \
               --merge base-latest.json \
               --only-if-same-version \
+              --require-signature \
               --out-manifest release-artifacts/latest.json
 
             if [ ! -f release-artifacts/latest.json ]; then
@@ -179,6 +250,7 @@ jobs:
                 echo "latest.json already up to date on main."
               fi
             ); then
+              gh release upload "${TAG}" release-artifacts/latest.json --clobber
               PUSHED="true"
               SYNCED="true"
               break
@@ -195,8 +267,12 @@ jobs:
 
   deploy-pages:
     name: Redeploy GitHub Pages (latest.json)
-    needs: [build-macos]
-    if: always() && needs.build-macos.result == 'success' && needs.build-macos.outputs.manifest_synced == 'true' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    needs: [publish]
+    if: always() && needs.publish.result == 'success' && needs.publish.outputs.manifest_synced == 'true' && inputs.publish_release == true && inputs.prerelease != true && inputs.update_site_manifest != false
     uses: ./.github/workflows/pages.yml
     with:
       custom_domain: 'www.asterwarden.com'

@@ -15,6 +15,7 @@ import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { cborDecode, cborEncode, CborTag, cborToPlain, type CborKey, type CborValue } from './cbor';
 import {
   decryptToBytes,
+  decryptToBytesAuthenticated,
   decryptToString,
   encryptBytes,
   encryptString,
@@ -29,7 +30,7 @@ import {
   type SymmetricCryptoKey,
 } from './crypto';
 import { decryptBinaryBuffer, encryptBinaryBuffer } from './send-crypto';
-import { decryptCipher } from './cipher-mapper';
+import { decryptCipher, type KeyRing } from './cipher-mapper';
 import {
   CipherType,
   type DecryptedAttachment,
@@ -165,10 +166,15 @@ function padBytes(data: Uint8Array, minLength: number): Uint8Array {
   return out;
 }
 
-function unpadBytes(padded: Uint8Array): Uint8Array {
+export function unpadBytes(padded: Uint8Array): Uint8Array {
   if (padded.length === 0) throw new Error('Empty padded buffer');
   const padLen = padded[padded.length - 1];
   if (padLen === 0 || padLen > padded.length) throw new Error('Invalid padding');
+  let diff = 0;
+  for (let i = padded.length - padLen; i < padded.length; i++) {
+    diff |= padded[i] ^ padLen;
+  }
+  if (diff !== 0) throw new Error('Invalid padding');
   return padded.subarray(0, padded.length - padLen);
 }
 
@@ -243,23 +249,27 @@ export async function xaes256GcmEncrypt(
   aad: Uint8Array,
 ): Promise<Uint8Array> {
   const subkey = await xaesDeriveSubkey(key32, nonce24);
-  const gcmKey = await crypto.subtle.importKey(
-    'raw',
-    subkey as BufferSource,
-    { name: 'AES-GCM' },
-    false,
-    ['encrypt'],
-  );
-  const ct = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv: nonce24.subarray(12, 24) as BufferSource,
-      additionalData: aad as BufferSource,
-    },
-    gcmKey,
-    plaintext as BufferSource,
-  );
-  return new Uint8Array(ct);
+  try {
+    const gcmKey = await crypto.subtle.importKey(
+      'raw',
+      subkey as BufferSource,
+      { name: 'AES-GCM' },
+      false,
+      ['encrypt'],
+    );
+    const ct = await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: nonce24.subarray(12, 24) as BufferSource,
+        additionalData: aad as BufferSource,
+      },
+      gcmKey,
+      plaintext as BufferSource,
+    );
+    return new Uint8Array(ct);
+  } finally {
+    zeroize(subkey);
+  }
 }
 
 export async function xaes256GcmDecrypt(
@@ -269,23 +279,27 @@ export async function xaes256GcmDecrypt(
   aad: Uint8Array,
 ): Promise<Uint8Array> {
   const subkey = await xaesDeriveSubkey(key32, nonce24);
-  const gcmKey = await crypto.subtle.importKey(
-    'raw',
-    subkey as BufferSource,
-    { name: 'AES-GCM' },
-    false,
-    ['decrypt'],
-  );
-  const pt = await crypto.subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: nonce24.subarray(12, 24) as BufferSource,
-      additionalData: aad as BufferSource,
-    },
-    gcmKey,
-    ciphertext as BufferSource,
-  );
-  return new Uint8Array(pt);
+  try {
+    const gcmKey = await crypto.subtle.importKey(
+      'raw',
+      subkey as BufferSource,
+      { name: 'AES-GCM' },
+      false,
+      ['decrypt'],
+    );
+    const pt = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: nonce24.subarray(12, 24) as BufferSource,
+        additionalData: aad as BufferSource,
+      },
+      gcmKey,
+      ciphertext as BufferSource,
+    );
+    return new Uint8Array(pt);
+  } finally {
+    zeroize(subkey);
+  }
 }
 
 async function aes256GcmEncrypt(
@@ -617,14 +631,22 @@ export async function decryptV2UserKey(
 ): Promise<V2SymmetricKey> {
   if (!protectedKey.startsWith('2.')) throw new Error('Expected type 2 protected user key');
   const stretched = await stretchMasterKey(masterKey);
-  const raw = await decryptToBytes(protectedKey, stretched);
-  if (raw.length <= 64) throw new Error('Not a V2 COSE user key');
-  const unpadded = unpadBytes(raw);
-  const key = parseSymmetricCoseKey(unpadded);
-  if (key.alg !== ALG_XAES_256_GCM) {
-    throw new Error('V2 user key must be XAES-256-GCM');
+  let raw: Uint8Array | null = null;
+  try {
+    raw = await decryptToBytesAuthenticated(protectedKey, stretched);
+    if (raw.length <= 64) throw new Error('Not a V2 COSE user key');
+    const unpadded = unpadBytes(raw);
+    const key = parseSymmetricCoseKey(unpadded);
+    if (key.alg !== ALG_XAES_256_GCM) {
+      throw new Error('V2 user key must be XAES-256-GCM');
+    }
+    return key;
+  } finally {
+    zeroize(stretched.encKey);
+    zeroize(stretched.macKey);
+    zeroize(stretched.raw);
+    if (raw) zeroize(raw);
   }
-  return key;
 }
 
 export function isV2SyncResponse(sync: SyncResponse): boolean {
@@ -736,7 +758,12 @@ export class V2Session {
       parseType7Bytes(keys.signatureKeyPair.wrappedSigningKey),
       this.userKey,
     );
-    const derivedVk = deriveVerifyingKeyFromSigningCoseKey(signingKeyBytes);
+    let derivedVk: ParsedVerifyingKey;
+    try {
+      derivedVk = deriveVerifyingKeyFromSigningCoseKey(signingKeyBytes);
+    } finally {
+      zeroize(signingKeyBytes);
+    }
     const publishedVk = parseVerifyingCoseKey(fromBase64(keys.signatureKeyPair.verifyingKey));
     if (
       derivedVk.alg !== publishedVk.alg ||
@@ -761,7 +788,12 @@ export class V2Session {
       parseType7Bytes(keys.publicKeyEncryptionKeyPair.wrappedPrivateKey),
       this.userKey,
     );
-    const derivedSpki = await deriveRsaSpkiFromPkcs8(privPkcs8);
+    let derivedSpki: Uint8Array;
+    try {
+      derivedSpki = await deriveRsaSpkiFromPkcs8(privPkcs8);
+    } finally {
+      zeroize(privPkcs8);
+    }
     if (toBase64(derivedSpki) !== keys.publicKeyEncryptionKeyPair.publicKey) {
       throw new Error('V2 RSA publicKey mismatch');
     }
@@ -845,9 +877,13 @@ export class V2Session {
     }
     if (wrappedCek.startsWith('2.')) {
       if ('alg' in itemKey) throw new Error('Type 2 wrapped_cek requires legacy CBC-HMAC item key');
-      const raw = await decryptToBytes(wrappedCek, itemKey);
-      if (raw.length <= 64) throw new Error('Expected padded COSE CEK');
-      return parseSymmetricCoseKey(unpadBytes(raw));
+      const raw = await decryptToBytesAuthenticated(wrappedCek, itemKey);
+      try {
+        if (raw.length <= 64) throw new Error('Expected padded COSE CEK');
+        return parseSymmetricCoseKey(unpadBytes(raw));
+      } finally {
+        zeroize(raw);
+      }
     }
     throw new Error('Unsupported wrapped_cek format');
   }
@@ -855,7 +891,11 @@ export class V2Session {
   async openCipherContent(raw: V2Cipher): Promise<V2ContentBlob> {
     if (!raw.key || !raw.data) throw new Error('Missing V2 cipher key or data');
     const itemKey = await this.unwrapItemKey(raw.key);
-    return this.openCipherContentWithKey(raw, itemKey);
+    try {
+      return await this.openCipherContentWithKey(raw, itemKey);
+    } finally {
+      zeroizeKey(itemKey);
+    }
   }
 
   private async openCipherContentWithKey(
@@ -872,37 +912,41 @@ export class V2Session {
       throw new Error('Invalid V2 cipher data envelope');
     }
     const cek = await this.unwrapCek(sealed.wrapped_cek, itemKey);
-    const { plaintext, header } = await decryptCoseEncrypt0(fromBase64(sealed.envelope), cek);
+    try {
+      const { plaintext, header } = await decryptCoseEncrypt0(fromBase64(sealed.envelope), cek);
 
-    const objNs = header.get(HDR_SAFE_OBJECT_NAMESPACE);
-    if (objNs !== undefined && objNs !== SAFE_OBJ_DATA_ENVELOPE) {
-      throw new Error('Invalid DataEnvelope object namespace');
-    }
-    const contentNs = header.get(HDR_SAFE_CONTENT_NAMESPACE);
-    if (contentNs !== undefined && contentNs !== SAFE_CONTENT_VAULT_ITEM) {
-      throw new Error('Invalid DataEnvelope content namespace');
-    }
-    if (header.get(HDR_CONTENT_TYPE) !== CONTENT_TYPE_PADDED_CBOR) {
-      throw new Error('Unsupported DataEnvelope content type');
-    }
+      const objNs = header.get(HDR_SAFE_OBJECT_NAMESPACE);
+      if (objNs !== SAFE_OBJ_DATA_ENVELOPE) {
+        throw new Error('Invalid DataEnvelope object namespace');
+      }
+      const contentNs = header.get(HDR_SAFE_CONTENT_NAMESPACE);
+      if (contentNs !== SAFE_CONTENT_VAULT_ITEM) {
+        throw new Error('Invalid DataEnvelope content namespace');
+      }
+      if (header.get(HDR_CONTENT_TYPE) !== CONTENT_TYPE_PADDED_CBOR) {
+        throw new Error('Unsupported DataEnvelope content type');
+      }
 
-    const unpadded = unpadBytes(plaintext);
-    const decoded = cborToPlain(cborDecode(unpadded)) as Record<string, unknown>;
-    if (decoded.version !== '1' || !decoded.content || typeof decoded.content !== 'object') {
-      throw new Error('Unsupported V2 VaultItem blob version');
+      const unpadded = unpadBytes(plaintext);
+      const decoded = cborToPlain(cborDecode(unpadded)) as Record<string, unknown>;
+      if (decoded.version !== '1' || !decoded.content || typeof decoded.content !== 'object') {
+        throw new Error('Unsupported V2 VaultItem blob version');
+      }
+      const c = decoded.content as Record<string, unknown>;
+      const { name, notes, typeData, fields, ...extra } = c;
+      return {
+        name: typeof name === 'string' ? name : '',
+        notes: typeof notes === 'string' ? notes : null,
+        typeData:
+          typeData && typeof typeData === 'object' && !Array.isArray(typeData)
+            ? (typeData as Record<string, unknown>)
+            : {},
+        fields: Array.isArray(fields) ? (fields as Array<Record<string, unknown>>) : [],
+        extra,
+      };
+    } finally {
+      zeroizeKey(cek);
     }
-    const c = decoded.content as Record<string, unknown>;
-    const { name, notes, typeData, fields, ...extra } = c;
-    return {
-      name: typeof name === 'string' ? name : '',
-      notes: typeof notes === 'string' ? notes : null,
-      typeData:
-        typeData && typeof typeData === 'object' && !Array.isArray(typeData)
-          ? (typeData as Record<string, unknown>)
-          : {},
-      fields: Array.isArray(fields) ? (fields as Array<Record<string, unknown>>) : [],
-      extra,
-    };
   }
 
   async sealCipherContent(
@@ -946,46 +990,51 @@ export class V2Session {
 
     // Fresh single-use AES-256-GCM CEK
     const cek = makeSymmetricKey(ALG_A256GCM);
-    const blobPlain: CborValue = {
-      version: '1',
-      content: {
-        ...content.extra,
-        name: content.name,
-        notes: content.notes,
-        typeData: content.typeData as CborValue,
-        fields: content.fields as CborValue,
-      },
-    };
-    const cborBytes = cborEncode(blobPlain);
-    const padded = padBytes(cborBytes, DATA_ENVELOPE_PADDING_SIZE);
+    try {
+      const blobPlain: CborValue = {
+        version: '1',
+        content: {
+          ...content.extra,
+          name: content.name,
+          notes: content.notes,
+          typeData: content.typeData as CborValue,
+          fields: content.fields as CborValue,
+        },
+      };
+      const cborBytes = cborEncode(blobPlain);
+      const padded = padBytes(cborBytes, DATA_ENVELOPE_PADDING_SIZE);
 
-    const envHdr = new Map<CborKey, CborValue>([
-      [HDR_KID, cek.keyId],
-      [HDR_CONTENT_TYPE, CONTENT_TYPE_PADDED_CBOR],
-      [HDR_SAFE_OBJECT_NAMESPACE, SAFE_OBJ_DATA_ENVELOPE],
-      [HDR_SAFE_CONTENT_NAMESPACE, SAFE_CONTENT_VAULT_ITEM],
-    ]);
-    const envelopeBytes = await encryptCoseEncrypt0(envHdr, padded, cek);
+      const envHdr = new Map<CborKey, CborValue>([
+        [HDR_KID, cek.keyId],
+        [HDR_CONTENT_TYPE, CONTENT_TYPE_PADDED_CBOR],
+        [HDR_SAFE_OBJECT_NAMESPACE, SAFE_OBJ_DATA_ENVELOPE],
+        [HDR_SAFE_CONTENT_NAMESPACE, SAFE_CONTENT_VAULT_ITEM],
+      ]);
+      const envelopeBytes = await encryptCoseEncrypt0(envHdr, padded, cek);
 
-    // Restrict CEK ops to Decrypt before wrapping (matching bitwarden-crypto DataEnvelope::seal)
-    const decryptOnlyCek: V2SymmetricKey = { ...cek, keyOps: [KEY_OP_DECRYPT] };
-    const cekHdr = new Map<CborKey, CborValue>([
-      [HDR_KID, itemKey.keyId],
-      [HDR_CONTENT_TYPE, COAP_COSE_KEY],
-    ]);
-    const wrappedCekBytes = await encryptCoseEncrypt0(
-      cekHdr,
-      encodeSymmetricCoseKey(decryptOnlyCek),
-      itemKey,
-    );
+      // Restrict CEK ops to Decrypt before wrapping (matching bitwarden-crypto DataEnvelope::seal)
+      const decryptOnlyCek: V2SymmetricKey = { ...cek, keyOps: [KEY_OP_DECRYPT] };
+      const cekHdr = new Map<CborKey, CborValue>([
+        [HDR_KID, itemKey.keyId],
+        [HDR_CONTENT_TYPE, COAP_COSE_KEY],
+      ]);
+      const wrappedCekBytes = await encryptCoseEncrypt0(
+        cekHdr,
+        encodeSymmetricCoseKey(decryptOnlyCek),
+        itemKey,
+      );
 
-    const data = JSON.stringify({
-      format_version: 1,
-      wrapped_cek: `7.${toBase64(wrappedCekBytes)}`,
-      envelope: toBase64(envelopeBytes),
-    });
-    if (data.length > 500_000) throw new Error('V2 cipher payload exceeds size limit');
-    return { key: wrappedKeyStr, data };
+      const data = JSON.stringify({
+        format_version: 1,
+        wrapped_cek: `7.${toBase64(wrappedCekBytes)}`,
+        envelope: toBase64(envelopeBytes),
+      });
+      if (data.length > 500_000) throw new Error('V2 cipher payload exceeds size limit');
+      return { key: wrappedKeyStr, data };
+    } finally {
+      zeroize(cek.keyBytes);
+      zeroize(itemKey.keyBytes);
+    }
   }
 
   async unwrapOrgKeys(sync: SyncResponse): Promise<Map<string, SymmetricCryptoKey>> {
@@ -993,22 +1042,29 @@ export class V2Session {
     const keys = sync.profile?.accountKeys;
     const orgs = (sync.profile?.organizations || []) as RawOrganization[];
     if (!keys || orgs.length === 0) return orgKeys;
+    let privPkcs8: Uint8Array | null = null;
     try {
-      const { plaintext: privPkcs8 } = await decryptCoseEncrypt0(
+      const res = await decryptCoseEncrypt0(
         parseType7Bytes(keys.publicKeyEncryptionKeyPair.wrappedPrivateKey),
         this.userKey,
       );
+      privPkcs8 = res.plaintext;
       for (const org of orgs) {
         if (!org.enabled || !org.key) continue;
+        let rawOrgKey: Uint8Array | null = null;
         try {
-          const rawOrgKey = await rsaDecrypt(org.key, privPkcs8);
+          rawOrgKey = await rsaDecrypt(org.key, privPkcs8);
           orgKeys.set(org.id, makeSymmetricKeyFromBytes(rawOrgKey));
         } catch {
           // skip inaccessible org
+        } finally {
+          if (rawOrgKey) zeroize(rawOrgKey);
         }
       }
     } catch {
       // ignore if private key unavailable
+    } finally {
+      if (privPkcs8) zeroize(privPkcs8);
     }
     return orgKeys;
   }
@@ -1069,8 +1125,8 @@ export class V2Session {
 
     const items: VaultItem[] = [];
     const trashedItems: VaultItem[] = [];
-    const dummyRing = orgKeys.size > 0
-      ? { userKey: makeSymmetricKeyFromBytes(new Uint8Array(64)), orgKeys }
+    const dummyRing: KeyRing | null = orgKeys.size > 0
+      ? { userKey: null, orgKeys }
       : null;
 
     for (const raw of sync.ciphers || []) {
@@ -1109,9 +1165,14 @@ export class V2Session {
         if (!item) {
           skippedItemsCount++;
           decryptWarnings.push('v2_cipher_unsupported_type');
+          zeroizeKey(itemKey);
           continue;
         }
         item.attachments = await decryptV2CipherAttachments(raw.attachments, itemKey);
+        if ((raw.attachments?.length ?? 0) > 0 && !('alg' in itemKey)) {
+          item.v2WebEditRequired = true;
+        }
+        zeroizeKey(itemKey);
         if (item.deletedDate) trashedItems.push(item);
         else items.push(item);
       } catch {
@@ -1289,10 +1350,13 @@ export function mergeItemIntoV2Content(
       const now = new Date().toISOString();
       if (oldPwd) {
         const hist = Array.isArray(next.extra.passwordHistory)
-          ? [...(next.extra.passwordHistory as unknown[])]
+          ? [...(next.extra.passwordHistory as Array<Record<string, unknown>>)]
           : [];
-        hist.unshift({ password: oldPwd, lastUsedDate: now });
-        next.extra.passwordHistory = hist;
+        const deduped = [
+          { password: oldPwd, lastUsedDate: now },
+          ...hist.filter((h) => asStr(h?.password) !== oldPwd),
+        ].slice(0, 5);
+        next.extra.passwordHistory = deduped;
       }
       next.typeData.passwordRevisionDate = now;
     }

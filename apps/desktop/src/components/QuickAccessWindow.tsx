@@ -22,18 +22,43 @@ interface QuickSnapshot {
 }
 const EMPTY: QuickSnapshot = {accountId: null, unlocked: false, biometricEnabled: false, items: []};
 
+export function formatQuickCopyStatus(
+  clearSecs: number,
+  L: (zh: string, en: string) => string,
+): string {
+  if (clearSecs > 0) {
+    return L(
+      `已复制，${clearSecs} 秒后清空剪贴板`,
+      `Copied. Clipboard clears in ${clearSecs} seconds.`,
+    );
+  }
+  return L('已复制', 'Copied.');
+}
+
 export const QuickAccessWindow: React.FC = () => {
   const { L } = useI18n();
   const [snapshot, setSnapshot] = useState(EMPTY);
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [clipboardClearSecs, setClipboardClearSecs] = useState<number>(30);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let version = 0;
+    const refreshPrefs = () => {
+      window.asterwarden
+        .getAppPrefs()
+        .then((prefs) => {
+          if (typeof prefs?.clipboardClearSecs === 'number') {
+            setClipboardClearSecs(prefs.clipboardClearSecs);
+          }
+        })
+        .catch(() => {});
+    };
     const syncLatest = async () => {
       const request = ++version;
+      refreshPrefs();
       try {
         const data = await window.asterwarden.invoke<QuickSnapshot>('quick_snapshot');
         if (request !== version) return;
@@ -52,6 +77,7 @@ export const QuickAccessWindow: React.FC = () => {
       if (event === 'quick_refresh' && !document.hidden) void syncLatest();
     });
     if (!document.hidden) void syncLatest();
+    else refreshPrefs();
     return () => { ++version; unsub(); stop(); };
   }, []);
 
@@ -75,8 +101,13 @@ export const QuickAccessWindow: React.FC = () => {
   const copy = async (item: QuickItem, field: 'primary' | 'username' | 'totp') => {
     if (item.reprompt) return window.asterwarden.showMainWindow(item.id);
     try {
-      await window.asterwarden.invoke('quick_copy', {accountId: snapshot.accountId, id: item.id, field});
-      setStatusMsg(L('已复制，30 秒后清空剪贴板', 'Copied. Clipboard clears in 30 seconds.'));
+      await window.asterwarden.invoke('quick_copy', {
+        accountId: snapshot.accountId,
+        id: item.id,
+        field,
+        clearSecs: clipboardClearSecs,
+      });
+      setStatusMsg(formatQuickCopyStatus(clipboardClearSecs, L));
       setTimeout(() => void window.asterwarden.hideQuickAccess(), 320);
     } catch {
       setStatusMsg(L('无法复制，请打开主窗口查看', 'Cannot copy. Open the main window.'));
