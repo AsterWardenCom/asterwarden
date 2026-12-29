@@ -51,10 +51,11 @@ const isAutoStartLaunch =
 
 function isAutoLaunchEnabled(): boolean {
   if (process.platform === 'win32') {
-    return (
-      app.getLoginItemSettings({ args: [AUTOSTART_FLAG] }).openAtLogin ||
-      app.getLoginItemSettings().openAtLogin
-    );
+    const withArgs = app.getLoginItemSettings({ args: [AUTOSTART_FLAG] });
+    if (withArgs.openAtLogin || withArgs.executableWillLaunchAtLogin) return true;
+    const base = app.getLoginItemSettings();
+    if (base.openAtLogin || base.executableWillLaunchAtLogin) return true;
+    return base.launchItems.some((item) => item.enabled);
   }
   return app.getLoginItemSettings().openAtLogin;
 }
@@ -68,8 +69,13 @@ function applyAutoLaunchSetting(enabled: boolean) {
       args: [AUTOSTART_FLAG],
     });
   } else {
+    app.setLoginItemSettings({ openAtLogin: false });
     app.setLoginItemSettings({ openAtLogin: false, name: 'Aster Warden' });
     if (process.platform === 'win32') {
+      app.setLoginItemSettings({
+        openAtLogin: false,
+        args: [AUTOSTART_FLAG],
+      });
       app.setLoginItemSettings({
         openAtLogin: false,
         name: 'Aster Warden',
@@ -1169,7 +1175,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('system:get-prefs', () => ({
     ...appPrefs,
     resolvedLocale: currentLocale(),
-    autoLaunch: isAutoLaunchEnabled(),
+    autoLaunch: app.isPackaged ? isAutoLaunchEnabled() : appPrefs.autoLaunch,
   }));
 
   ipcMain.handle('system:set-prefs', async (_ev, patch: Partial<typeof appPrefs>) => {
