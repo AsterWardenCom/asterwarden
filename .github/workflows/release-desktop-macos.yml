@@ -93,7 +93,7 @@ jobs:
           node --test apps/desktop/tests/updater.test.mjs
           node --test apps/desktop/tests/ipc-security.test.mjs
           npm --prefix apps/desktop run build
-          npm --prefix apps/desktop exec --no -- electron-builder --mac dmg --${MAC_ARCH} --publish never
+          (cd apps/desktop && npm exec --no -- electron-builder --mac dmg --${MAC_ARCH} --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

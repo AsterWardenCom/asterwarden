@@ -89,8 +89,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix apps/desktop run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm --prefix apps/desktop exec --no '--' electron-builder --win nsis portable --publish never
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location apps/desktop
+          try {
+            npm exec --no '--' electron-builder --win nsis portable --publish never
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
           Get-ChildItem apps/desktop/release/*.exe | Copy-Item -Destination release-artifacts/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

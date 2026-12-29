@@ -97,8 +97,8 @@ workflows:
           else
             export CSC_IDENTITY_AUTO_DISCOVERY="false"
           fi
-          env -u GH_TOKEN -u GITHUB_TOKEN -u ASTERWARDEN_UPDATE_SIGNING_KEY \
-            npm --prefix apps/desktop exec --no -- electron-builder --mac dmg --arm64 --publish never
+          (cd apps/desktop && env -u GH_TOKEN -u GITHUB_TOKEN -u ASTERWARDEN_UPDATE_SIGNING_KEY \
+            npm exec --no -- electron-builder --mac dmg --arm64 --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
           ls -lh release-artifacts
 
@@ -252,3 +252,94 @@ workflows:
               echo "Failed to push merged latest.json to main after 3 attempts."
               exit 1
             fi
+
+  macos-arm64-smoke:
+    name: "Smoke & VNC Test: macOS Apple Silicon (arm64, no secrets)"
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      node: 22
+
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $HOME/.npm
+
+    scripts:
+      - name: Install Rust toolchain (stable)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ -f "$HOME/.cargo/env" ]; then
+            source "$HOME/.cargo/env"
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            RUSTUP_VERSION="1.29.4"
+            RUSTUP_SHA256="217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8"
+            RUSTUP_INIT_TMP="$(mktemp /tmp/rustup-init-XXXXXX)"
+            trap 'rm -f "${RUSTUP_INIT_TMP:-}"' EXIT
+            curl --proto '=https' --tlsv1.2 -sSfL \
+              "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-apple-darwin/rustup-init" \
+              -o "${RUSTUP_INIT_TMP}"
+            echo "${RUSTUP_SHA256}  ${RUSTUP_INIT_TMP}" | shasum -a 256 -c -
+            chmod 0700 "${RUSTUP_INIT_TMP}"
+            "${RUSTUP_INIT_TMP}" -y --no-modify-path --profile minimal --default-toolchain stable
+            source "$HOME/.cargo/env"
+          fi
+          rustc --version
+          cargo --version
+
+      - name: Test & Build Rust macOS arm64 Engine & CLI
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+          cargo test --workspace --locked
+          cargo build --locked --release --features v2-create -p asterwarden-engine -p asterwarden-cli
+          chmod +x target/release/asterwarden-engine target/release/aw
+
+      - name: Build, Package & Smoke-Check macOS Desktop (.dmg)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          node scripts/product-version.mjs
+          node scripts/test-update-manifest.mjs
+          node --test packages/shared/tests/shared.test.mjs
+          node --test apps/desktop/tests/updater.test.mjs apps/desktop/tests/ipc-security.test.mjs apps/desktop/tests/phase2-desktop.test.mjs apps/desktop/tests/linux-compat.test.mjs
+          npm --prefix apps/extension run test
+          npm --prefix apps/extension run build
+          npm --prefix apps/desktop run build
+          export CSC_IDENTITY_AUTO_DISCOVERY="false"
+          (cd apps/desktop && npm exec --no -- electron-builder --mac dmg --arm64 --publish never)
+          mkdir -p release-artifacts
+          cp apps/desktop/release/*.dmg release-artifacts/
+
+          # Mount DMG, inspect bundled binaries, and stage .app on Desktop for optional VNC testing
+          DMG_PATH="$(ls release-artifacts/*.dmg | head -n 1)"
+          MOUNT_DIR="/tmp/aw-dmg-smoke"
+          mkdir -p "${MOUNT_DIR}"
+          hdiutil attach "${DMG_PATH}" -nobrowse -readonly -mountpoint "${MOUNT_DIR}"
+          trap 'hdiutil detach "${MOUNT_DIR}" -quiet || true' EXIT
+          APP_SRC="${MOUNT_DIR}/Aster Warden.app"
+          test -d "${APP_SRC}"
+          ENGINE_BIN="${APP_SRC}/Contents/Resources/asterwarden-engine"
+          CLI_BIN="${APP_SRC}/Contents/Resources/bin/aw"
+          test -x "${ENGINE_BIN}"
+          test -x "${CLI_BIN}"
+          file "${ENGINE_BIN}" | grep -q "arm64"
+          file "${CLI_BIN}" | grep -q "arm64"
+          otool -L "${ENGINE_BIN}" | tee /tmp/aw-engine-otool.txt
+          if grep -q "/opt/homebrew" /tmp/aw-engine-otool.txt; then
+            echo "ERROR: asterwarden-engine links against non-system Homebrew dylib!"
+            exit 1
+          fi
+          rm -rf "$HOME/Desktop/Aster Warden.app"
+          cp -R "${APP_SRC}" "$HOME/Desktop/Aster Warden.app"
+          xattr -dr com.apple.quarantine "$HOME/Desktop/Aster Warden.app" 2>/dev/null || true
+          echo "Smoke check passed! App staged at $HOME/Desktop/Aster Warden.app for VNC testing."
+
+    artifacts:
+      - release-artifacts/*.dmg

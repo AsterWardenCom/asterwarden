@@ -949,6 +949,11 @@ test('15. Root package-lock.json exists with workspace packages and CI uses stri
       `${name} must not run unpinned npx --yes electron-builder`,
     );
     assert.equal(
+      /npm\s+--prefix\s+apps\/desktop\s+exec\b[^\n]*electron-builder/.test(text),
+      false,
+      `${name} must cd into apps/desktop before calling npm exec electron-builder (npm --prefix exec runs from repo root)`,
+    );
+    assert.equal(
       /\bnpm\s+install\b/.test(text),
       false,
       `${name} must not fall back to unlocked npm install`,

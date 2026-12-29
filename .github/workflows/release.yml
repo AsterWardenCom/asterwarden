@@ -131,7 +131,7 @@ jobs:
           node --test apps/desktop/tests/updater.test.mjs
           node --test apps/desktop/tests/ipc-security.test.mjs
           npm --prefix apps/desktop run build
-          npm --prefix apps/desktop exec --no -- electron-builder --linux AppImage deb --publish never
+          (cd apps/desktop && npm exec --no -- electron-builder --linux AppImage deb --publish never)
           for f in apps/desktop/release/*.AppImage apps/desktop/release/*.deb; do
             [ -e "$f" ] && cp "$f" release-artifacts/
           done
@@ -254,8 +254,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix apps/desktop run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm --prefix apps/desktop exec --no '--' electron-builder --win nsis portable --publish never
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location apps/desktop
+          try {
+            npm exec --no '--' electron-builder --win nsis portable --publish never
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
           Get-ChildItem apps/desktop/release/*.exe | Copy-Item -Destination release-artifacts/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -309,7 +314,7 @@ jobs:
           node --test apps/desktop/tests/updater.test.mjs
           node --test apps/desktop/tests/ipc-security.test.mjs
           npm --prefix apps/desktop run build
-          npm --prefix apps/desktop exec --no -- electron-builder --mac dmg --arm64 --publish never
+          (cd apps/desktop && npm exec --no -- electron-builder --mac dmg --arm64 --publish never)
           cp apps/desktop/release/*.dmg release-artifacts/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
