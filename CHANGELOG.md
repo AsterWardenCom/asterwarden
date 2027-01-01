@@ -2,6 +2,16 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.12] - 2027-01-01
+
+### Added
+- **Bitwarden-Style Browser Extension Field Detection (`field-detector.ts`)**: Added two-tier username/login qualification (handling two-step logins without a password box present, Chinese/CJK/English login prompts, and identifiers such as `fm-login-id`), external `<label for>` / ancestor `<label>` / `aria-labelledby` / nearby-label extraction, open Shadow DOM traversal, scored `findFormPair` (skipping CAPTCHA, search, newsletter, and country dial-code boxes), revealed password (`type="text"` / `-webkit-text-security`) detection, and formless SPA login capture.
+- **Hardened `all_frames: true` Subframe Autofill**: Enabled `all_frames: true` for `content.js` (keeping `passkey-main.js` top-frame-only) with strict `isValidAutofillFrameSender` validation that scopes subframe credential matching and filling strictly to the iframe's own verified HTTPS/localhost `sender.url` so cross-site iframes never receive top-level credentials while legitimate embedded login iframes (e.g., SSO / Alibaba / Taobao / Aliyun) work seamlessly.
+
+### Fixed
+- **Orphaned Inline Autofill Icon After Login / SPA Navigation**: Added active overlay lifecycle cleanup on fill completion, form/SPA submission, focus shift (`focusout` / unrelated `focusin`), `Escape`, `popstate` / `hashchange` / `pagehide` / `visibilitychange`, plus a scoped `MutationObserver` & URL/visibility watcher so the inline icon never lingers on logged-in or navigated SPA pages.
+- **Inline Autofill Trigger Icon Polish**: Removed the drop `box-shadow` from the in-page autofill button for a cleaner flat appearance inside web inputs.
+
 ## [1.3.11] - 2026-12-29
 
 ### Added

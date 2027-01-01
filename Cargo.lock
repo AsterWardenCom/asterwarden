@@ -193,7 +193,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "asterwarden-cli"
-version = "1.3.11"
+version = "1.3.12"
 dependencies = [
  "anyhow",
  "asterwarden-core",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "asterwarden-core"
-version = "1.3.11"
+version = "1.3.12"
 dependencies = [
  "aes 0.8.4",
  "argon2 0.5.3",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "asterwarden-engine"
-version = "1.3.11"
+version = "1.3.12"
 dependencies = [
  "anyhow",
  "arboard",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "asterwarden-ipc"
-version = "1.3.11"
+version = "1.3.12"
 dependencies = [
  "asterwarden-core",
  "base64 0.22.1",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "asterwarden-mobile-ffi"
-version = "1.3.11"
+version = "1.3.12"
 dependencies = [
  "asterwarden-core",
  "base64 0.22.1",
