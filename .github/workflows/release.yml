@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag version (e.g. v1.3.12)'
+        description: 'Release tag version (e.g. v1.3.13)'
         required: true
-        default: 'v1.3.12'
+        default: 'v1.3.13'
       prerelease:
         description: 'Mark as pre-release'
         type: boolean

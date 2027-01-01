@@ -888,7 +888,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         placeholder={
                           selectedProvider === 3
                             ? L('轻触 YubiKey 输入 OTP...', 'Touch your YubiKey to enter OTP...')
-                            : L('输入 6 位两步验证码 / 邮箱验证码', 'Enter 6-digit 2FA or email code')
+                            : challenge.kind === 'new_device' || selectedProvider === 1
+                              ? L('输入 6-8 位邮箱验证码', 'Enter 6-8 digit email code')
+                              : L('输入 6 位验证码', 'Enter 6-digit code')
                         }
                         className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0e141f] border border-slate-200 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                       />

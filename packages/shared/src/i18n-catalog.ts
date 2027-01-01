@@ -10002,5 +10002,21 @@ export const EXTRA_TRANSLATIONS: Record<string, Partial<Record<ExtraLocale, stri
     "es": "Este elemento está protegido con reconfirmación de contraseña maestra. Verifica tu contraseña maestra primero.",
     "fr": "Cet élément est protégé par la reconfirmation du mot de passe maître. Vérifiez d'abord votre mot de passe maître.",
     "de": "Dieser Eintrag ist durch die Master-Passwort-Abfrage geschützt. Bestätige zuerst dein Master-Passwort."
+  },
+  "Enter 6-digit code": {
+    "zh-TW": "輸入 6 位驗證碼",
+    "ja": "6 桁の認証コードを入力",
+    "ko": "6자리 인증 코드 입력",
+    "es": "Introduce el código de 6 dígitos",
+    "fr": "Saisissez le code à 6 chiffres",
+    "de": "6-stelligen Code eingeben"
+  },
+  "Enter 6-8 digit email code": {
+    "zh-TW": "輸入 6-8 位信箱驗證碼",
+    "ja": "6〜8 桁のメール認証コードを入力",
+    "ko": "6~8자리 이메일 인증 코드 입력",
+    "es": "Introduce el código de correo de 6-8 dígitos",
+    "fr": "Saisissez le code e-mail à 6–8 chiffres",
+    "de": "6–8-stelligen E-Mail-Code eingeben"
   }
 };

@@ -1312,7 +1312,7 @@ describe('EXT-L01 · Unified isValidContentSender & hardened all_frames autofill
       expect((legitSubframeRes.data as { matches: Array<{ id: string }> }).matches.length).toBeGreaterThan(0);
     }
 
-    // Valid top-frame sender succeeds on CONTENT_GET_MATCHES
+    // Valid top-frame sender succeeds on CONTENT_GET_MATCHES (including same-origin SPA pushState path/query changes)
     const validRes = await sw.handleMessage(
       { type: 'CONTENT_GET_MATCHES' },
       {
@@ -1323,6 +1323,17 @@ describe('EXT-L01 · Unified isValidContentSender & hardened all_frames autofill
       } as unknown as chrome.runtime.MessageSender
     );
     expect(validRes.ok).toBe(true);
+
+    const spaPasskeyRes = await sw.handleMessage(
+      { type: 'CONTENT_PASSKEY_QUERY', payload: { rpId: 'google.com', allowCredentialIds: [] } },
+      {
+        id: chrome.runtime.id,
+        frameId: 0,
+        url: 'https://accounts.google.com/v3/signin/identifier',
+        tab: { id: 1, url: 'https://accounts.google.com/v3/signin/challenge/pk?TL=abc' },
+      } as unknown as chrome.runtime.MessageSender
+    );
+    expect(spaPasskeyRes.ok).toBe(true);
   });
 });
 

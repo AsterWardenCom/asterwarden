@@ -1194,12 +1194,24 @@ function isSameOriginUrl(url: string | undefined, expectedOrigin: string): boole
 
 function isValidContentSender(sender: chrome.runtime.MessageSender): boolean {
   const pageUrl = sender.tab?.url;
-  return Boolean(
-    sender.id === chrome.runtime.id &&
-      pageUrl &&
-      sender.frameId === 0 &&
-      sender.url === pageUrl
-  );
+  const frameUrl = sender.url;
+  if (
+    sender.id !== chrome.runtime.id ||
+    !pageUrl ||
+    !frameUrl ||
+    sender.frameId !== 0 ||
+    sender.origin === 'null'
+  ) {
+    return false;
+  }
+  if (!isAllowedWebFrameUrl(pageUrl) || !isAllowedWebFrameUrl(frameUrl)) {
+    return false;
+  }
+  try {
+    return new URL(frameUrl).origin === new URL(pageUrl).origin;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1217,7 +1229,11 @@ function isValidAutofillFrameSender(sender: chrome.runtime.MessageSender): boole
   if (!isAllowedWebFrameUrl(tabUrl) || !isAllowedWebFrameUrl(frameUrl)) return false;
   if (sender.origin === 'null') return false;
   if (sender.frameId === 0) {
-    return frameUrl === tabUrl;
+    try {
+      return new URL(frameUrl!).origin === new URL(tabUrl!).origin;
+    } catch {
+      return false;
+    }
   }
   return true;
 }

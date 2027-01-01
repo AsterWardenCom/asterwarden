@@ -2,11 +2,19 @@
 
 All notable changes to **Aster Warden** will be documented in this file.
 
+## [1.3.13] - 2027-01-01
+
+### Fixed
+- **Google & Hybrid-Transport Passkey Sign-In**: Removed the overly eager `transports` pre-filter in `passkey-main.ts` so `allowCredentials` tagged with `transports: ["hybrid"]` always query the unlocked Aster Warden vault first and only fall back to OS/hardware authenticators when no stored credential matches (preserving hardware-only fallback when locked).
+- **SPA Top-Frame Passkey Validation & Bridge Handshake**: Relaxed top-frame `isValidContentSender` / `isValidAutofillFrameSender` checks to strict same-origin matching (preventing false rejections during SPA `pushState`/hash transitions while still blocking cross-origin and subframe spoofing), ordered `content.js` ahead of `passkey-main.js` in `manifest.json`, and added `AW_PASSKEY_PORT_READY` ACK + single retry on `MessageChannel` startup.
+- **Inline Autofill Popover Viewport & Scroll Optimization**: Switched the inline autofill dropdown to viewport-clamped `position: fixed` with automatic short-iframe height adaptation, scrollable password-generator placement when matches exist, isolated wheel scrolling (`overscroll-behavior: contain`), and scrollbar interaction fixes inside closed Shadow DOM.
+- **2FA Verification Code Placeholder Clarity**: Separated Authenticator (TOTP) vs Email / New Device 2FA input placeholders across Desktop, Extension, and Android (`Enter 6-digit code` for TOTP vs `Enter 6-8 digit email code` for Email/New Device) with synchronized 8-language i18n.
+
 ## [1.3.12] - 2027-01-01
 
 ### Added
 - **Bitwarden-Style Browser Extension Field Detection (`field-detector.ts`)**: Added two-tier username/login qualification (handling two-step logins without a password box present, Chinese/CJK/English login prompts, and identifiers such as `fm-login-id`), external `<label for>` / ancestor `<label>` / `aria-labelledby` / nearby-label extraction, open Shadow DOM traversal, scored `findFormPair` (skipping CAPTCHA, search, newsletter, and country dial-code boxes), revealed password (`type="text"` / `-webkit-text-security`) detection, and formless SPA login capture.
-- **Hardened `all_frames: true` Subframe Autofill**: Enabled `all_frames: true` for `content.js` (keeping `passkey-main.js` top-frame-only) with strict `isValidAutofillFrameSender` validation that scopes subframe credential matching and filling strictly to the iframe's own verified HTTPS/localhost `sender.url` so cross-site iframes never receive top-level credentials while legitimate embedded login iframes (e.g., SSO / Alibaba / Taobao / Aliyun) work seamlessly.
+- **Hardened `all_frames: true` Subframe Autofill**: Enabled `all_frames: true` for `content.js` (keeping `passkey-main.js` top-frame-only) with strict `isValidAutofillFrameSender` validation that scopes subframe credential matching and filling strictly to the iframe's own verified HTTPS/localhost `sender.url` so cross-site iframes never receive top-level credentials while legitimate embedded login iframes (e.g., SSO and portal login widgets) work seamlessly.
 
 ### Fixed
 - **Orphaned Inline Autofill Icon After Login / SPA Navigation**: Added active overlay lifecycle cleanup on fill completion, form/SPA submission, focus shift (`focusout` / unrelated `focusin`), `Escape`, `popstate` / `hashchange` / `pagehide` / `visibilitychange`, plus a scoped `MutationObserver` & URL/visibility watcher so the inline icon never lingers on logged-in or navigated SPA pages.

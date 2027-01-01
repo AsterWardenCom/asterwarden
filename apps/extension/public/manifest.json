@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Aster Warden",
   "short_name": "Aster Warden",
-  "version": "1.3.12",
+  "version": "1.3.13",
   "homepage_url": "https://www.asterwarden.com",
   "description": "Zero-knowledge, end-to-end encrypted password & passkey manager fully compatible with Bitwarden and Vaultwarden.",
   "icons": {
@@ -43,16 +43,16 @@
   "content_scripts": [
     {
       "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
       "js": ["passkey-main.js"],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": false
-    },
-    {
-      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
-      "js": ["content.js"],
-      "run_at": "document_start",
-      "all_frames": true
     }
   ],
   "commands": {

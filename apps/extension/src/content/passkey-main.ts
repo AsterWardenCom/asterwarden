@@ -353,13 +353,27 @@ const initAsterWardenPasskeyMain = (() => {
     // transferred once to `autofill.ts`. Page scripts cannot intercept, spoof, or eavesdrop on it.
     const pendingRequests = new Map<string, (msg: Record<string, unknown>) => void>();
     let bridgePort: MessagePort | null = null;
+    let bridgeAcked = false;
+    let bridgeAckWaiters: Array<() => void> = [];
 
-    if (SnapMessageChannel && snapPortPostMessage && snapWindowPostMessage && pageOrigin && pageOrigin !== 'null') {
+    function establishBridgePort(): void {
+      if (!(SnapMessageChannel && snapPortPostMessage && snapWindowPostMessage && pageOrigin && pageOrigin !== 'null')) {
+        return;
+      }
       const channel = new SnapMessageChannel();
       bridgePort = channel.port1;
+      bridgeAcked = false;
       const onPortMessage = (ev: MessageEvent) => {
         const msg = (getMsgData ? getMsgData.call(ev) : ev.data) as Record<string, unknown> | null;
-        if (!msg || typeof msg.requestId !== 'string') return;
+        if (!msg) return;
+        if (msg.type === 'AW_PASSKEY_PORT_READY') {
+          bridgeAcked = true;
+          const waiters = bridgeAckWaiters;
+          bridgeAckWaiters = [];
+          for (const w of waiters) w();
+          return;
+        }
+        if (typeof msg.requestId !== 'string') return;
         const resolver = pendingRequests.get(msg.requestId);
         if (resolver) {
           resolver(msg);
@@ -373,6 +387,8 @@ const initAsterWardenPasskeyMain = (() => {
       }
       snapWindowPostMessage({ type: 'AW_PASSKEY_PORT_INIT' }, pageOrigin, [channel.port2]);
     }
+
+    establishBridgePort();
 
     function nextRequestId(prefix: string): string {
       if (snapRandomUUID) {
@@ -554,41 +570,86 @@ const initAsterWardenPasskeyMain = (() => {
           return;
         }
 
-        const cleanup = () => {
-          pendingRequests.delete(requestId);
-          if (signal && snapAbortRemoveListener) {
-            snapAbortRemoveListener.call(signal, 'abort', onAbort);
-          } else {
-            signal?.removeEventListener('abort', onAbort);
+        const sendOverPort = () => {
+          if (!bridgePort || !snapPortPostMessage) {
+            resolve(fallbackValue);
+            return;
           }
-          snapClearTimeout(timer);
+          if (signal?.aborted) {
+            resolve(cancelValue);
+            return;
+          }
+
+          const cleanup = () => {
+            pendingRequests.delete(requestId);
+            if (signal && snapAbortRemoveListener) {
+              snapAbortRemoveListener.call(signal, 'abort', onAbort);
+            } else {
+              signal?.removeEventListener('abort', onAbort);
+            }
+            snapClearTimeout(timer);
+          };
+
+          const onAbort = () => {
+            cleanup();
+            resolve(cancelValue);
+          };
+
+          const onReply = (msg: Record<string, unknown>) => {
+            if (msg.type !== expectedResponseType || msg.requestId !== requestId) return;
+            cleanup();
+            resolve(parseResponse(msg));
+          };
+
+          // Allow up to 5 minutes so users have plenty of time to unlock a locked vault
+          const timer = snapSetTimeout(() => {
+            cleanup();
+            resolve(fallbackValue);
+          }, 300_000);
+
+          pendingRequests.set(requestId, onReply);
+          if (signal && snapAbortAddListener) {
+            snapAbortAddListener.call(signal, 'abort', onAbort);
+          } else {
+            signal?.addEventListener('abort', onAbort);
+          }
+
+          snapPortPostMessage.call(bridgePort, payload);
         };
 
-        const onAbort = () => {
-          cleanup();
-          resolve(cancelValue);
-        };
-
-        const onReply = (msg: Record<string, unknown>) => {
-          if (msg.type !== expectedResponseType || msg.requestId !== requestId) return;
-          cleanup();
-          resolve(parseResponse(msg));
-        };
-
-        // Allow up to 5 minutes so users have plenty of time to unlock a locked vault
-        const timer = snapSetTimeout(() => {
-          cleanup();
-          resolve(fallbackValue);
-        }, 300_000);
-
-        pendingRequests.set(requestId, onReply);
-        if (signal && snapAbortAddListener) {
-          snapAbortAddListener.call(signal, 'abort', onAbort);
-        } else {
-          signal?.addEventListener('abort', onAbort);
+        if (bridgeAcked) {
+          sendOverPort();
+          return;
         }
 
-        snapPortPostMessage.call(bridgePort, payload);
+        // If `content.js` had not attached its handshake listener yet when `document_start` fired,
+        // wait briefly for the initial ACK or retry handshake once before sending.
+        let dispatched = false;
+        const proceed = () => {
+          if (dispatched) return;
+          dispatched = true;
+          snapClearTimeout(retryTimer);
+          sendOverPort();
+        };
+        bridgeAckWaiters.push(proceed);
+        const retryTimer = snapSetTimeout(() => {
+          if (bridgeAcked || dispatched) {
+            proceed();
+            return;
+          }
+          establishBridgePort();
+          bridgeAckWaiters.push(proceed);
+          snapSetTimeout(() => {
+            if (!dispatched) {
+              dispatched = true;
+              if (bridgeAcked) {
+                sendOverPort();
+              } else {
+                resolve(fallbackValue);
+              }
+            }
+          }, 180);
+        }, 40);
       });
     }
 
@@ -642,7 +703,8 @@ const initAsterWardenPasskeyMain = (() => {
 
     function requestAsterWardenPasskey(
       publicKey: PublicKeyCredentialRequestOptions,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      hardwareOnlyHint = false
     ): Promise<
       | { action: 'signed'; assertion: Parameters<typeof buildPublicKeyCredential>[0] }
       | { action: 'fallback' }
@@ -663,6 +725,7 @@ const initAsterWardenPasskeyMain = (() => {
           rpId: publicKey.rpId || pageHostname,
           challengeB64Url: bytesToBase64Url(publicKey.challenge),
           allowCredentialIds,
+          hardwareOnlyHint,
           origin: pageOrigin,
           crossOrigin: win.top !== win,
         },
@@ -689,24 +752,28 @@ const initAsterWardenPasskeyMain = (() => {
         return originalGet(options);
       }
 
-      // Per W3C WebAuthn & Bitwarden: if every allowCredentials entry specifies ONLY
-      // non-internal transports (e.g. usb/nfc/ble hardware key), fall back to native browser.
+      // Check vault first even when allowCredentials lists only `hybrid` or non-internal transports
+      // (Google & other RPs frequently tag synced/mobile passkeys with `transports: ["hybrid"]`).
+      // Only hint hardware-only when every entry specifies strictly physical transports (no internal/hybrid),
+      // so a locked vault won't nag YubiKey users while an unlocked vault still signs any stored credentialId.
       const allowCreds = options.publicKey.allowCredentials || [];
-      if (
+      const hardwareOnlyHint =
         allowCreds.length > 0 &&
         snapArrayEvery.call(
           allowCreds,
           (c: PublicKeyCredentialDescriptor) =>
             SnapArrayIsArray(c.transports) &&
             c.transports.length > 0 &&
-            !snapArrayIncludes.call(c.transports, 'internal')
-        )
-      ) {
-        return originalGet(options);
-      }
+            !snapArrayIncludes.call(c.transports, 'internal') &&
+            !snapArrayIncludes.call(c.transports, 'hybrid')
+        );
 
       try {
-        const result = await requestAsterWardenPasskey(options.publicKey, options.signal);
+        const result = await requestAsterWardenPasskey(
+          options.publicKey,
+          options.signal,
+          hardwareOnlyHint
+        );
         if (result.action === 'signed') {
           return buildPublicKeyCredential(result.assertion);
         }

@@ -710,7 +710,9 @@ export function AuthView({
                     placeholder={
                       selectedProvider === TwoFactorProviderType.YubiKey
                         ? L('请轻触 YubiKey...', 'Touch your YubiKey...')
-                        : L('输入 6-8 位验证码', 'Enter 6-8 digit code')
+                        : challenge.kind === 'new_device' || selectedProvider === TwoFactorProviderType.Email
+                          ? L('输入 6-8 位邮箱验证码', 'Enter 6-8 digit email code')
+                          : L('输入 6 位验证码', 'Enter 6-digit code')
                     }
                     className="w-full px-3.5 py-2.5 text-center font-mono-code text-base tracking-[0.2em] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                   />

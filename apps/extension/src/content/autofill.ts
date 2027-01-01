@@ -57,6 +57,7 @@ let asterWardenContentInitialized = false;
   let activeUrl = window.location.href;
   let triggerHost: HTMLDivElement | null = null;
   let popoverHost: HTMLDivElement | null = null;
+  let popoverCard: HTMLDivElement | null = null;
   let bannerHost: HTMLDivElement | null = null;
   let lastFilledPassword = '';
   let lastPromptedPairKey = '';
@@ -270,6 +271,7 @@ let asterWardenContentInitialized = false;
   function closePopover(): void {
     removeEl(popoverHost);
     popoverHost = null;
+    popoverCard = null;
     if (!triggerHost) stopOverlayWatcher();
   }
 
@@ -282,10 +284,62 @@ let asterWardenContentInitialized = false;
   function clearOverlayUI(): void {
     removeEl(popoverHost);
     popoverHost = null;
+    popoverCard = null;
     removeEl(triggerHost);
     triggerHost = null;
     activeInput = null;
     stopOverlayWatcher();
+  }
+
+  function positionPopover(input: HTMLInputElement): void {
+    if (!popoverHost) return;
+    const rect = input.getBoundingClientRect();
+    const vw =
+      typeof window.innerWidth === 'number' && window.innerWidth > 0
+        ? window.innerWidth
+        : document.documentElement?.clientWidth || 1280;
+    const vh =
+      typeof window.innerHeight === 'number' && window.innerHeight > 0
+        ? window.innerHeight
+        : document.documentElement?.clientHeight || 800;
+
+    const margin = 6;
+    const desiredWidth = Math.max(240, Math.min(340, rect.width));
+    const width = Math.min(desiredWidth, Math.max(180, vw - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+
+    const spaceBelow = vh - rect.bottom - margin - 4;
+    const spaceAbove = rect.top - margin - 4;
+    const MIN_COMFORT_HEIGHT = 145;
+
+    popoverHost.style.position = 'fixed';
+    popoverHost.style.left = `${left}px`;
+    popoverHost.style.width = `${width}px`;
+
+    let maxHeight: number;
+    if (spaceBelow >= MIN_COMFORT_HEIGHT) {
+      popoverHost.style.top = `${Math.max(margin, rect.bottom + 6)}px`;
+      popoverHost.style.bottom = '';
+      maxHeight = Math.min(280, Math.floor(spaceBelow));
+    } else if (spaceAbove >= MIN_COMFORT_HEIGHT) {
+      popoverHost.style.top = '';
+      popoverHost.style.bottom = `${Math.max(margin, vh - rect.top + 6)}px`;
+      maxHeight = Math.min(280, Math.floor(spaceAbove));
+    } else if (vh >= MIN_COMFORT_HEIGHT + margin * 2) {
+      // Short embedded iframe (e.g. Aliyun/SSO ~180-240px tall): anchor inside the iframe viewport
+      // instead of crushing the list into a tiny strip above/below the input.
+      const topPos = Math.max(margin, Math.min(rect.bottom + 4, vh - MIN_COMFORT_HEIGHT - margin));
+      popoverHost.style.top = `${topPos}px`;
+      popoverHost.style.bottom = '';
+      maxHeight = Math.min(280, Math.floor(vh - topPos - margin));
+    } else {
+      popoverHost.style.top = `${margin}px`;
+      popoverHost.style.bottom = '';
+      maxHeight = Math.max(76, Math.floor(vh - margin * 2));
+    }
+    if (popoverCard) {
+      popoverCard.style.maxHeight = `${maxHeight}px`;
+    }
   }
 
   function reconcileActiveOverlay(): void {
@@ -310,9 +364,7 @@ let asterWardenContentInitialized = false;
     }
     positionTrigger(activeInput);
     if (popoverHost) {
-      const rect = activeInput.getBoundingClientRect();
-      popoverHost.style.top = `${window.scrollY + rect.bottom + 6}px`;
-      popoverHost.style.left = `${window.scrollX + rect.left}px`;
+      positionPopover(activeInput);
     }
   }
 
@@ -433,13 +485,9 @@ let asterWardenContentInitialized = false;
     cachedState = res.data;
 
     closePopover();
-    const rect = input.getBoundingClientRect();
     const host = document.createElement('div');
-    host.style.position = 'absolute';
+    host.style.position = 'fixed';
     host.style.zIndex = '2147483647';
-    host.style.top = `${window.scrollY + rect.bottom + 6}px`;
-    host.style.left = `${window.scrollX + rect.left}px`;
-    host.style.width = `${Math.max(272, Math.min(340, rect.width))}px`;
 
     const shadow = host.attachShadow({ mode: 'closed' });
     const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -448,6 +496,9 @@ let asterWardenContentInitialized = false;
     style.textContent = `
       * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", sans-serif; }
       .card {
+        display: flex;
+        flex-direction: column;
+        max-height: 260px;
         background: ${isDark ? '#191D26' : '#FFFFFF'};
         color: ${isDark ? '#F1F5F9' : '#0F172A'};
         border: 1px solid ${isDark ? '#2B3242' : '#E2E8F0'};
@@ -458,19 +509,31 @@ let asterWardenContentInitialized = false;
       }
       @keyframes awPop { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
       .header {
+        flex-shrink: 0;
         display: flex; align-items: center; justify-content: space-between;
-        padding: 8px 12px;
+        padding: 7px 12px;
         font-size: 11px; font-weight: 600;
         color: ${isDark ? '#94A3B8' : '#64748B'};
         background: ${isDark ? '#141820' : '#F8FAFC'};
         border-bottom: 1px solid ${isDark ? '#252B39' : '#EEF2F6'};
       }
       .brand { display: flex; align-items: center; gap: 6px; }
-      .list { max-height: 220px; overflow-y: auto; padding: 4px; }
+      .list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: ${isDark ? '#3B4559 transparent' : '#CBD5E1 transparent'};
+        padding: 4px;
+      }
+      .list::-webkit-scrollbar { width: 5px; }
+      .list::-webkit-scrollbar-thumb { background: ${isDark ? '#3B4559' : '#CBD5E1'}; border-radius: 99px; }
+      .list::-webkit-scrollbar-track { background: transparent; }
       .row {
         width: 100%; border: none; background: transparent; color: inherit;
         display: flex; align-items: center; gap: 10px;
-        padding: 8px 9px; border-radius: 10px;
+        padding: 7px 9px; border-radius: 10px;
         text-align: left; cursor: pointer; transition: background 120ms ease;
       }
       .row:hover { background: ${isDark ? '#242B3A' : '#F1F5F9'}; }
@@ -495,6 +558,7 @@ let asterWardenContentInitialized = false;
       }
       .action-btn:hover { background: #0052D6; }
       .gen-row {
+        flex-shrink: 0;
         width: 100%; border: none; background: transparent; color: #0A66FF;
         display: flex; align-items: center; justify-content: space-between;
         padding: 9px 12px; font-size: 12px; font-weight: 600;
@@ -526,6 +590,9 @@ let asterWardenContentInitialized = false;
       </div>
     `;
 
+    const body = document.createElement('div');
+    body.className = 'list';
+
     if (res.data.status !== 'unlocked') {
       const box = document.createElement('div');
       box.className = 'empty';
@@ -538,18 +605,15 @@ let asterWardenContentInitialized = false;
         sendMsg({ type: 'CONTENT_OPEN_POPUP' });
         closePopover();
       });
-      card.appendChild(box);
+      body.appendChild(box);
     } else if (displayMatches.length === 0) {
       const box = document.createElement('div');
       box.className = 'empty';
       box.textContent = isTotpMode
         ? '当前网站暂无配置一次性密码 (TOTP) 的账号'
         : '当前网站暂无已保存账号';
-      card.appendChild(box);
+      body.appendChild(box);
     } else {
-      const list = document.createElement('div');
-      list.className = 'list';
-
       displayMatches.forEach((m: InlineMatchSummary) => {
         const row = document.createElement('button');
         row.type = 'button';
@@ -574,14 +638,15 @@ let asterWardenContentInitialized = false;
             performFill(fillRes.data, input);
           }
         });
-        list.appendChild(row);
+        body.appendChild(row);
       });
-      card.appendChild(list);
     }
 
-    // 1Password-style Suggest Strong Password on password/signup fields (never on TOTP fields)
+    // 1Password-style Suggest Strong Password on password/signup fields (never on TOTP fields).
+    // Placed inside the scrollable body when matches exist so tight iframes never crush the account list.
+    let genBtn: HTMLButtonElement | null = null;
     if (!isTotpMode && (isPasswordInput(input) || isNewPasswordInput(input))) {
-      const genBtn = document.createElement('button');
+      genBtn = document.createElement('button');
       genBtn.type = 'button';
       genBtn.className = 'gen-row';
       genBtn.innerHTML = `<span>✨ 生成并填入强密码</span><span style="opacity:.7;font-size:11px">20 位</span>`;
@@ -595,13 +660,27 @@ let asterWardenContentInitialized = false;
         showInlineToast('已生成并填入强密码（已同步复制到剪贴板）');
         closePopover();
       });
-      card.appendChild(genBtn);
     }
+
+    if (genBtn && displayMatches.length > 0 && !isNewPasswordInput(input)) {
+      body.appendChild(genBtn);
+      card.appendChild(body);
+    } else {
+      card.appendChild(body);
+      if (genBtn) card.appendChild(genBtn);
+    }
+
+    card.addEventListener('wheel', (e) => {
+      e.stopPropagation();
+    }, { passive: true });
 
     shadow.appendChild(style);
     shadow.appendChild(card);
     document.documentElement.appendChild(host);
     popoverHost = host;
+    popoverCard = card;
+    positionPopover(input);
+    startOverlayWatcher();
   }
 
   function showInlineToast(message: string): void {
@@ -806,9 +885,16 @@ let asterWardenContentInitialized = false;
     'mousedown',
     (e) => {
       const target = getComposedEventTarget(e);
-      if (target !== activeInput) {
-        closePopover();
+      if (
+        target === activeInput ||
+        target === popoverHost ||
+        target === triggerHost ||
+        e.target === popoverHost ||
+        e.target === triggerHost
+      ) {
+        return;
       }
+      closePopover();
     },
     true
   );
@@ -1883,6 +1969,10 @@ let asterWardenContentInitialized = false;
     }
 
     if (queryRes.data.status === 'locked') {
+      if (msg.hardwareOnlyHint) {
+        reply({ action: 'fallback' });
+        return;
+      }
       showPasskeyUnlockModal({
         rpId,
         allowCredentialIds,
@@ -1932,6 +2022,11 @@ let asterWardenContentInitialized = false;
       port.onmessage = (portEv) => {
         void handlePasskeyPortMessage(portEv);
       };
+    }
+    try {
+      port.postMessage({ type: 'AW_PASSKEY_PORT_READY' });
+    } catch {
+      // ignore if port already closed
     }
   };
   if (isTopFrame) {

@@ -898,7 +898,15 @@ fun AuthScreen(
                     OutlinedTextField(
                         value = otpCode,
                         onValueChange = { otpCode = it; error = null },
-                        label = { Text(i18n.l("输入 6 位验证码", "Enter verification code")) },
+                        label = {
+                            Text(
+                                if (newDeviceMessage != null || selectedProvider == 1) {
+                                    i18n.l("输入 6-8 位邮箱验证码", "Enter 6-8 digit email code")
+                                } else {
+                                    i18n.l("输入 6 位验证码", "Enter 6-digit code")
+                                }
+                            )
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitLogin() }),
                         singleLine = true,
