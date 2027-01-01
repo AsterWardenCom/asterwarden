@@ -9,6 +9,7 @@
  */
 
 import { normalizeServerKey, resolveEndpoints } from '../core/api';
+import { getBaseDomain } from '../core/psl';
 import {
   DesktopAccountHint,
   PopupSyncStatus,
@@ -32,6 +33,15 @@ const LAST_USER_ACTIVITY_KEY = 'aw_last_user_activity_at';
 const LAST_DESKTOP_SYNC_KEY = 'aw_last_desktop_sync_state';
 const DESKTOP_NATIVE_HOST = 'com.asterwarden.desktop';
 const IMMEDIATE_LOCK_FALLBACK_MINUTES = 1;
+const TRACKED_SUBFRAME_TTL_MS = 10 * 60 * 1000;
+
+interface TrackedAutofillFrame {
+  frameId: number;
+  url: string;
+  updatedAt: number;
+}
+
+const lastActiveAutofillFrameByTab = new Map<number, TrackedAutofillFrame>();
 
 interface ObservedDesktopState {
   identity: string;
@@ -1090,12 +1100,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
   });
 
   chrome.tabs?.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url) {
+      lastActiveAutofillFrameByTab.delete(tabId);
+    }
     if (changeInfo.url || changeInfo.status === 'complete') {
       updateBadgeForTab(tabId, tab.url);
     }
   });
 
   chrome.tabs?.onRemoved.addListener((tabId) => {
+    lastActiveAutofillFrameByTab.delete(tabId);
     for (const [id, sess] of pendingWebAuthnSessions.entries()) {
       if (sess.tabId === tabId) {
         pendingWebAuthnSessions.delete(id);
@@ -1113,13 +1127,60 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
     if (command === 'autofill_current') {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id || !tab.url) return;
-      const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
+      const target = await resolveActiveTabAutofillTarget(tab.id, tab.url);
+      if (!target) return;
+      const { status, matches } = await engine.getMatchSummariesForUrl(target.url);
       if (status === 'unlocked' && matches.length > 0) {
-        const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
-        chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
+        const payload = await engine.getFillPayloadForUrl(matches[0].id, target.url, false);
+        await sendAutofillMessageToTab(tab.id, tab.url, matches[0].id, {
+          type: 'PERFORM_AUTOFILL',
+          payload,
+        });
       }
     }
   });
+}
+
+function isAllowedWebFrameUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isSameSiteUrl(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  try {
+    const hostA = new URL(a).hostname.toLowerCase();
+    const hostB = new URL(b).hostname.toLowerCase();
+    if (hostA === hostB) return true;
+    const baseA = getBaseDomain(hostA);
+    const baseB = getBaseDomain(hostB);
+    return Boolean(baseA && baseB && baseA === baseB);
+  } catch {
+    return false;
+  }
+}
+
+function isHostBlocked(url: string, blockedDomains: string[]): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return blockedDomains.some(
+      (d) => host === d.toLowerCase() || host.endsWith(`.${d.toLowerCase()}`)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isSameOriginUrl(url: string | undefined, expectedOrigin: string): boolean {
@@ -1139,6 +1200,93 @@ function isValidContentSender(sender: chrome.runtime.MessageSender): boolean {
       sender.frameId === 0 &&
       sender.url === pageUrl
   );
+}
+
+/**
+ * Hardened sender validation for autofill content scripts running in `all_frames: true`.
+ * - Top-frame senders MUST match `sender.url === sender.tab.url`
+ * - Subframe senders MUST have a valid `https:` (or localhost) `sender.url` and non-opaque origin,
+ *   and callers MUST always scope credentials strictly to `sender.url` (never `sender.tab.url`)!
+ */
+function isValidAutofillFrameSender(sender: chrome.runtime.MessageSender): boolean {
+  const tabUrl = sender.tab?.url;
+  const frameUrl = sender.url;
+  if (sender.id !== chrome.runtime.id) return false;
+  if (typeof sender.tab?.id !== 'number') return false;
+  if (typeof sender.frameId !== 'number' || sender.frameId < 0) return false;
+  if (!isAllowedWebFrameUrl(tabUrl) || !isAllowedWebFrameUrl(frameUrl)) return false;
+  if (sender.origin === 'null') return false;
+  if (sender.frameId === 0) {
+    return frameUrl === tabUrl;
+  }
+  return true;
+}
+
+function getTrackedSubframe(tabId: number): TrackedAutofillFrame | null {
+  const tracked = lastActiveAutofillFrameByTab.get(tabId);
+  if (!tracked) return null;
+  if (Date.now() - tracked.updatedAt > TRACKED_SUBFRAME_TTL_MS || !isAllowedWebFrameUrl(tracked.url)) {
+    lastActiveAutofillFrameByTab.delete(tabId);
+    return null;
+  }
+  return tracked;
+}
+
+async function resolveActiveTabAutofillTarget(
+  tabId: number,
+  tabUrl: string
+): Promise<{ frameId: number; url: string } | null> {
+  const tracked = getTrackedSubframe(tabId);
+  if (tracked && tracked.frameId > 0) {
+    const subMatches = await engine.getMatchSummariesForUrl(tracked.url);
+    if (subMatches.status === 'unlocked' && subMatches.matches.length > 0) {
+      return { frameId: tracked.frameId, url: tracked.url };
+    }
+  }
+  return { frameId: 0, url: tabUrl };
+}
+
+async function sendAutofillMessageToTab(
+  tabId: number,
+  tabUrl: string,
+  itemId: string | null,
+  message: Record<string, unknown>
+): Promise<boolean> {
+  const tracked = getTrackedSubframe(tabId);
+  // 1. If a subframe was actively focused and matches the target item or same-site tab, try it first
+  if (tracked && tracked.frameId > 0) {
+    let subframeAuthorized = isSameSiteUrl(tracked.url, tabUrl);
+    if (!subframeAuthorized && itemId) {
+      try {
+        await engine.getFillPayloadForUrl(itemId, tracked.url, false);
+        subframeAuthorized = true;
+      } catch {
+        subframeAuthorized = false;
+      }
+    }
+    if (subframeAuthorized) {
+      try {
+        const subRes = (await chrome.tabs.sendMessage(tabId, message, {
+          frameId: tracked.frameId,
+        })) as { ok?: boolean } | undefined;
+        if (subRes?.ok) return true;
+      } catch {
+        // fall through to top frame
+      }
+    }
+  }
+
+  // 2. Always try top frame (frameId: 0)
+  try {
+    const topRes = (await chrome.tabs.sendMessage(tabId, message, { frameId: 0 })) as
+      | { ok?: boolean }
+      | undefined;
+    if (topRes?.ok) return true;
+  } catch {
+    // ignore if frame not ready
+  }
+
+  return false;
 }
 
 async function isAllowedDesktopWebAuthnOrigin(origin: string): Promise<boolean> {
@@ -1180,20 +1328,26 @@ async function handleMessage(
   try {
     switch (msg.type) {
       case 'CONTENT_GET_MATCHES': {
-        if (!isValidContentSender(sender)) {
+        if (!isValidAutofillFrameSender(sender)) {
           return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
         }
-        const pageUrl = sender.tab!.url!;
-        const { status, matches, settings } = await engine.getMatchSummariesForUrl(pageUrl);
-        let isBlocked = false;
-        try {
-          const host = new URL(pageUrl).hostname.toLowerCase();
-          isBlocked = (settings.blockedDomains || []).some(
-            (d) => host === d.toLowerCase() || host.endsWith(`.${d.toLowerCase()}`)
-          );
-        } catch {
-          // ignore
+        // Always scope credentials to the frame's own verified URL (never leak top-tab credentials to a cross-site iframe!)
+        const frameUrl = sender.url!;
+        const tabUrl = sender.tab!.url!;
+        if (typeof sender.tab?.id === 'number' && typeof sender.frameId === 'number') {
+          if (sender.frameId > 0) {
+            lastActiveAutofillFrameByTab.set(sender.tab.id, {
+              frameId: sender.frameId,
+              url: frameUrl,
+              updatedAt: Date.now(),
+            });
+          } else {
+            lastActiveAutofillFrameByTab.delete(sender.tab.id);
+          }
         }
+        const { status, matches, settings } = await engine.getMatchSummariesForUrl(frameUrl);
+        const blocked = settings.blockedDomains || [];
+        const isBlocked = isHostBlocked(frameUrl, blocked) || isHostBlocked(tabUrl, blocked);
         return {
           ok: true,
           data: {
@@ -1206,16 +1360,22 @@ async function handleMessage(
       }
 
       case 'CONTENT_REQUEST_FILL': {
-        if (!isValidContentSender(sender)) {
+        if (!isValidAutofillFrameSender(sender)) {
           return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
         }
-        const pageUrl = sender.tab!.url!;
-        const payload = await engine.getFillPayloadForUrl(msg.payload.itemId, pageUrl, false);
+        const frameUrl = sender.url!;
+        const tabUrl = sender.tab!.url!;
+        const settings = await engine.getSettings();
+        const blocked = settings.blockedDomains || [];
+        if (isHostBlocked(frameUrl, blocked) || isHostBlocked(tabUrl, blocked)) {
+          return { ok: false, error: '当前域名已禁用自动填充' };
+        }
+        const payload = await engine.getFillPayloadForUrl(msg.payload.itemId, frameUrl, false);
         return { ok: true, data: payload };
       }
 
       case 'CONTENT_OPEN_POPUP': {
-        if (!isValidContentSender(sender)) {
+        if (!isValidAutofillFrameSender(sender)) {
           return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
         }
         if (chrome.action.openPopup) {
@@ -1225,7 +1385,7 @@ async function handleMessage(
       }
 
       case 'CONTENT_COPY_SECRET': {
-        if (!isValidContentSender(sender)) {
+        if (!isValidAutofillFrameSender(sender)) {
           return { ok: false, error: '安全拒绝：无效的内容脚本来源' };
         }
         const settings = await engine.getSettings();
@@ -1357,8 +1517,8 @@ async function handleMessage(
       }
 
       case 'SAVE_CAPTURED_LOGIN': {
-        // Allowed from content script ONLY when user explicitly clicked "Save" in Shadow DOM banner
-        // Strictly require valid top-frame content sender and sender.tab.url (never trust msg.payload.url)
+        // Allowed from content script ONLY when user explicitly clicked "Save" in Shadow DOM banner.
+        // Strictly require valid top-frame content sender and sender.tab.url (never trust msg.payload.url).
         if (!isValidContentSender(sender)) {
           return { ok: false, error: '安全拒绝：缺少有效的标签页来源' };
         }
@@ -1876,14 +2036,14 @@ async function handleMessage(
         }
         const targetItem = detail.item;
         if (targetItem?.card) {
-          await chrome.tabs.sendMessage(tab.id, {
+          await sendAutofillMessageToTab(tab.id, tab.url, null, {
             type: 'PERFORM_CARD_AUTOFILL',
             payload: { name: targetItem.name, ...targetItem.card },
           });
           return { ok: true, data: { name: targetItem.name, username: '', password: '' } };
         }
         if (targetItem?.identity) {
-          await chrome.tabs.sendMessage(tab.id, {
+          await sendAutofillMessageToTab(tab.id, tab.url, null, {
             type: 'PERFORM_IDENTITY_AUTOFILL',
             payload: { name: targetItem.name, ...targetItem.identity },
           });
@@ -1891,7 +2051,10 @@ async function handleMessage(
         }
         // User explicitly clicked Autofill from the trusted popup UI
         const payload = await engine.getFillPayloadForUrl(msg.payload.itemId, tab.url, true);
-        await chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload });
+        await sendAutofillMessageToTab(tab.id, tab.url, msg.payload.itemId, {
+          type: 'PERFORM_AUTOFILL',
+          payload,
+        });
         return { ok: true, data: payload };
       }
 
@@ -1941,16 +2104,25 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id) {
   chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
     if (!tab?.id || !tab.url) return;
     if (info.menuItemId === 'aw-fill-login') {
-      const { status, matches } = await engine.getMatchSummariesForUrl(tab.url);
+      const target = await resolveActiveTabAutofillTarget(tab.id, tab.url);
+      const targetUrl = target?.url || tab.url;
+      const { status, matches } = await engine.getMatchSummariesForUrl(targetUrl);
       if (status === 'unlocked' && matches.length > 0) {
-        const payload = await engine.getFillPayloadForUrl(matches[0].id, tab.url, false);
-        chrome.tabs.sendMessage(tab.id, { type: 'PERFORM_AUTOFILL', payload }).catch(() => {});
+        const payload = await engine.getFillPayloadForUrl(matches[0].id, targetUrl, false);
+        await sendAutofillMessageToTab(tab.id, tab.url, matches[0].id, {
+          type: 'PERFORM_AUTOFILL',
+          payload,
+        });
       } else {
         chrome.tabs
-          .sendMessage(tab.id, {
-            type: 'AW_SHOW_TOAST',
-            message: status === 'unlocked' ? '当前网站暂无匹配账号' : '请先解锁 Aster Warden',
-          })
+          .sendMessage(
+            tab.id,
+            {
+              type: 'AW_SHOW_TOAST',
+              message: status === 'unlocked' ? '当前网站暂无匹配账号' : '请先解锁 Aster Warden',
+            },
+            { frameId: 0 }
+          )
           .catch(() => {});
       }
     } else if (info.menuItemId === 'aw-block-domain') {
@@ -1983,6 +2155,7 @@ export {
   hasPendingClipboardClear,
   isAllowedDesktopWebAuthnOrigin,
   isSameOriginUrl,
+  isValidAutofillFrameSender,
   isValidContentSender,
   pendingWebAuthnSessions,
   reconcileDesktopSync,

@@ -160,9 +160,15 @@ export function isElementVisible(
     } else if (hit !== el && !el.contains(hit)) {
       const isExcluded = Boolean(opts?.excludedHosts?.has(hit as HTMLElement));
       const rootNode = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
-      const isShadowHost =
-        rootNode && 'host' in rootNode && (rootNode as ShadowRoot).host === hit;
-      if (!isExcluded && !isShadowHost) {
+      const isShadowHost = Boolean(
+        rootNode && 'host' in rootNode && (rootNode as ShadowRoot).host === hit
+      );
+      if (isShadowHost && rootNode && typeof (rootNode as ShadowRoot).elementFromPoint === 'function') {
+        const innerHit = (rootNode as ShadowRoot).elementFromPoint(cx, cy);
+        if (innerHit && innerHit !== el && !el.contains(innerHit)) {
+          return false;
+        }
+      } else if (!isExcluded && !isShadowHost) {
         return false;
       }
     }

@@ -1170,18 +1170,14 @@ describe('EXT-M07 · Content inline password generator (20 chars + symbols) & cl
 // EXT-L01: Unified isValidContentSender across all content-script handlers
 // ============================================================================
 
-describe('EXT-L01 · Unified isValidContentSender rejects spoofed/subframe/mismatched senders', () => {
-  it('blocks non-top-frame, wrong extension ID, missing tab.url, and mismatched sender.url on all content handlers', async () => {
+describe('EXT-L01 · Unified isValidContentSender & hardened all_frames autofill sender checks', () => {
+  it('blocks non-top-frame on passkey handlers and blocks spoofed/mismatched/opaque senders on all content handlers', async () => {
     vi.resetModules();
     installMockChromeEnv();
     const sw = await import('../src/background/service-worker');
     await sw.engine.startDemo();
 
-    const contentMessages = [
-      { type: 'CONTENT_GET_MATCHES' },
-      { type: 'CONTENT_REQUEST_FILL', payload: { itemId: 'demo-github' } },
-      { type: 'CONTENT_OPEN_POPUP' },
-      { type: 'CONTENT_COPY_SECRET' },
+    const topFrameOnlyMessages = [
       { type: 'CONTENT_PASSKEY_QUERY', payload: { rpId: 'github.com', allowCredentialIds: [] } },
       {
         type: 'CONTENT_PASSKEY_SIGN',
@@ -1209,14 +1205,14 @@ describe('EXT-L01 · Unified isValidContentSender rejects spoofed/subframe/misma
       { type: 'CONTENT_PASSKEY_UNLOCK_DESKTOP' },
     ] as const;
 
-    const badSenders = [
-      // Subframe (frameId !== 0)
-      {
-        id: chrome.runtime.id,
-        frameId: 1,
-        url: 'https://github.com/login',
-        tab: { id: 1, url: 'https://github.com/login' },
-      },
+    const autofillFrameMessages = [
+      { type: 'CONTENT_GET_MATCHES' },
+      { type: 'CONTENT_REQUEST_FILL', payload: { itemId: 'demo-github' } },
+      { type: 'CONTENT_OPEN_POPUP' },
+      { type: 'CONTENT_COPY_SECRET' },
+    ] as const;
+
+    const universalBadSenders = [
       // Wrong extension ID
       {
         id: 'other-extension-id',
@@ -1224,7 +1220,7 @@ describe('EXT-L01 · Unified isValidContentSender rejects spoofed/subframe/misma
         url: 'https://github.com/login',
         tab: { id: 1, url: 'https://github.com/login' },
       },
-      // Mismatched sender.url vs sender.tab.url
+      // Mismatched top-frame sender.url vs sender.tab.url
       {
         id: chrome.runtime.id,
         frameId: 0,
@@ -1237,16 +1233,83 @@ describe('EXT-L01 · Unified isValidContentSender rejects spoofed/subframe/misma
         frameId: 0,
         url: 'https://github.com/login',
       },
+      // Opaque sandboxed subframe
+      {
+        id: chrome.runtime.id,
+        frameId: 2,
+        origin: 'null',
+        url: 'https://github.com/login',
+        tab: { id: 1, url: 'https://github.com/login' },
+      },
+      // Non-HTTPS / data: subframe
+      {
+        id: chrome.runtime.id,
+        frameId: 2,
+        url: 'about:blank',
+        tab: { id: 1, url: 'https://github.com/login' },
+      },
     ];
 
-    for (const msg of contentMessages) {
-      for (const badSender of badSenders) {
+    // Passkey messages strictly reject ANY subframe (frameId !== 0) as well as universal bad senders
+    const subframeSender = {
+      id: chrome.runtime.id,
+      frameId: 1,
+      url: 'https://github.com/login',
+      tab: { id: 1, url: 'https://github.com/login' },
+    };
+    for (const msg of topFrameOnlyMessages) {
+      for (const badSender of [subframeSender, ...universalBadSenders]) {
         const res = await sw.handleMessage(
           msg as never,
           badSender as unknown as chrome.runtime.MessageSender
         );
         expect(res.ok).toBe(false);
       }
+    }
+
+    // Autofill messages reject all universal bad senders
+    for (const msg of autofillFrameMessages) {
+      for (const badSender of universalBadSenders) {
+        const res = await sw.handleMessage(
+          msg as never,
+          badSender as unknown as chrome.runtime.MessageSender
+        );
+        expect(res.ok).toBe(false);
+      }
+    }
+
+    // Cross-site subframe embedded on github.com MUST NEVER receive github.com matches or credentials!
+    const crossSiteIframeSender = {
+      id: chrome.runtime.id,
+      frameId: 3,
+      url: 'https://evil.example/ad-frame',
+      tab: { id: 1, url: 'https://github.com/login' },
+    } as unknown as chrome.runtime.MessageSender;
+
+    const evilMatches = await sw.handleMessage({ type: 'CONTENT_GET_MATCHES' }, crossSiteIframeSender);
+    expect(evilMatches.ok).toBe(true);
+    if (evilMatches.ok) {
+      expect((evilMatches.data as { matches: unknown[] }).matches).toEqual([]);
+    }
+    const evilFill = await sw.handleMessage(
+      { type: 'CONTENT_REQUEST_FILL', payload: { itemId: 'demo-github' } },
+      crossSiteIframeSender
+    );
+    expect(evilFill.ok).toBe(false);
+
+    // Legitimate same-domain login subframe (e.g., signin.github.com / passport iframe) matches its own URL
+    const legitSubframeRes = await sw.handleMessage(
+      { type: 'CONTENT_GET_MATCHES' },
+      {
+        id: chrome.runtime.id,
+        frameId: 1,
+        url: 'https://github.com/login',
+        tab: { id: 1, url: 'https://docs.github.com/' },
+      } as unknown as chrome.runtime.MessageSender
+    );
+    expect(legitSubframeRes.ok).toBe(true);
+    if (legitSubframeRes.ok) {
+      expect((legitSubframeRes.data as { matches: Array<{ id: string }> }).matches.length).toBeGreaterThan(0);
     }
 
     // Valid top-frame sender succeeds on CONTENT_GET_MATCHES

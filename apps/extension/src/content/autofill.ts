@@ -22,6 +22,19 @@ import {
   RuntimeResponse,
 } from '../shared/messages';
 import { isElementVisible } from './visibility';
+import {
+  collectInputsDeep,
+  findFormPair as detectFormPair,
+  findSegmentedOtpGroup as detectSegmentedOtpGroup,
+  getComposedEventTarget,
+  getDeepActiveElement,
+  isLoginRelevantInput as detectLoginRelevantInput,
+  isNewPasswordInput as detectNewPasswordInput,
+  isPasswordInput as detectPasswordInput,
+  isTotpInput as detectTotpInput,
+  rememberPasswordInput,
+  scoreUsernameInput,
+} from './field-detector';
 import { detectOsFromNavigator, getDesktopBiometricLabel } from '../shared/platform';
 
 const INLINE_PASSWORD_OPTIONS: PasswordOptions = {
@@ -41,14 +54,21 @@ let asterWardenContentInitialized = false;
   asterWardenContentInitialized = true;
 
   let activeInput: HTMLInputElement | null = null;
+  let activeUrl = window.location.href;
   let triggerHost: HTMLDivElement | null = null;
   let popoverHost: HTMLDivElement | null = null;
   let bannerHost: HTMLDivElement | null = null;
   let lastFilledPassword = '';
+  let lastPromptedPairKey = '';
+  let lastTypedUsername: { value: string; origin: string; ts: number } | null = null;
   let cachedState: ContentMatchesResult | null = null;
+  let overlayObserver: MutationObserver | null = null;
+  let overlayCheckTimer: number | null = null;
+  let overlayRafPending = false;
+  const isTopFrame = !window.top || window === window.top;
 
   // Relay top-level HTTPS Desktop Passkey Bridge messages on exact `/webauthn-connector.html` to Background Service Worker
-  if (window.location.pathname === '/webauthn-connector.html') {
+  if (isTopFrame && window.location.pathname === '/webauthn-connector.html') {
     window.addEventListener('message', (ev) => {
       if (ev.source !== window || ev.origin !== window.location.origin) return;
       const msg = ev.data;
@@ -123,85 +143,23 @@ let asterWardenContentInitialized = false;
   }
 
   function isPasswordInput(el: HTMLInputElement): boolean {
-    return el.type === 'password';
+    return detectPasswordInput(el, isVisible);
   }
 
   function isNewPasswordInput(el: HTMLInputElement): boolean {
-    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-    const hint = `${el.name} ${el.id} ${el.placeholder}`.toLowerCase();
-    return (
-      ac === 'new-password' ||
-      (el.type === 'password' && /(new|confirm|signup|register|create|新密码|确认密码)/.test(hint))
-    );
+    return detectNewPasswordInput(el, isVisible);
   }
 
   function findSegmentedOtpGroup(el: HTMLInputElement): HTMLInputElement[] | null {
-    if (el.maxLength !== 1) return null;
-    const container = el.form || el.parentElement?.parentElement || el.parentElement;
-    if (!container) return null;
-    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>('input')).filter(
-      (i) =>
-        !i.disabled &&
-        !i.readOnly &&
-        isVisible(i) &&
-        i.maxLength === 1 &&
-        ['text', 'tel', 'number', 'password', ''].includes(i.type)
-    );
-    if (boxes.length >= 6 && boxes.length <= 8 && boxes.includes(el)) {
-      return boxes;
-    }
-    return null;
+    return detectSegmentedOtpGroup(el, isVisible);
   }
 
   function isTotpInput(el: HTMLInputElement): boolean {
-    if (el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'submit' || el.type === 'email' || el.type === 'search') {
-      return false;
-    }
-    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-    if (ac === 'one-time-code') return true;
-    if (findSegmentedOtpGroup(el)) return true;
-
-    if (!['text', 'tel', 'number', ''].includes(el.type)) return false;
-    const hint = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-    if (/(captcha|图形|图片|phone|mobile|zip|postal|card|cvv|year|month|day|search|email|user)/.test(hint)) {
-      return false;
-    }
-    if (/(totp|2fa|two.?factor|otp|one.?time|auth.?code|verif(y|ication).?code|security.?code|mfa|passcode|dynamic.?code|6.?digit|验证码|动态码|令牌|两步验证|二次验证)/.test(hint)) {
-      return true;
-    }
-    if (
-      (el.inputMode === 'numeric' || el.maxLength === 6) &&
-      /(code|token|pin|码)/.test(hint)
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  function isUsernameInput(el: HTMLInputElement): boolean {
-    if (el.type === 'password' || el.type === 'hidden' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'submit' || el.type === 'search') {
-      return false;
-    }
-    if (isTotpInput(el)) return false;
-    if (!['text', 'email', 'tel', ''].includes(el.type)) return false;
-    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-    if (ac === 'username' || ac === 'email') return true;
-    const hint = `${el.name} ${el.id} ${el.placeholder} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-    return /(user|email|mail|login|account|phone|mobile|账号|邮箱|用户名|手机)/.test(hint);
+    return detectTotpInput(el, isVisible);
   }
 
   function isLoginRelevantInput(el: EventTarget | null): el is HTMLInputElement {
-    if (!(el instanceof HTMLInputElement)) return false;
-    if (el.disabled || el.readOnly || !isVisible(el)) return false;
-    if (isTotpInput(el)) return true;
-    if (isPasswordInput(el)) return true;
-    if (isUsernameInput(el)) {
-      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-      if (ac === 'username' || ac === 'email') return true;
-      const scope = el.form || document;
-      return Boolean(scope.querySelector('input[type="password"]'));
-    }
-    return false;
+    return detectLoginRelevantInput(el, isVisible);
   }
 
   function setNativeValue(input: HTMLInputElement, value: string): void {
@@ -224,35 +182,7 @@ let asterWardenContentInitialized = false;
     userInput: HTMLInputElement | null;
     passInput: HTMLInputElement | null;
   } {
-    const root: ParentNode = anchor?.form || document;
-    const inputs = Array.from(root.querySelectorAll('input')).filter(
-      (i): i is HTMLInputElement => !i.disabled && !i.readOnly && isVisible(i)
-    );
-
-    let passInput: HTMLInputElement | null = null;
-    if (anchor && isPasswordInput(anchor)) {
-      passInput = anchor;
-    } else {
-      passInput = inputs.find((i) => isPasswordInput(i)) || null;
-    }
-
-    let userInput: HTMLInputElement | null = null;
-    if (anchor && !isPasswordInput(anchor)) {
-      userInput = anchor;
-    } else if (passInput) {
-      const passIdx = inputs.indexOf(passInput);
-      // Prefer closest username/email input appearing before password input
-      for (let i = passIdx - 1; i >= 0; i--) {
-        if (isUsernameInput(inputs[i]) || inputs[i].type === 'text' || inputs[i].type === 'email') {
-          userInput = inputs[i];
-          break;
-        }
-      }
-    } else {
-      userInput = inputs.find((i) => isUsernameInput(i)) || null;
-    }
-
-    return { userInput, passInput };
+    return detectFormPair(anchor, isVisible);
   }
 
   function fillTotpInput(input: HTMLInputElement, code: string): boolean {
@@ -283,20 +213,18 @@ let asterWardenContentInitialized = false;
       }
       fillTotpInput(targetInput, payload.totp);
       showInlineToast(`已填入「${payload.name}」一次性验证码`);
-      closePopover();
+      clearOverlayUI();
       return true;
     }
 
     const { userInput, passInput } = findFormPair(targetInput);
     if (!userInput && !passInput) {
       // Fallback: if page only has a visible TOTP input (e.g., 2FA step triggered from popup)
-      const totpField = Array.from(document.querySelectorAll<HTMLInputElement>('input')).find(
-        (i) => !i.disabled && !i.readOnly && isVisible(i) && isTotpInput(i)
-      );
+      const totpField = collectInputsDeep(document, isVisible).find((i) => isTotpInput(i));
       if (totpField && payload.totp) {
         fillTotpInput(totpField, payload.totp);
         showInlineToast(`已填入「${payload.name}」一次性验证码`);
-        closePopover();
+        clearOverlayUI();
         return true;
       }
       return false;
@@ -317,7 +245,7 @@ let asterWardenContentInitialized = false;
     } else {
       showInlineToast(`已通过 Aster Warden 填充「${payload.name}」`);
     }
-    closePopover();
+    clearOverlayUI();
     return true;
   }
 
@@ -327,14 +255,100 @@ let asterWardenContentInitialized = false;
     el?.remove();
   }
 
+  function stopOverlayWatcher(): void {
+    if (overlayObserver) {
+      overlayObserver.disconnect();
+      overlayObserver = null;
+    }
+    if (overlayCheckTimer !== null) {
+      window.clearInterval(overlayCheckTimer);
+      overlayCheckTimer = null;
+    }
+    overlayRafPending = false;
+  }
+
   function closePopover(): void {
     removeEl(popoverHost);
     popoverHost = null;
+    if (!triggerHost) stopOverlayWatcher();
   }
 
   function removeTrigger(): void {
     removeEl(triggerHost);
     triggerHost = null;
+    if (!popoverHost) stopOverlayWatcher();
+  }
+
+  function clearOverlayUI(): void {
+    removeEl(popoverHost);
+    popoverHost = null;
+    removeEl(triggerHost);
+    triggerHost = null;
+    activeInput = null;
+    stopOverlayWatcher();
+  }
+
+  function reconcileActiveOverlay(): void {
+    if (!triggerHost && !popoverHost) {
+      stopOverlayWatcher();
+      return;
+    }
+    // SPA navigation (pushState / replaceState / route change) immediately dismisses stale icon
+    if (window.location.href !== activeUrl) {
+      clearOverlayUI();
+      return;
+    }
+    if (
+      !activeInput ||
+      activeInput.isConnected === false ||
+      activeInput.disabled ||
+      activeInput.readOnly ||
+      !isVisible(activeInput)
+    ) {
+      clearOverlayUI();
+      return;
+    }
+    positionTrigger(activeInput);
+    if (popoverHost) {
+      const rect = activeInput.getBoundingClientRect();
+      popoverHost.style.top = `${window.scrollY + rect.bottom + 6}px`;
+      popoverHost.style.left = `${window.scrollX + rect.left}px`;
+    }
+  }
+
+  function startOverlayWatcher(): void {
+    if (
+      !overlayObserver &&
+      typeof MutationObserver !== 'undefined' &&
+      document.documentElement &&
+      typeof Node !== 'undefined' &&
+      document.documentElement instanceof Node
+    ) {
+      overlayObserver = new MutationObserver(() => {
+        if (overlayRafPending) return;
+        overlayRafPending = true;
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            overlayRafPending = false;
+            reconcileActiveOverlay();
+          });
+        } else {
+          overlayRafPending = false;
+          reconcileActiveOverlay();
+        }
+      });
+      overlayObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'disabled', 'readonly'],
+      });
+    }
+    if (overlayCheckTimer === null && typeof window.setInterval === 'function') {
+      overlayCheckTimer = window.setInterval(() => {
+        reconcileActiveOverlay();
+      }, 350);
+    }
   }
 
   function positionTrigger(input: HTMLInputElement): void {
@@ -372,8 +386,8 @@ let asterWardenContentInitialized = false;
       width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px;
       background: linear-gradient(135deg, #288BFF, #0A58E5);
       display: flex; align-items: center; justify-content: center;
-      cursor: pointer; box-shadow: 0 1px 4px rgba(10,102,255,0.35);
-      transition: transform 140ms ease, box-shadow 140ms ease;
+      cursor: pointer; box-shadow: none;
+      transition: transform 140ms ease;
     `;
     btn.innerHTML = `
       <svg width="14" height="14" viewBox="0 0 64 64" fill="none">
@@ -400,7 +414,9 @@ let asterWardenContentInitialized = false;
     shadow.appendChild(btn);
     document.documentElement.appendChild(host);
     triggerHost = host;
+    activeUrl = window.location.href;
     positionTrigger(input);
+    startOverlayWatcher();
   }
 
   function escapeHtml(str: string): string {
@@ -678,18 +694,110 @@ let asterWardenContentInitialized = false;
 
   // --- Event Listeners ---
 
+  const SUBMIT_BUTTON_TEXT_RE =
+    /(?:登录|登陆|立即登录|确认登录|注册|继续|提交|sign\s*in|log\s*in|sign\s*up|register|submit|continue|ログイン|로그인)/i;
+
+  function maybeOfferSaveLogin(anchor?: HTMLInputElement | null, container?: ParentNode | null): void {
+    clearOverlayUI();
+    if (!cachedState || cachedState.status !== 'unlocked' || !cachedState.saveLoginPrompt) return;
+
+    const searchRoot: ParentNode = container || anchor?.form || document;
+    const inputs = collectInputsDeep(searchRoot, isVisible);
+    const passInput =
+      (anchor && isPasswordInput(anchor) ? anchor : null) ||
+      inputs.find((i) => isPasswordInput(i) && Boolean(i.value)) ||
+      null;
+    if (!passInput || !passInput.value || passInput.value === lastFilledPassword) return;
+
+    const { userInput } = findFormPair(passInput);
+    let username = userInput?.value?.trim() || '';
+    if (
+      !username &&
+      lastTypedUsername &&
+      lastTypedUsername.origin === window.location.origin &&
+      Date.now() - lastTypedUsername.ts <= 5 * 60 * 1000
+    ) {
+      username = lastTypedUsername.value;
+    }
+    if (!username) return;
+
+    const pairKey = `${window.location.origin}::${username}::${passInput.value.length}`;
+    if (pairKey === lastPromptedPairKey) return;
+    lastPromptedPairKey = pairKey;
+    lastTypedUsername = null;
+    showSaveLoginBanner(username, passInput.value);
+  }
+
+  document.addEventListener(
+    'input',
+    (e) => {
+      const target = getComposedEventTarget(e);
+      if (!(target instanceof HTMLInputElement)) return;
+      rememberPasswordInput(target);
+      if (scoreUsernameInput(target, isVisible) >= 45) {
+        const val = target.value.trim();
+        if (val) {
+          lastTypedUsername = { value: val, origin: window.location.origin, ts: Date.now() };
+        }
+      }
+    },
+    true
+  );
+
   document.addEventListener(
     'focusin',
     async (e) => {
-      if (!isLoginRelevantInput(e.target)) return;
-      activeInput = e.target;
+      const target = getComposedEventTarget(e);
+      if (target instanceof HTMLInputElement) {
+        rememberPasswordInput(target);
+      }
+      if (!isLoginRelevantInput(target)) {
+        // User moved focus to a non-login element (e.g. dashboard/search): immediately remove stale icon
+        if (triggerHost || popoverHost) {
+          clearOverlayUI();
+        }
+        return;
+      }
+      activeInput = target;
+      activeUrl = window.location.href;
 
       const res = await sendMsg<ContentMatchesResult>({ type: 'CONTENT_GET_MATCHES' });
-      if (!res.ok || !res.data.inlineAutofill) return;
+      if (!res.ok || !res.data.inlineAutofill) {
+        clearOverlayUI();
+        return;
+      }
       cachedState = res.data;
 
+      // Guard against async race: page navigated, element unmounted, or focus moved elsewhere while awaiting
+      if (
+        activeInput !== target ||
+        window.location.href !== activeUrl ||
+        target.isConnected === false ||
+        !isVisible(target)
+      ) {
+        clearOverlayUI();
+        return;
+      }
+
       // Only show the inline AsterWarden trigger button on focus; open dropdown strictly when clicked
-      showTriggerForInput(e.target);
+      showTriggerForInput(target);
+    },
+    true
+  );
+
+  document.addEventListener(
+    'focusout',
+    () => {
+      if (!triggerHost && !popoverHost) return;
+      if (typeof window.setTimeout !== 'function') return;
+      window.setTimeout(() => {
+        if (popoverHost) return;
+        const deepActive = getDeepActiveElement();
+        if (!activeInput || activeInput.isConnected === false || deepActive !== activeInput) {
+          removeTrigger();
+          if (!popoverHost) activeInput = null;
+        }
+      }, 0);
     },
     true
   );
@@ -697,9 +805,46 @@ let asterWardenContentInitialized = false;
   document.addEventListener(
     'mousedown',
     (e) => {
-      if (e.target !== activeInput) {
+      const target = getComposedEventTarget(e);
+      if (target !== activeInput) {
         closePopover();
       }
+    },
+    true
+  );
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && (triggerHost || popoverHost)) {
+        clearOverlayUI();
+        return;
+      }
+      if (e.key === 'Enter') {
+        const target = getComposedEventTarget(e);
+        if (target instanceof HTMLInputElement && isPasswordInput(target) && target.value) {
+          maybeOfferSaveLogin(target, target.form || document);
+        }
+      }
+    },
+    true
+  );
+
+  // Detect formless SPA login button clicks (React/Vue apps that submit via fetch without <form>)
+  document.addEventListener(
+    'click',
+    (e) => {
+      const raw = getComposedEventTarget(e);
+      if (!(raw instanceof Element)) return;
+      const btn = raw.closest('button, input[type="submit"], [role="button"]');
+      if (!btn) return;
+      const label =
+        btn instanceof HTMLInputElement
+          ? btn.value
+          : (btn.textContent || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (!label || label.length > 48 || !SUBMIT_BUTTON_TEXT_RE.test(label)) return;
+      const form = btn.closest('form');
+      maybeOfferSaveLogin(null, form || document);
     },
     true
   );
@@ -707,30 +852,35 @@ let asterWardenContentInitialized = false;
   window.addEventListener(
     'scroll',
     () => {
-      if (activeInput && triggerHost) positionTrigger(activeInput);
+      if (activeInput && triggerHost) {
+        reconcileActiveOverlay();
+      }
       closePopover();
     },
     { passive: true }
   );
 
   window.addEventListener('resize', () => {
-    if (activeInput && triggerHost) positionTrigger(activeInput);
+    if (activeInput && triggerHost) {
+      reconcileActiveOverlay();
+    }
     closePopover();
+  });
+
+  window.addEventListener('popstate', () => clearOverlayUI());
+  window.addEventListener('hashchange', () => clearOverlayUI());
+  window.addEventListener('pagehide', () => clearOverlayUI());
+  window.addEventListener('blur', () => clearOverlayUI());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearOverlayUI();
   });
 
   // Detect new login form submission for Save-Login prompt
   document.addEventListener(
     'submit',
     (e) => {
-      if (!cachedState || cachedState.status !== 'unlocked' || !cachedState.saveLoginPrompt) return;
       const form = e.target instanceof HTMLFormElement ? e.target : null;
-      if (!form) return;
-      const passInput = form.querySelector<HTMLInputElement>('input[type="password"]');
-      if (!passInput || !passInput.value || passInput.value === lastFilledPassword) return;
-      const { userInput } = findFormPair(passInput);
-      const username = userInput?.value?.trim() || '';
-      if (!username) return;
-      showSaveLoginBanner(username, passInput.value);
+      maybeOfferSaveLogin(null, form || document);
     },
     true
   );
@@ -1784,7 +1934,9 @@ let asterWardenContentInitialized = false;
       };
     }
   };
-  window.addEventListener('message', onPasskeyPortInit, true);
+  if (isTopFrame) {
+    window.addEventListener('message', onPasskeyPortInit, true);
+  }
 
   // Listen for direct Autofill commands from Popup, Context Menu, or Keyboard Shortcut
   function fillMatchingInputs(pairs: Array<[RegExp, string]>): number {
