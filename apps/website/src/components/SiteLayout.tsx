@@ -285,6 +285,14 @@ export const SiteLayout: React.FC<{
               <Github className="h-3.5 w-3.5" aria-hidden="true" />
               <span>GitHub</span>
             </a>
+            <a
+              href="https://www.producthunt.com/posts/aster-warden?utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-aster-warden"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="transition hover:text-white"
+            >
+              Product Hunt
+            </a>
             <a href="/features/" className="transition hover:text-white">
               {L('使用指南', 'Guides')}
             </a>

@@ -106,6 +106,24 @@ export const HomePage: React.FC = () => {
                 </a>
               </div>
 
+              {/* Official Product Hunt Featured Badge */}
+              <div className="mt-5">
+                <a
+                  href="https://www.producthunt.com/posts/aster-warden?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-aster-warden"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block transition-opacity hover:opacity-90"
+                >
+                  <img
+                    src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1388880&theme=dark"
+                    alt="Aster Warden - Open-Source Rust Client for Bitwarden & Vaultwarden | Product Hunt"
+                    width={250}
+                    height={54}
+                    className="h-[46px] w-auto"
+                  />
+                </a>
+              </div>
+
               {/* Compact Architectural Spec Strip */}
               <dl className="mt-9 grid grid-cols-3 divide-x divide-white/10 border-t border-white/10 pt-5">
                 <div className="pr-4">
